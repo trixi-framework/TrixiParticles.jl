@@ -1,20 +1,24 @@
 # Parameters of particle refinement after Haftu et al. (2022). A fluid system with
 # `particle_refinement=ParticleRefinement(...)` stores one smoothing length per particle.
 # This type is internal for now: later PRs add splitting, merging, shifting and the
-# refinement callback, which add their own fields. Of the fields below, this PR uses
-# `smoothing_length_factor` and `reference_density`. The spacing fields are used by the
-# refinement criteria and the refinement callback.
-struct ParticleRefinement{ELTYPE}
+# refinement callback, which add their own fields.
+struct ParticleRefinement{ELTYPE, RC}
     # Largest ratio (> 1) between the target spacings of neighboring particles
     spacing_ratio           :: ELTYPE
     min_spacing             :: ELTYPE # Smallest target spacing
     max_spacing             :: ELTYPE # Largest target spacing
     smoothing_length_factor :: ELTYPE # Smoothing length divided by the particle spacing
     reference_density       :: ELTYPE # Converts a particle mass into a particle spacing
+    criteria                :: RC     # Tuple of refinement criteria
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
-                            smoothing_length_factor=6 // 5, reference_density)
+                            smoothing_length_factor=6 // 5, reference_density,
+                            refinement_criteria=SpatialRefinementCriterion())
+    if !(refinement_criteria isa Tuple)
+        refinement_criteria = (refinement_criteria,)
+    end
+
     # Promote, so that e.g. an integer `reference_density` works with float spacings.
     # The default factor is a `Rational`, so it doesn't turn `Float32` values into `Float64`.
     # The fluid system converts all values to its element type
@@ -22,7 +26,7 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     values = promote(spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
                      reference_density)
 
-    return ParticleRefinement(values...)
+    return ParticleRefinement(values..., refinement_criteria)
 end
 
 # Convert all values to the element type of the fluid system. Otherwise, a `Float64`
@@ -32,12 +36,12 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
-     reference_density) = refinement
+     reference_density, criteria) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
                               convert(ELTYPE, smoothing_length_factor),
-                              convert(ELTYPE, reference_density))
+                              convert(ELTYPE, reference_density), criteria)
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
@@ -80,4 +84,38 @@ end
     return refinement.smoothing_length_factor * particle_spacing
 end
 
+create_cache_refinement(initial_condition, ::Nothing) = (;)
+
+function create_cache_refinement(initial_condition, refinement)
+    (; reference_density) = refinement
+
+    # The target spacing persists between refinement calls (see `update_target_spacing!`).
+    # Initialize it with the spacing that corresponds to the initial mass.
+    target_spacing = (initial_condition.mass ./ reference_density) .^
+                     (1 / ndims(initial_condition))
+    target_spacing_tmp = similar(target_spacing)
+
+    # Particles whose target spacing was set by a criterion in this refinement call.
+    # Use `zeros(Bool, n)` instead of `falses(n)`, since writing to a `BitVector`
+    # is not thread-safe.
+    is_fixed = zeros(Bool, nparticles(initial_condition))
+
+    return (; target_spacing, target_spacing_tmp, is_fixed)
+end
+
+resize_cache_refinement!(cache, ::Nothing, n, spacing) = cache
+
+# The new particles get the target spacing `spacing`
+function resize_cache_refinement!(cache, refinement, n, spacing)
+    (; target_spacing, target_spacing_tmp, is_fixed) = cache
+
+    resize_and_fill!(target_spacing, n, spacing)
+    resize_and_fill!(target_spacing_tmp, n, spacing)
+    resize_and_fill!(is_fixed, n, false)
+
+    return cache
+end
+
+include("refinement_criteria.jl")
+include("spacing.jl")
 include("resize.jl")

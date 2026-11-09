@@ -153,6 +153,7 @@ function sort_system!(system, v, u, perm, buffer::Nothing)
     system_pressure .= system_pressure[perm]
     system_density .= system_density[perm]
     sort_mass_and_smoothing_length!(system, perm)
+    sort_target_spacing!(system, perm)
 
     return system
 end
@@ -170,6 +171,21 @@ end
 function sort_smoothing_length!(system, ::Val{true}, perm)
     h = smoothing_length(system)
     h .= h[perm]
+
+    return system
+end
+
+# The target spacing persists between refinement calls.
+# All other refinement data is recomputed in every refinement call.
+@inline function sort_target_spacing!(system, perm)
+    return sort_target_spacing!(system, get_refinement(system), perm)
+end
+
+@inline sort_target_spacing!(system, ::Nothing, perm) = system
+
+function sort_target_spacing!(system, refinement, perm)
+    (; target_spacing) = system.cache
+    target_spacing .= target_spacing[perm]
 
     return system
 end
