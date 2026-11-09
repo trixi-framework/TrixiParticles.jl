@@ -184,6 +184,39 @@
                 @test isapprox(system.cache.density, expected, rtol=1e-12)
             end
         end
+
+        @testset "Each Pressure Uses the Kernel Gradient of Its Own Particle" begin
+            # Different densities give different pressures
+            rho_a, rho_b = 1100.0, 1050.0
+            dv = pair_dv(0.1, 0.12; density=[rho_a, rho_b])
+
+            p_a, p_b = state_equation(rho_a), state_equation(rho_b)
+
+            # `pressure_acceleration_continuity_density` with `p_a ∇W(h_a) + p_b ∇W(h_b)`
+            expected = -mass[2] / (rho_a * rho_b) *
+                       (p_a * grad_kernel(0.1) + p_b * grad_kernel(0.12))
+            averaged = -mass[2] * (p_a + p_b) / (rho_a * rho_b) *
+                       (grad_kernel(0.1) + grad_kernel(0.12)) / 2
+
+            @test !isapprox(expected[1], averaged[1])
+            @test isapprox(dv[1:2, 1], expected, rtol=1e-12)
+            @test momentum_is_antisymmetric(dv)
+        end
+    end
+
+    @testset "Formulation Without Two Gradients Is Rejected" begin
+        tank = RectangularTank(0.1, (0.5, 0.5), (1.0, 1.0), 1000.0; n_layers=3)
+        error_str = "when using particle refinement, the passed pressure " *
+                    "acceleration formulation must provide a version with the " *
+                    "arguments `m_a, m_b, rho_a, rho_b, p_a, p_b, W_a, W_b`"
+
+        @test_throws ArgumentError(error_str) WeaklyCompressibleSPHSystem(tank.fluid;
+                                                                          smoothing_kernel,
+                                                                          smoothing_length=0.12,
+                                                                          density_calculator=ContinuityDensity(),
+                                                                          state_equation,
+                                                                          pressure_acceleration=tensile_instability_control,
+                                                                          particle_refinement=refinement)
     end
 
     @testset verbose=true "Refined Fluid Next to Unrefined Fluid" begin
@@ -504,7 +537,9 @@
 
         @testset "Rigid Body Forces Are Opposite" begin
             function forces(h_fluid)
-                boundary_model = BoundaryModelDummyParticles([1000.0], [10.0],
+                # A density above the reference density gives a non-zero rigid body pressure,
+                # which is what remains outside of the compact support of the fluid particle.
+                boundary_model = BoundaryModelDummyParticles([1100.0], [10.0],
                                                              ContinuityDensity(),
                                                              smoothing_kernel, 0.12;
                                                              state_equation)
@@ -533,15 +568,14 @@
                 @test isapprox(force_fluid, -force_rigid, rtol=1e-12)
             end
 
-            # The wall has the reference density and thus zero pressure, so the force is
-            # `-m_a * m_b * p_a / (rho_a * rho_b) * grad`, with the gradient averaged over
-            # the smoothing lengths of the fluid and of the boundary model
-            grad_kernel = (TrixiParticles.kernel_grad(smoothing_kernel, SVector(0.15, 0.0),
-                                                      0.15, 0.1) +
-                           TrixiParticles.kernel_grad(smoothing_kernel, SVector(0.15, 0.0),
-                                                      0.15, 0.12)) / 2
-            expected = -10.0 * 10.0 * state_equation(1100.0) / (1100.0 * 1000.0) *
-                       grad_kernel[1]
+            # Fluid and wall have the same density and pressure, so the force is
+            # `-m_a * m_b * p / rho^2 * (∇W(h_fluid) + ∇W(h_wall))`, with the smoothing
+            # lengths of the fluid and of the boundary model
+            grad_kernel = TrixiParticles.kernel_grad(smoothing_kernel, SVector(0.15, 0.0),
+                                                     0.15, 0.1) +
+                          TrixiParticles.kernel_grad(smoothing_kernel, SVector(0.15, 0.0),
+                                                     0.15, 0.12)
+            expected = -10.0 * 10.0 * state_equation(1100.0) / 1100.0^2 * grad_kernel[1]
 
             @test isapprox(first(forces(0.1)), expected, rtol=1e-12)
         end
