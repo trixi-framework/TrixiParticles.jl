@@ -15,14 +15,15 @@ struct ParticleRefinement{ELTYPE, RC, SP}
     splitting_pattern       :: SP     # How a particle is split (e.g., `HexagonalSplitting`)
     # Particles heavier than `max_mass_factor * m_ref` are split, where `m_ref` is the mass
     # that corresponds to the target spacing of the particle (see `reference_mass`)
-    max_mass_factor::ELTYPE
+    max_mass_factor         :: ELTYPE
+    min_mass_factor         :: ELTYPE # Merge limit after splitting, see `merge_particles!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             smoothing_length_factor=6 // 5, reference_density,
                             refinement_criteria=SpatialRefinementCriterion(),
                             splitting_pattern=HexagonalSplitting(),
-                            max_mass_factor=21 // 20)
+                            max_mass_factor=21 // 20, min_mass_factor=1 // 2)
     if !(refinement_criteria isa Tuple)
         refinement_criteria = (refinement_criteria,)
     end
@@ -43,12 +44,15 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     # The fluid system converts all values to its element type
     # (see `convert_refinement_eltype`).
     (spacing_ratio, min_spacing, max_spacing, smoothing_length_factor, reference_density,
-     max_mass_factor) = promote(spacing_ratio, min_spacing, max_spacing,
-                                smoothing_length_factor, reference_density, max_mass_factor)
+     max_mass_factor,
+     min_mass_factor) = promote(spacing_ratio, min_spacing, max_spacing,
+                                smoothing_length_factor, reference_density,
+                                max_mass_factor, min_mass_factor)
 
     return ParticleRefinement(spacing_ratio, min_spacing, max_spacing,
                               smoothing_length_factor, reference_density,
-                              refinement_criteria, splitting_pattern, max_mass_factor)
+                              refinement_criteria, splitting_pattern, max_mass_factor,
+                              min_mass_factor)
 end
 
 # Convert all values to the element type of the fluid system. Otherwise, a `Float64`
@@ -58,15 +62,16 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
-     reference_density, refinement_criteria, splitting_pattern,
-     max_mass_factor) = refinement
+     reference_density, refinement_criteria, splitting_pattern, max_mass_factor,
+     min_mass_factor) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
                               convert(ELTYPE, smoothing_length_factor),
                               convert(ELTYPE, reference_density), refinement_criteria,
                               convert_splitting_eltype(splitting_pattern, ELTYPE),
-                              convert(ELTYPE, max_mass_factor))
+                              convert(ELTYPE, max_mass_factor),
+                              convert(ELTYPE, min_mass_factor))
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
@@ -137,19 +142,23 @@ function create_cache_refinement(initial_condition, refinement)
     # Particles that are split in this refinement call
     split_candidate = zeros(Bool, n_particles)
 
-    return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate)
+    # The merge partner of each particle in the current merge round, 0 without a partner
+    merge_partner = zeros(Int, n_particles)
+
+    return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner)
 end
 
 resize_cache_refinement!(cache, ::Nothing, n, spacing) = cache
 
 # The new particles get the target spacing `spacing`
 function resize_cache_refinement!(cache, refinement, n, spacing)
-    (; target_spacing, target_spacing_tmp, is_fixed, split_candidate) = cache
+    (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner) = cache
 
     resize_and_fill!(target_spacing, n, spacing)
     resize_and_fill!(target_spacing_tmp, n, spacing)
     resize_and_fill!(is_fixed, n, false)
     resize_and_fill!(split_candidate, n, false)
+    resize_and_fill!(merge_partner, n, 0)
 
     return cache
 end
@@ -165,4 +174,5 @@ include("refinement_criteria.jl")
 include("spacing.jl")
 include("split_pattern.jl")
 include("splitting.jl")
+include("merging.jl")
 include("resize.jl")
