@@ -2,7 +2,7 @@
 # `particle_refinement=ParticleRefinement(...)` stores one smoothing length per particle.
 # This type is internal for now: later PRs add splitting, merging, shifting and the
 # refinement callback, which add their own fields.
-struct ParticleRefinement{ELTYPE, RC}
+struct ParticleRefinement{ELTYPE, RC, SP}
     # Largest ratio (> 1) between the target spacings of neighboring particles
     spacing_ratio::ELTYPE
     # Smallest target spacing. This is not enforced: only the default number of startup
@@ -12,11 +12,15 @@ struct ParticleRefinement{ELTYPE, RC}
     smoothing_length_factor :: ELTYPE # Smoothing length divided by the particle spacing
     reference_density       :: ELTYPE # Converts a particle mass into a particle spacing
     refinement_criteria     :: RC     # Tuple of refinement criteria
+    splitting_pattern       :: SP
+    max_mass_factor         :: ELTYPE # Particles above `max_mass_factor * m_ref` are split
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             smoothing_length_factor=6 // 5, reference_density,
-                            refinement_criteria=SpatialRefinementCriterion())
+                            refinement_criteria=SpatialRefinementCriterion(),
+                            splitting_pattern=HexagonalSplitting(),
+                            max_mass_factor=21 // 20)
     if !(refinement_criteria isa Tuple)
         refinement_criteria = (refinement_criteria,)
     end
@@ -29,13 +33,16 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     end
 
     # Promote, so that e.g. an integer `reference_density` works with float spacings.
-    # The default factor is a `Rational`, so it doesn't turn `Float32` values into `Float64`.
+    # The default factors are `Rational`s, so they don't turn `Float32` values into `Float64`.
     # The fluid system converts all values to its element type
     # (see `convert_refinement_eltype`).
-    values = promote(spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
-                     reference_density)
+    (spacing_ratio, min_spacing, max_spacing, smoothing_length_factor, reference_density,
+     max_mass_factor) = promote(spacing_ratio, min_spacing, max_spacing,
+                                smoothing_length_factor, reference_density, max_mass_factor)
 
-    return ParticleRefinement(values..., refinement_criteria)
+    return ParticleRefinement(spacing_ratio, min_spacing, max_spacing,
+                              smoothing_length_factor, reference_density,
+                              refinement_criteria, splitting_pattern, max_mass_factor)
 end
 
 # Convert all values to the element type of the fluid system. Otherwise, a `Float64`
@@ -45,13 +52,13 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
-     reference_density, refinement_criteria) = refinement
+     reference_density, refinement_criteria, splitting_pattern, max_mass_factor) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
                               convert(ELTYPE, smoothing_length_factor),
-                              convert(ELTYPE, reference_density),
-                              refinement_criteria)
+                              convert(ELTYPE, reference_density), refinement_criteria,
+                              splitting_pattern, convert(ELTYPE, max_mass_factor))
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
@@ -98,6 +105,7 @@ create_cache_refinement(initial_condition, ::Nothing) = (;)
 
 function create_cache_refinement(initial_condition, refinement)
     (; reference_density) = refinement
+    n_particles = nparticles(initial_condition)
 
     # The target spacing persists between refinement calls (see `update_target_spacing!`).
     # Initialize it with the spacing that corresponds to the initial mass.
@@ -113,27 +121,40 @@ function create_cache_refinement(initial_condition, refinement)
     target_spacing = root_ndims.(volume, Val(ndims(initial_condition)))
     target_spacing_tmp = similar(target_spacing)
 
-    # Particles whose target spacing was set by a criterion in this refinement call.
     # Use `zeros(Bool, n)` instead of `falses(n)`, since writing to a `BitVector`
     # is not thread-safe.
-    is_fixed = zeros(Bool, nparticles(initial_condition))
+    # Particles whose target spacing was set by a criterion in this refinement call
+    is_fixed = zeros(Bool, n_particles)
 
-    return (; target_spacing, target_spacing_tmp, is_fixed)
+    # Particles that are split in this refinement call
+    split_candidate = zeros(Bool, n_particles)
+
+    return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate)
 end
 
 resize_cache_refinement!(cache, ::Nothing, n, spacing) = cache
 
 # The new particles get the target spacing `spacing`
 function resize_cache_refinement!(cache, refinement, n, spacing)
-    (; target_spacing, target_spacing_tmp, is_fixed) = cache
+    (; target_spacing, target_spacing_tmp, is_fixed, split_candidate) = cache
 
     resize_and_fill!(target_spacing, n, spacing)
     resize_and_fill!(target_spacing_tmp, n, spacing)
     resize_and_fill!(is_fixed, n, false)
+    resize_and_fill!(split_candidate, n, false)
 
     return cache
 end
 
+# The mass that corresponds to the target spacing of `particle`
+@propagate_inbounds function reference_mass(system, particle)
+    (; reference_density) = get_refinement(system)
+
+    return reference_density * system.cache.target_spacing[particle]^ndims(system)
+end
+
 include("refinement_criteria.jl")
 include("spacing.jl")
+include("split_pattern.jl")
+include("splitting.jl")
 include("resize.jl")
