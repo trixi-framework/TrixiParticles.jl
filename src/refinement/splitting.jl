@@ -86,7 +86,6 @@ end
 # TODO: The factor `1 / 2` assumes dummy particles. With Monaghan-Kajtar boundary particles,
 # a new particle can end up behind a boundary of a single layer. The examples use
 # dummy particles.
-# TODO: New particles in open boundary zones follow in #1390.
 function skip_splitting_near_boundary!(system,
                                        neighbor_system::Union{WallBoundarySystem,
                                                               TotalLagrangianSPHSystem,
@@ -117,6 +116,41 @@ function skip_splitting_near_boundary!(system,
         if any(direction -> norm(pos_diff + offset * direction) < min_distance,
                directions)
             split_candidate[particle] = false
+        end
+    end
+
+    return system
+end
+
+# Do not split a particle if one of the new particles would be placed in an open boundary
+# zone, where it would immediately be converted to an open boundary particle.
+function skip_splitting_near_boundary!(system, neighbor_system::OpenBoundarySystem,
+                                       u_ode, semi)
+    # Only the fluid system of the open boundary converts particles
+    neighbor_system.fluid_system_index[] == system_indices(system, semi) || return system
+
+    (; split_candidate) = system.cache
+    (; splitting_pattern) = get_refinement(system)
+    (; epsilon) = splitting_pattern
+    (; boundary_zones) = neighbor_system
+
+    directions = split_directions(splitting_pattern, Val(ndims(system)))
+    u = wrap_u(u_ode, system, semi)
+
+    @threaded semi for particle in each_integrated_particle(system)
+        split_candidate[particle] || return
+
+        position = current_coords(u, system, particle)
+        offset = epsilon * smoothing_length(system, particle)
+
+        for direction in directions
+            new_position = position + offset * direction
+
+            foreach_noalloc(boundary_zones) do boundary_zone
+                if is_in_boundary_zone(boundary_zone, new_position)
+                    split_candidate[particle] = false
+                end
+            end
         end
     end
 
