@@ -49,6 +49,8 @@ function resize_systems!(v_ode, u_ode, semi, n_particles)
         resized[i] && resize_system!(systems[i], n_particles[i])
     end
 
+    resize_open_boundaries!(semi, resized)
+
     # The particles of each system are stored in a contiguous range with the particle
     # as the last dimension, so the old data is the beginning of the new range.
     ranges_u, ranges_v = ranges_uv(systems)
@@ -119,19 +121,6 @@ function check_resize(system, n, system_index, semi)
     # caches of a correction would not be resized.
     check_resize_scheme(system)
 
-    # TODO: The open boundary stores data per fluid particle.
-    # Resizing it is added together with the open boundary changes in #1390.
-    # Until then, this check is not reached: `check_configuration` already rejects
-    # particle refinement next to an open boundary.
-    foreach_system(semi) do open_boundary
-        open_boundary isa OpenBoundarySystem || return
-
-        if open_boundary.fluid_system === system
-            throw(ArgumentError("resizing a fluid system with an open boundary is not " *
-                                "supported yet"))
-        end
-    end
-
     return system
 end
 
@@ -170,6 +159,21 @@ function resize_system!(system::AbstractFluidSystem, n)
     resize_buffer!(buffer(system), n)
 
     return system
+end
+
+# The open boundary stores data per particle of its fluid system
+function resize_open_boundaries!(semi, resized)
+    foreach_system(semi) do open_boundary
+        open_boundary isa OpenBoundarySystem || return
+
+        fluid_system_index = open_boundary.fluid_system_index[]
+        resized[fluid_system_index] || return
+
+        n_fluid = nparticles(semi.systems[fluid_system_index])
+        resize_and_fill!(open_boundary.fluid_candidates, n_fluid, false)
+    end
+
+    return semi
 end
 
 @propagate_inbounds function initialize_inactive_particle!(system, v, u, particle)
