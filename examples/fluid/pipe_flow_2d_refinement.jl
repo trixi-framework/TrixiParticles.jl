@@ -92,7 +92,7 @@ viscosity = ViscosityAdami(nu=kinematic_viscosity)
 state_equation = nothing
 # ==========================================================================================
 # ==== Refinement
-spatial_criterion = TrixiParticles.SpatialRefinementCriterion()
+spatial_criterion = SpatialRefinementCriterion()
 
 # Refine the band `x_min < x < x_max` over the full height of the pipe. The closure
 # captures the values, so it is type-stable (global variables are not).
@@ -111,8 +111,8 @@ end
 inlet_logic = box_logic(0.0, 0.15, 0.0, domain_size[2], min_spacing, max_spacing)
 outlet_logic = box_logic(0.85, 1.0, 0.0, domain_size[2], min_spacing, max_spacing)
 
-inlet_criterion = TrixiParticles.SolutionRefinementCriterion(inlet_logic)
-outlet_criterion = TrixiParticles.SolutionRefinementCriterion(outlet_logic)
+inlet_criterion = SolutionRefinementCriterion(inlet_logic)
+outlet_criterion = SolutionRefinementCriterion(outlet_logic)
 refinement_criteria = (spatial_criterion, inlet_criterion, outlet_criterion)
 
 n_buffer_refinement_particles = 1000
@@ -121,11 +121,11 @@ n_buffer_particles += n_buffer_refinement_particles
 # With `grading_ratio=1.2`, it takes `log(2) / log(1.2) ≈ 4` neighborhoods
 # to grade from `min_spacing` to `max_spacing`
 grading_ratio = 1.2
-refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=grading_ratio,
-                                               min_spacing, max_spacing,
-                                               smoothing_length_factor=smoothing_length_ratio,
-                                               reference_density=fluid_density,
-                                               refinement_criteria)
+refinement = ParticleRefinement(; spacing_ratio=grading_ratio,
+                                min_spacing, max_spacing,
+                                smoothing_length_factor=smoothing_length_ratio,
+                                reference_density=fluid_density,
+                                refinement_criteria)
 
 fluid_system = EntropicallyDampedSPHSystem(pipe.fluid; smoothing_kernel,
                                            smoothing_length, sound_speed, viscosity,
@@ -212,7 +212,7 @@ extra_callback = nothing
 
 # The refinement callback builds the graded particle distribution when it is initialized,
 # so it comes before the saving callback and the `UpdateCallback`
-refinement_callback = TrixiParticles.ParticleRefinementCallback(interval=10)
+refinement_callback = ParticleRefinementCallback(interval=10)
 
 callbacks = CallbackSet(refinement_callback, info_callback, saving_callback,
                         UpdateCallback(), extra_callback)

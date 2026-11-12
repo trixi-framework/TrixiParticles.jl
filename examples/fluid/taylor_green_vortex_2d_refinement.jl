@@ -92,17 +92,17 @@ function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
     end
 end
 
-box_criterion = TrixiParticles.SolutionRefinementCriterion(box_logic(0.35, 0.65,
-                                                                     0.35, 0.65,
-                                                                     min_spacing,
-                                                                     max_spacing))
+box_criterion = SolutionRefinementCriterion(box_logic(0.35, 0.65,
+                                                      0.35, 0.65,
+                                                      min_spacing,
+                                                      max_spacing))
 refinement_criteria = (box_criterion,)
 
-refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
-                                               smoothing_length_factor,
-                                               min_spacing, max_spacing,
-                                               reference_density=fluid_density,
-                                               refinement_criteria)
+refinement = ParticleRefinement(; spacing_ratio=1.05,
+                                smoothing_length_factor,
+                                min_spacing, max_spacing,
+                                reference_density=fluid_density,
+                                refinement_criteria)
 
 n_buffer_particles = 5000
 
@@ -137,7 +137,7 @@ pp_callback = nothing
 
 # The refinement callback builds the graded particle distribution when it is initialized,
 # so it comes before the saving callback and the `UpdateCallback`
-refinement_callback = TrixiParticles.ParticleRefinementCallback(interval=10)
+refinement_callback = ParticleRefinementCallback(interval=10)
 
 callbacks = CallbackSet(refinement_callback, info_callback, saving_callback, pp_callback,
                         UpdateCallback())
