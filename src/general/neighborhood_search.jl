@@ -275,8 +275,12 @@ end
 
 # === Neighborhood search creation ===
 function create_neighborhood_search(neighborhood_search, system, neighbor)
-    return copy_neighborhood_search(neighborhood_search, compact_support(system, neighbor),
-                                    nparticles(system), nparticles(neighbor))
+    nhs = copy_neighborhood_search(neighborhood_search, compact_support(system, neighbor),
+                                   nparticles(system), nparticles(neighbor))
+
+    # The cells store the particles of `neighbor`, which need a larger capacity
+    # when `neighbor` is a fluid with particle refinement
+    return ensure_refinement_cell_capacity(nhs, neighbor, nparticles(system))
 end
 
 function create_neighborhood_search(neighborhood_search, system::TotalLagrangianSPHSystem,
@@ -448,8 +452,12 @@ function SharedNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, syste
                     for neighbor in systems]
 
     # Shared searches do not store query points.
-    searches = [[copy_neighborhood_search(neighborhood_search, search_radius, 0,
-                                          nparticles(neighbor))
+    # The cells store the particles of `neighbor`, which need a larger capacity
+    # when `neighbor` is a fluid with particle refinement
+    searches = [[ensure_refinement_cell_capacity(copy_neighborhood_search(neighborhood_search,
+                                                                          search_radius, 0,
+                                                                          nparticles(neighbor)),
+                                                 neighbor, 0)
                  for search_radius in search_radii[neighbor_index]]
                 for (neighbor_index, neighbor) in pairs(systems)]
 
