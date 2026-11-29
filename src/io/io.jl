@@ -290,8 +290,7 @@ function add_system_data!(system_data, density_diffusion::DensityDiffusionAntuon
     system_data["density_diffusion"] = Dict{String, Any}()
     system_data["density_diffusion"]["model"] = type2string(density_diffusion)
     system_data["density_diffusion"]["delta"] = density_diffusion.delta
-    system_data["density_diffusion"]["update_everystage"] =
-        update_everystage(density_diffusion)
+    system_data["density_diffusion"]["update_everystage"] = update_everystage(density_diffusion)
 end
 
 function add_system_data!(system_data, density_diffusion::DensityDiffusionFerrari)

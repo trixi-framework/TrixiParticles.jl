@@ -93,7 +93,8 @@
             # since its initialization modifies `v` after the callbacks are initialized.
             function init_integrator(ode, callback)
                 return init(ode, CarpenterKennedy2N54(williamson_condition=false),
-                            dt=1e-4, adaptive=false, save_everystep=false, callback=callback)
+                            dt=1e-4, adaptive=false, save_everystep=false,
+                            callback=callback)
             end
 
             @testset verbose=true "Refresh only when the `UpdateCallback` is triggered" begin
