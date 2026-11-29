@@ -24,7 +24,7 @@ function update_density_diffusion_from_callback!(system, density_diffusion,
     return system
 end
 
-initialize_density_diffusion_from_callback!(system, density_diffusion, v, u, semi) = system
+refresh_frozen_density_diffusion!(system, density_diffusion, v, u, semi) = system
 
 # Most density diffusion formulations don't need updating
 function update!(density_diffusion, v, u, system, semi)
@@ -132,7 +132,7 @@ where ``d`` is the number of dimensions.
                               positions in every stage.
                               This avoids recomputing the gradient in every stage,
                               but it reduces the order of the time integration scheme,
-                              so a slightly smaller time step might be necessary.
+                              so a smaller time step might be necessary.
 
 See [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion)
 for an overview and comparison of implemented density diffusion terms.
@@ -261,9 +261,7 @@ function update_density_diffusion_from_callback!(system,
     v = wrap_v(v_ode, system, semi)
     u = wrap_u(u_ode, system, semi)
 
-    @trixi_timeit timer() "update density diffusion" begin
-        update_density_diffusion!(density_diffusion, v, u, system, semi)
-    end
+    refresh_frozen_density_diffusion!(system, density_diffusion, v, u, semi)
 
     # Updating the density diffusion changes data used by the RHS, which means that
     # cached derivatives need to be recomputed.
@@ -272,13 +270,18 @@ function update_density_diffusion_from_callback!(system,
     return system
 end
 
-# Initialize the callback-updated variant before the first evaluation of the RHS.
-# See `initialize_update_callback_caches!`.
-function initialize_density_diffusion_from_callback!(system,
-                                                     density_diffusion::DensityDiffusionAntuono{<:Any,
-                                                                                                false},
-                                                     v, u, semi)
-    return update_density_diffusion!(density_diffusion, v, u, system, semi)
+# Recompute the frozen gradient of the callback-updated variant from the current state.
+# This is called on every update of the `UpdateCallback` and before the first evaluation
+# of the RHS (see `initialize_update_callback_caches!`).
+function refresh_frozen_density_diffusion!(system,
+                                           density_diffusion::DensityDiffusionAntuono{<:Any,
+                                                                                      false},
+                                           v, u, semi)
+    @trixi_timeit timer() "update density diffusion" begin
+        update_density_diffusion!(density_diffusion, v, u, system, semi)
+    end
+
+    return system
 end
 
 # With `update_everystage=false`, the normalized density gradient is kept between

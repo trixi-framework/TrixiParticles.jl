@@ -56,8 +56,9 @@ function initial_update!(cb::UpdateCallback, vu_ode, t, integrator)
     v_ode, u_ode = vu_ode.x
     semi = integrator.p.semi
 
-    # Tell the semidiscretization that the `UpdateCallback` is used
-    semi.update_callback_used[] = true
+    # Tell the semidiscretization that the `UpdateCallback` is used.
+    # This also sets `semi.integrate_tlsph[]`, which is required below.
+    set_callbacks_used!(semi, integrator)
 
     initialize_update_callback_caches!(v_ode, u_ode, semi, t)
 
@@ -87,8 +88,7 @@ function initialize_update_callback_caches!(v_ode, u_ode, semi, t)
         v = wrap_v(v_ode, system, semi)
         u = wrap_u(u_ode, system, semi)
 
-        initialize_density_diffusion_from_callback!(system, density_diffusion(system),
-                                                    v, u, semi)
+        refresh_frozen_density_diffusion!(system, density_diffusion(system), v, u, semi)
     end
 
     # Only update the shifting velocity, but don't apply shifting to the particles.
