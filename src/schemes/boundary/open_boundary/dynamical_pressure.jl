@@ -66,10 +66,20 @@ end
 
     state_equation = system_state_equation(system.fluid_system)
     density = current_density(v, system)
+    density_old = @inbounds density[particle]
 
     # Density of recycled buffer particles is obtained following the EoS (Zhang et al. 2025)
     inverse_state_equation!(density, rest_density, state_equation, pressure_boundary,
                             particle)
+
+    # The recycled particle fills the gap at the upstream end of its lane in the boundary
+    # zone, so we keep its volume `m / ρ` and adapt the mass to the new density.
+    # This differs from Zhang et al. (2025), who keep the mass constant,
+    # and it also works with particles of different sizes.
+    mass_old = hydrodynamic_mass(system, particle)
+    set_particle_mass!(system, particle, mass_old * density[particle] / density_old)
+
+    return v
 end
 
 @inline impose_rest_pressure!(v, system, particle, boundary_model) = v
