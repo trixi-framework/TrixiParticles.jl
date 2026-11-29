@@ -9,7 +9,7 @@ struct OutFlow end
                  initial_condition=nothing, extrude_geometry=nothing,
                  open_boundary_layers::Integer, average_inflow_velocity=true,
                  boundary_type=BidirectionalFlow(),
-                 rest_pressure=zero(eltype(density)),
+                 rest_pressure=0.0,
                  reference_density=nothing, reference_pressure=nothing,
                  reference_velocity=nothing)
 
@@ -197,7 +197,7 @@ function BoundaryZone(; boundary_face, face_normal, density, particle_spacing,
                       initial_condition=nothing, extrude_geometry=nothing,
                       open_boundary_layers::Integer, average_inflow_velocity=true,
                       boundary_type=BidirectionalFlow(), sample_points=:default,
-                      rest_pressure=zero(eltype(density)),
+                      rest_pressure=0.0,
                       reference_density=nothing, reference_pressure=nothing,
                       reference_velocity=nothing)
     if open_boundary_layers <= 0
@@ -228,6 +228,8 @@ function BoundaryZone(; boundary_face, face_normal, density, particle_spacing,
         # with a non-scalar `density`.
         rest_density = convert(ELTYPE, NaN)
     end
+
+    rest_pressure = convert(ELTYPE, rest_pressure)
 
     if !(reference_velocity isa Function || isnothing(reference_velocity) ||
          (reference_velocity isa AbstractVector && length(reference_velocity) == NDIMS))

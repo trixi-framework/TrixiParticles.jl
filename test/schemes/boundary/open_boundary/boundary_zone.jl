@@ -172,7 +172,7 @@
             # A function density is used to initialize the particles.
             boundary_zone = BoundaryZone(; boundary_face, face_normal,
                                          density=x -> 1.0 + x[2], particle_spacing=0.1,
-                                         rest_pressure=0.0, open_boundary_layers=2,
+                                         open_boundary_layers=2,
                                          boundary_type=InFlow())
             (; coordinates, density) = boundary_zone.initial_condition
 
@@ -180,6 +180,7 @@
 
             # Without a scalar density, there is no rest density for recycled particles.
             @test isnan(boundary_zone.rest_density)
+            @test iszero(boundary_zone.rest_pressure)
         end
 
         # The particles are initialized from this initial condition with a valid density,
