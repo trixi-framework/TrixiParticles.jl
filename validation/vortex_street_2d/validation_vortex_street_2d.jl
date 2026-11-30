@@ -49,7 +49,6 @@ example_overrides = (; reynolds_number, open_boundary_model, outlet_reference_pr
 trixi_include(@__MODULE__, joinpath(examples_dir(), "fluid", "vortex_street_2d.jl");
               example_overrides..., ode=nothing, semi=nothing)
 
-
 # ==========================================================================================
 # ==== Postprocessing
 # To measure the hydrodynamic force on the cylinder with a `ThrustCalculator`, model the
