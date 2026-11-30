@@ -13,6 +13,8 @@ The following files are provided here:
 1. `validation_vortex_street_2d.jl`: Script that runs the vortex street example at
    `Re = 200` and records the drag and lift coefficients of the cylinder as well as
    the transverse velocity at a point in the wake of the cylinder.
+   It also records the number of fluid particles and the average fluid density to
+   monitor the conservation of the fluid volume in the domain.
    The resolution used in the paper is `d / dx = 100`. The default resolution in this
    script is `d / dx = 20`. To run the validation at a different resolution, use e.g.
    `trixi_include("validation_vortex_street_2d.jl", resolution_factor=0.02)`
@@ -32,6 +34,7 @@ The following files are provided here:
 
 The reference results produced with TrixiParticles.jl are provided in
 `validation_reference_<n>.json`, where `<n>` denotes the resolution `d / dx`.
-Each file contains the time series of the drag coefficient, the lift coefficient and the
-transverse velocity `v_y` of the wake sensor, as recorded by the `PostprocessCallback`
+Each file contains the time series of the drag coefficient, the lift coefficient, the
+transverse velocity `v_y` of the wake sensor, the number of fluid particles and the
+average fluid density, as recorded by the `PostprocessCallback`
 in `validation_vortex_street_2d.jl`.
