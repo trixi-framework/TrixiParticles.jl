@@ -174,4 +174,78 @@
         @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
     end
+
+    @trixi_testset "vortex_street_2d" begin
+        # Use a very coarse resolution and a short `tspan` to keep the runtime low.
+        # At this resolution, the force coefficients are too noisy to extract a meaningful
+        # shedding frequency, but the velocity sensor in the wake of the cylinder still
+        # yields a clean oscillation, so we only validate the Strouhal number from `v_y`.
+        # Use `SerialUpdate()` to obtain consistent results when using multiple threads.
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "vortex_street_2d",
+                                                  "validation_vortex_street_2d.jl"),
+                                         resolution_factor=0.2, tspan=(0.0, 5.0),
+                                         update_strategy=SerialUpdate()) [
+            r"\[ Info: To create the self-interaction neighborhood search.*\n"
+        ]
+        @test sol.retcode == ReturnCode.Success
+        @test count_rhs_allocations(sol) == 0
+
+        # The vortex shedding is fully developed after about `t = 1.5`.
+        # Starting the analysis at `t = 2` leaves about six shedding cycles.
+        # Allow the `@info` output of the computed quantities.
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "vortex_street_2d",
+                                                  "plot_vortex_street_reference_2d.jl"),
+                                         directory="out",
+                                         file_prefix="validation_result_vortex_street",
+                                         resolution_factor=0.2, t_start=2.0) [
+            r"┌ Info: .*\n",
+            r"└ .*\n"
+        ]
+
+        # For this coarse resolution and short analysis time, even small differences
+        # in the floating point results between platforms can shift the shedding frequency.
+        # Use a large tolerance to avoid cross-platform CI failures.
+        @test isapprox(strouhal_number_v_y, 0.2, atol=0.04)
+
+        # `argmax` always returns a frequency, so also check that the spectrum has a clear
+        # peak. The current value is about 0.47. For a signal without a clear oscillation,
+        # the band around the dominant frequency contains only a few of the 75 frequency
+        # bins, so the band fraction would be around 0.05.
+        @test band_fraction_v_y > 0.3
+
+        # Check the drag and lift computation with the `ThrustCalculator`.
+        # The output interval is `dt = 0.02`, so `tspan = (0.0, 5.0)` yields
+        # 5.0 / 0.02 + 1 = 251 samples.
+        @test length(drag_coefficients) == length(times) == 251
+        @test length(lift_coefficients) == length(times)
+        @test all(isfinite, drag_coefficients)
+        @test all(isfinite, lift_coefficients)
+
+        # The current mean drag coefficient is about 1.44. The value at the coarse
+        # resolution is sensitive to small floating point differences, so use loose bounds.
+        @test 1.0 < drag_coefficient_mean < 1.5
+
+        # The lift oscillates around zero due to the symmetry of the setup.
+        # The current mean lift coefficient is about -0.13.
+        @test abs(mean(lift_coefficients_cut)) < 0.15
+    end
+
+    @trixi_testset "vortex_street_2d (reference data)" begin
+        # Analyze the committed reference data with the default parameters.
+        # No simulation is involved, so the results are deterministic and we can use
+        # tight tolerances.
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "vortex_street_2d",
+                                                  "plot_vortex_street_reference_2d.jl")) [
+            r"┌ Info: .*\n",
+            r"└ .*\n"
+        ]
+
+        @test isapprox(strouhal_number, 0.20684736091297667, rtol=1e-8)
+        @test isapprox(drag_coefficient_mean, 1.592874195484588, rtol=1e-8)
+        @test isapprox(lift_amplitude, 0.8373496986802798, rtol=1e-8)
+        @test isapprox(band_fraction, 0.36520631411731713, rtol=1e-8)
+    end
 end
