@@ -48,7 +48,7 @@
 # A system is sorted exactly when its cell list is updated. Therefore, systems whose
 # cell lists are not updated (like fixed walls, see `points_moving`) are only sorted once
 # at the beginning of the simulation.
-struct ParticleSorting{I, A, B, V}
+struct ParticleSorting{I, A, B, V, U}
     # `original_index[system_index][i]` is the index in the integration arrays
     # of the particle with index `i` in the system arrays.
     # `sorted_index[system_index]` is the inverse of `original_index[system_index]`.
@@ -61,12 +61,12 @@ struct ParticleSorting{I, A, B, V}
     array_buffers  :: B
     # Integration arrays in system order (of the type `SortedODEArray`).
     v_ode_sorted  :: V
-    u_ode_sorted  :: V
+    u_ode_sorted  :: U
     dv_ode_sorted :: V
     # Buffer to reorder `u_ode_sorted` when particles are sorted.
     # `dv_ode_sorted` is used as buffer to reorder `v_ode_sorted`
     # (see `reorder_sorted_ode_arrays!`).
-    u_ode_buffer :: V
+    u_ode_buffer :: U
 end
 
 # Integration arrays in system order.
