@@ -161,8 +161,12 @@ function sort_particles!(system::RequiresSortingSystem, v, u,
         cell_coords[particle] = PointNeighbors.cell_coords(point_coords, nhs)
     end
 
+    # Sort the cells in column-major order (the first coordinate varies fastest), which is
+    # the order of the cell indices of a `FullGridCellList` and therefore the order of
+    # a neighborhood search that sorts the points in every update.
+    # Note that `reverse` reverses the order of the coordinates, not the sorting order.
     # TODO `sortperm` works on CUDA but not (yet) on Metal
-    perm = sortperm(transfer2cpu(cell_coords))
+    perm = sortperm(transfer2cpu(cell_coords), by=reverse)
 
     sort_system!(system, v, u, perm, system.buffer)
 
