@@ -28,9 +28,23 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 - `ImplicitIncompressibleSPHSystem` supports GPU execution, also in single precision.
 - Added a periodic manufactured-field study of SPH correction consistency in 1D, 2D and 3D (#1286).
+- Sun particle shifting can now use a local strain speed (`strain_coefficient=C`) or the
+  observed rate of pair separation (`strain_coefficient=:auto`). With summation density,
+  `density_neutral_iterations` reduces the change in the raw density sum due to shifting.
+- Added the decaying shear wave as a periodic 2D validation case for WCSPH and EDAC.
 
 ### Important Bugfixes
 
+- Sun particle shifting now uses the radial kernel gradient for particle regularization.
+  EDAC includes pressure transport along integrated Sun shifting velocities (#1286).
+- Fixed spurious density changes from Sun (2019) shifting on irregular particle sets
+  when using `ContinuityDensity()` (#1286).
+- `ViscosityMorris`, `ViscosityAdami`, their SGS variants and `ViscosityCarreauYasuda` now
+  bound the squared pair distance in the viscous force from below by `epsilon * h^2`
+  instead of adding `epsilon * h^2`. The additive form weakened every pair interaction by
+  a resolution-independent amount, about 2.4% of the viscous force for `h = 2.5Δx` with
+  the default `epsilon = 0.01`. Results of simulations with these models change
+  slightly (#1286).
 - Fixed SPH correction updates to apply density corrections before pressure and update
   boundary, gradient, and surface quantities in consistent phases across fluid and
   structure systems (#1284).

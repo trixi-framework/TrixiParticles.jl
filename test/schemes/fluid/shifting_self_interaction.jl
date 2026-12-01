@@ -46,6 +46,24 @@
         GC.@preserve v u begin
             uf = TP.wrap_u(u, system, semi)
             initial_error, _ = cloud_quality(system, semi, uf)
+            # Sun's geometric displacement is the gradient of a weighted sum of
+            # radial kernels on the cloud. Check it independently on one particle.
+            TP.update_shifting_from_callback!(system, shifting, v, u, semi)
+            x = TP.current_coordinates(uf, system)
+            a = 1
+            vf = TP.wrap_v(v, system, semi)
+            rho = TP.current_density(vf, system)
+            ref = zero(SVector{2, Float64})
+            for b in axes(x, 2)
+                d = SVector{2}(x[:, a] - x[:, b]);
+                d -= round.(d)
+                r = norm(d)
+                0 < r < 4dx || continue
+                weight = 1 + 0.2*(TP.kernel(kernel, r, 2dx)/TP.kernel(kernel, dx, 2dx))^4
+                ref -= 8dx * shifting.v_factor * system.mass[b] / (rho[a]+rho[b]) * weight *
+                       TP.kernel_grad(kernel, d, r, 2dx)
+            end
+            @test system.cache.delta_v[:, a] ≈ ref
             # The physical consistency operator still needs its nonzero self-gradient.
             self_gradients = [norm(TP.smoothing_kernel_grad(system, SVector(0.0, 0.0), 0.0,
                                                             a))

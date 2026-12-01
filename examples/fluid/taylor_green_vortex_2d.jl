@@ -14,6 +14,10 @@
 using TrixiParticles
 using OrdinaryDiffEqLowStorageRK
 
+if !isdefined(@__MODULE__, :tgv_relax!)
+    include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
+end
+
 # ==========================================================================================
 # ==== Resolution
 particle_spacing = 0.02
@@ -58,48 +62,64 @@ n_particles_xy = round(Int, box_length / particle_spacing)
 # ==========================================================================================
 # ==== Fluid
 wcsph = false
+density_calculator = wcsph ? ContinuityDensity() : SummationDensity()
 
 nu = U * box_length / reynolds_number
 viscosity = ViscosityAdami(; nu)
 
 background_pressure = sound_speed^2 * fluid_density
+shifting_technique = TransportVelocityAdami(; background_pressure)
+state_equation = StateEquationCole(; sound_speed, reference_density=fluid_density,
+                                   exponent=1)
 
 smoothing_length = 1.0 * particle_spacing
 smoothing_kernel = SchoenbergQuinticSplineKernel{2}()
 density_correction = nothing
 gradient_correction = nothing
+edac_alpha = 0.5
 
 # To be set via `trixi_include`
-perturb_coordinates = true
-fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.0, 0.0),
-                         # Perturb particle coordinates to avoid stagnant streamlines without TVF
-                         coordinates_perturbation=perturb_coordinates ? 0.2 : nothing, # To avoid stagnant streamlines when not using TVF.
-                         density=fluid_density, pressure=initial_pressure_function,
-                         velocity=initial_velocity_function)
+perturb_coordinates = nothing # legacy explicit true / false select perturbed / lattice
+particle_layout = isnothing(perturb_coordinates) ?
+                  (density_calculator isa SummationDensity ? :relaxed : :perturbed) :
+                  (perturb_coordinates ? :perturbed : :lattice)
+layout_seed = 1234
+initialize_density_from_pressure = false
+initial_density = initialize_density_from_pressure ?
+                  (x -> TrixiParticles.inverse_state_equation(state_equation,
+                                                              initial_pressure_function(x))) :
+                  fluid_density
+fluid = if particle_layout === :relaxed
+    coords = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy),
+                              (0.0, 0.0);
+                              density=fluid_density).coordinates
+    tgv_relax!(coords, particle_spacing, layout_seed; box_length)
+    InitialCondition(; particle_spacing, coordinates=coords, density=initial_density,
+                     pressure=initial_pressure_function, velocity=initial_velocity_function)
+elseif particle_layout in (:lattice, :perturbed)
+    RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.0, 0.0);
+                     coordinates_perturbation=particle_layout === :perturbed ? 0.2 :
+                                              nothing,
+                     density=initial_density, pressure=initial_pressure_function,
+                     velocity=initial_velocity_function)
+else
+    throw(ArgumentError("particle_layout must be :relaxed, :perturbed or :lattice"))
+end
 if wcsph
-    # Using `SummationDensity()` with `perturb_coordinates = true` introduces noise in the simulation
-    # due to bad density estimates resulting from perturbed particle positions.
-    # Adami et al. 2013 use the final particle distribution from an relaxation step for the initial condition
-    # and impose the analytical velocity profile.
-    density_calculator = ContinuityDensity()
-    state_equation = StateEquationCole(; sound_speed, reference_density=fluid_density,
-                                       exponent=1)
+    density_diffusion = nothing
     fluid_system = WeaklyCompressibleSPHSystem(fluid;
                                                smoothing_kernel, smoothing_length,
-                                               density_calculator, state_equation,
+                                               density_calculator, density_diffusion,
+                                               state_equation,
                                                density_correction, gradient_correction,
                                                pressure_acceleration=TrixiParticles.inter_particle_averaged_pressure,
-                                               viscosity,
-                                               shifting_technique=TransportVelocityAdami(;
-                                                                                         background_pressure))
+                                               viscosity, shifting_technique)
 else
-    density_calculator = SummationDensity()
     fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
                                                sound_speed, density_calculator,
+                                               alpha=edac_alpha,
                                                density_correction, gradient_correction,
-                                               shifting_technique=TransportVelocityAdami(;
-                                                                                         background_pressure),
-                                               viscosity)
+                                               shifting_technique, viscosity)
 end
 
 # ==========================================================================================
@@ -118,7 +138,8 @@ pp_callback = nothing
 
 callbacks = CallbackSet(info_callback, saving_callback, pp_callback, UpdateCallback())
 
-dt_max = min(smoothing_length / 4 * (sound_speed + U), smoothing_length^2 / (8 * nu))
+# Acoustic CFL ≤ 0.25; the viscous limit is h² / (8ν).
+dt_max = min(smoothing_length / (4 * (sound_speed + U)), smoothing_length^2 / (8 * nu))
 
 # Use a Runge-Kutta method with automatic (error based) time step size control
 saveat = ()

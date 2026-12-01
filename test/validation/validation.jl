@@ -1,6 +1,8 @@
 @testset verbose=true "Validation" begin
     include("corrections.jl")
     include("tgv_decay.jl")
+    include("periodic_audits.jl")
+    include("shear_wave_2d.jl")
 
     @trixi_testset "poiseuille_carreau_2d" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,

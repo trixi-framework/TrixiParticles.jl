@@ -107,9 +107,9 @@ end
     # This is basically the continuity equation times `sound_speed^2`
     artificial_eos = m_b * rho_a / rho_b * sound_speed^2 * dot(v_diff, grad_kernel)
 
-    eta_a = rho_a * nu_edac
-    eta_b = rho_b * nu_edac
-    eta_tilde = 2 * eta_a * eta_b / (eta_a + eta_b)
+    # The two dynamic diffusivities share ν_EDAC. Factor it out of their harmonic
+    # mean so that switching off pressure diffusion gives zero rather than 0/0.
+    eta_tilde = nu_edac * (2 * rho_a * rho_b / (rho_a + rho_b))
 
     smoothing_length_average = (smoothing_length(particle_system, particle) +
                                 smoothing_length(neighbor_system, neighbor)) / 2
@@ -129,7 +129,19 @@ end
     damping_term = volume_term * tmp * pressure_diff * dot(grad_kernel, pos_diff)
 
     # Pressure is stored in `v` right after the velocity
-    dv[ndims(particle_system) + 1, particle] += artificial_eos + damping_term
+    transport = edac_pressure_transport(shifting_technique(particle_system),
+                                        particle_system,
+                                        particle, pressure_diff, volume_b, grad_kernel)
+    dv[ndims(particle_system) + 1, particle] += artificial_eos + damping_term + transport
 
     return dv
+end
+
+@inline edac_pressure_transport(shifting, system, particle, dp, volume_b, grad) = zero(dp)
+
+# Along the integrated Sun trajectory, D_(v+δv)p = D_v p + δv⋅∇p.
+# dp is p_a - p_b, hence the minus sign in the difference gradient.
+@inline function edac_pressure_transport(shifting::ParticleShiftingTechnique{true}, system,
+                                         particle, dp, volume_b, grad)
+    return -volume_b * dp * dot(delta_v(system, shifting, particle), grad)
 end

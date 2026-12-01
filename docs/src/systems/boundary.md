@@ -211,7 +211,7 @@ condition is applied.
 
 ### [Corrections](@id boundary_corrections)
 
-When the adjacent fluid system or boundary model uses a [correction](@ref corrections) with a kernel gradient
+When the adjacent fluid system or boundary model uses a [correction](@ref sph_corrections) with a kernel gradient
 that is not antisymmetric, i.e., [`KernelCorrection`](@ref), [`GradientCorrection`](@ref),
 [`BlendedGradientCorrection`](@ref) or [`MixedKernelGradientCorrection`](@ref),
 the pressure acceleration cannot use
