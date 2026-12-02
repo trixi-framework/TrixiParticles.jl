@@ -518,7 +518,7 @@ function standalone_template(neighborhood_search::SortingGridNeighborhoodSearch)
     (; min_corner, max_corner) = cell_list
 
     cell_list_ = FullGridCellList(; min_corner, max_corner,
-                                  backend=CompactVectorOfVectors{Int32})
+                                  backend=PointNeighbors.CompactVectorOfVectors{Int32})
 
     NDIMS = ndims(neighborhood_search)
 
@@ -526,9 +526,29 @@ function standalone_template(neighborhood_search::SortingGridNeighborhoodSearch)
                                          update_strategy=ParallelUpdate())
 end
 
+# Whether the neighborhood search created with `standalone_template(neighborhood_search)`
+# can be initialized directly on GPUs. Otherwise, it is initialized on the CPU and then
+# moved to the GPU.
+initialize_standalone_on_device(neighborhood_search) = false
+
+function initialize_standalone_on_device(neighborhood_search::PointNeighbors.GridNHSPair)
+    return initialize_standalone_on_device(neighborhood_search.neighbor_search)
+end
+
+# The template of a `SortingGridNeighborhoodSearch` (see `standalone_template`) only uses
+# the corners and the periodic box of the search, which are available on GPUs, and it is
+# initialized with a parallel counting sort, which also runs on GPUs.
+# TODO implement for other NHS implementations
+initialize_standalone_on_device(::SortingGridNeighborhoodSearch) = true
+
 function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing_length,
                                        point_coords)
-    if isapprox(smoothing_length, initial_smoothing_length(ref_system))
+    # When particle sorting is used, updating the existing neighborhood searches would sort
+    # the particles, and `v_ode` and `u_ode` would have to be copied again from the
+    # integration arrays, which are not available here. Therefore, new neighborhood
+    # searches are created in this case.
+    if isnothing(particle_sorting(semi)) &&
+       isapprox(smoothing_length, initial_smoothing_length(ref_system))
         # Check if the neighborhood searches can be used with different points
         # than it was initialized with.
         f(system) = PointNeighbors.requires_update(get_neighborhood_search(ref_system,
@@ -536,9 +556,9 @@ function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing
         if !any(f, semi.systems)
             # We can use the existing neighborhood searches.
             # Update existing NHS with the current coordinates.
-            # When `ParticleSorting` is used, this also sorts the particles
-            # and the sorted copies `v_ode` and `u_ode`.
-            update_nhs!(semi, v_ode, u_ode)
+            # Only the NHS is updated, so that no particles of the solution
+            # are deactivated (see `update_nhs!`).
+            update_nhs!(semi, semi.neighborhood_search_handler, v_ode, u_ode)
             return map(system -> get_neighborhood_search(ref_system, system, semi),
                        semi.systems)
         end
@@ -551,6 +571,24 @@ function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing
         u = wrap_u(u_ode, system, semi)
         system_coords = current_coordinates(u, system)
         old_nhs = get_neighborhood_search(ref_system, system, semi)
+
+        if semi.parallelization_backend isa KernelAbstractions.GPU &&
+           initialize_standalone_on_device(old_nhs)
+            # Create the new neighborhood search on the CPU without data,
+            # move it to the GPU and initialize it there.
+            # TODO remove once NHS initialization is always done on the GPU.
+            nhs_ = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs),
+                                                           search_radius,
+                                                           nparticles(system))
+            nhs = Adapt.adapt(semi.parallelization_backend, nhs_)
+            point_coords_device = Adapt.adapt(semi.parallelization_backend, point_coords)
+
+            PointNeighbors.initialize!(nhs, point_coords_device, system_coords;
+                                       eachindex_y=each_active_particle(system),
+                                       parallelization_backend=semi.parallelization_backend)
+
+            return nhs
+        end
 
         # `PointNeighbors.initialize!` is not GPU-compatible for every update strategy,
         # so we need to initialize on the CPU and then adapt back to the GPU.

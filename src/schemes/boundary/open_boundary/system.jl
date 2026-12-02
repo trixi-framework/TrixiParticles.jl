@@ -318,14 +318,12 @@ end
     return du
 end
 
-function update_positions!(system::OpenBoundarySystem, v, u, v_ode, u_ode, semi, t)
+# `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
+# Particles that move outside of it are deactivated to prevent simulation crashes.
+function deactivate_out_of_bounds_particles!(system::OpenBoundarySystem, u, semi)
     nhs = get_neighborhood_search(system.fluid_system, system, semi)
 
-    # `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
-    # This function deactivates particles that move outside the bounding box to prevent
-    # simulation crashes.
-    # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
-    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, u, semi)
 end
 
 function update_boundary_interpolation!(system::OpenBoundarySystem, v, u, v_ode, u_ode,
@@ -350,7 +348,12 @@ function update_open_boundary_eachstep!(system::OpenBoundarySystem, v_ode, u_ode
         # to ensure quantities remain consistent with the current simulation state.
         calculate_flow_rate!(system, v_ode, u_ode, semi)
 
-        @trixi_timeit timer() "check domain" check_domain!(system, v, u, v_ode, u_ode, semi)
+        # The integration arrays are needed to sort the particles again
+        # after particles have been transferred (see `check_domain!`).
+        v_ode_integration, u_ode_integration = integrator.u.x
+        @trixi_timeit timer() "check domain" check_domain!(system, v, u, v_ode, u_ode, semi;
+                                                           v_ode_integration,
+                                                           u_ode_integration)
 
         update_pressure_model!(system, v, u, semi, integrator.dt)
 
@@ -392,7 +395,11 @@ function calculate_flow_rate!(system::OpenBoundarySystem{<:Any, ELTYPE, NDIMS},
     return system
 end
 
-function check_domain!(system, v, u, v_ode, u_ode, semi)
+# When particle sorting is used, `v_ode` and `u_ode` are the sorted copies, and
+# `v_ode_integration` and `u_ode_integration` have to be the integration arrays.
+# Without sorting, these are the same arrays.
+function check_domain!(system, v, u, v_ode, u_ode, semi;
+                       v_ode_integration=v_ode, u_ode_integration=u_ode)
     (; boundary_zones, boundary_candidates, fluid_candidates, fluid_system) = system
 
     u_fluid = wrap_u(u_ode, fluid_system, semi)
@@ -465,8 +472,13 @@ function check_domain!(system, v, u, v_ode, u_ode, semi)
     update_system_buffer!(system.buffer)
     update_system_buffer!(fluid_system.buffer)
 
-    # Since particles have been transferred, the neighborhood searches must be updated
-    update_nhs!(semi, v_ode, u_ode)
+    # Since particles have been transferred, the neighborhood searches must be updated.
+    # When particle sorting is used, this sorts the particles again. The modified sorted copies
+    # are copied back to the integration arrays first, which are then copied again to the
+    # sorted copies `v_ode` and `u_ode` in the new system order, so that `v` and `u` stay
+    # valid (see `update_nhs!`).
+    unsort_ode_arrays!(v_ode_integration, u_ode_integration, v_ode, u_ode, semi)
+    update_nhs!(semi, v_ode_integration, u_ode_integration)
 
     update_boundary_zone_indices!(system, u, boundary_zones, semi)
 

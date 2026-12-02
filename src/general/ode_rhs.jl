@@ -121,17 +121,19 @@ end
 # Otherwise, this returns the integration arrays.
 # All following operations have to use the returned sorted arrays.
 function update_systems_and_nhs(v_ode_integration, u_ode_integration, semi, t)
-    v_ode, u_ode = sorted_ode_arrays(v_ode_integration, u_ode_integration, semi)
-
     # First update step before updating the NHS
-    # (for example for writing the current coordinates in the TLSPH system)
+    # (for example for writing the current coordinates in the TLSPH system).
+    # When particles are sorted, this is using read-only views of the integration arrays
+    # in the previous system order (see `PreviousOrderODEArray`).
+    v_ode, u_ode = previous_order_ode_arrays(v_ode_integration, u_ode_integration, semi)
     foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
         update_positions!(system, v, u, v_ode, u_ode, semi, t)
     end
 
-    # Update NHS. When `ParticleSorting` is used, this also re-sorts the particles
-    # and the sorted copies `v_ode` and `u_ode`.
-    @trixi_timeit timer() "update nhs" update_nhs!(semi, v_ode, u_ode)
+    # Update NHS and get the integration arrays in system order (see `update_nhs!`).
+    # When `ParticleSorting` is used, this sorts the particles and returns sorted copies.
+    v_ode, u_ode = @trixi_timeit timer() "update nhs" update_nhs!(semi, v_ode_integration,
+                                                                  u_ode_integration)
 
     # Second update step.
     # This is used to calculate density and pressure of the fluid systems
@@ -159,6 +161,7 @@ function update_systems_and_nhs(v_ode_integration, u_ode_integration, semi, t)
         update_final!(system, v, u, v_ode, u_ode, semi, t)
     end
 
+    # Return the arrays in the new system order.
     return v_ode, u_ode
 end
 
