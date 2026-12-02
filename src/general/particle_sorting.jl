@@ -63,10 +63,6 @@ struct ParticleSorting{I, A, B, V, U}
     v_ode_sorted  :: V
     u_ode_sorted  :: U
     dv_ode_sorted :: V
-    # Buffer to reorder `u_ode_sorted` when particles are sorted.
-    # `dv_ode_sorted` is used as buffer to reorder `v_ode_sorted`
-    # (see `reorder_sorted_ode_arrays!`).
-    u_ode_buffer :: U
 end
 
 # Integration arrays in system order.
@@ -201,15 +197,14 @@ function create_particle_sorting(semi, v_ode, u_ode)
                               array_buffers,
                               SortedODEArray(similar(v_ode)),
                               SortedODEArray(similar(u_ode)),
-                              SortedODEArray(similar(v_ode)),
-                              SortedODEArray(similar(u_ode)))
+                              SortedODEArray(similar(v_ode)))
     semi_new = @set semi.particle_sorting = sorting
 
     # Sort all systems once with their cell lists, which have been initialized
     # with the unsorted particles. Systems whose cell lists are never updated are never
-    # sorted again. There are no sorted copies of the integration arrays to be reordered yet.
+    # sorted again.
     foreach_system(semi_new) do system
-        sort_particles_by_nhs!(system, sorting, nothing, nothing, semi_new)
+        sort_particles_by_nhs!(system, sorting, semi_new)
     end
 
     return sorting
@@ -232,32 +227,25 @@ end
 @inline zip_tuples(a, b) = map(tuple, a, b)
 
 # `semi.particle_sorting` is `nothing` -> particles are not sorted.
-@inline sort_particles_by_nhs!(system, ::Nothing, v_ode, u_ode, semi) = system
+@inline sort_particles_by_nhs!(system, ::Nothing, semi) = system
 
-# Reorder all arrays of `system` and the sorted copies `v_ode_sorted` and `u_ode_sorted`
-# of the integration arrays with the permutation of its cell list, which has been
-# updated with the coordinates in the previous system order.
-function sort_particles_by_nhs!(system, sorting::ParticleSorting,
-                                v_ode_sorted, u_ode_sorted, semi)
+# Reorder all arrays of `system` with the permutation of its cell list.
+function sort_particles_by_nhs!(system, sorting::ParticleSorting, semi)
     system_index = system_indices(system, semi)
     arrays = sorting.arrays_to_sort[system_index]
     buffers = sorting.array_buffers[system_index]
 
     @trixi_timeit timer() "sort particles" begin
-        sort_particles_by_nhs_inner!(system, sorting, arrays, buffers,
-                                     v_ode_sorted, u_ode_sorted, system_index, semi)
+        sort_particles_by_nhs_inner!(system, sorting, arrays, buffers, system_index, semi)
     end
 end
 
-function sort_particles_by_nhs_inner!(system, sorting, arrays, buffers,
-                                      v_ode_sorted, u_ode_sorted, system_index, semi)
+function sort_particles_by_nhs_inner!(system, sorting, arrays, buffers, system_index, semi)
     nhs = PointNeighbors.grid_nhs_pair(semi.neighborhood_search_handler.neighborhood_search,
                                        system_index, system_index)
 
     # `old_index[i]` is the index in the previous system order of the now `i`-th particle.
     old_index = PointNeighbors.point_permutation(nhs)
-
-    reorder_sorted_ode_arrays!(v_ode_sorted, u_ode_sorted, system, old_index, semi)
 
     original_index = sorting.original_index[system_index]
     sorted_index = sorting.sorted_index[system_index]
@@ -293,24 +281,6 @@ function sort_particles_by_nhs_inner!(system, sorting, arrays, buffers,
     return system
 end
 
-# No integration arrays to reorder (this is the case for the initial sorting).
-reorder_sorted_ode_arrays!(::Nothing, ::Nothing, system, old_index, semi) = nothing, nothing
-
-function reorder_sorted_ode_arrays!(v_ode_sorted, u_ode_sorted, system, old_index, semi)
-    # Systems without integrated particles have no data in the integration arrays.
-    n_integrated_particles(system) == 0 && return nothing
-
-    sorting = particle_sorting(semi)
-
-    # `dv_ode_sorted` is only used in `kick!` after the particles have been sorted
-    # and can therefore be used as a buffer here.
-    reorder_particle_array!(wrap_v(v_ode_sorted, system, semi), old_index,
-                            wrap_v(sorting.dv_ode_sorted, system, semi), semi)
-    reorder_particle_array!(wrap_u(u_ode_sorted, system, semi), old_index,
-                            wrap_u(sorting.u_ode_buffer, system, semi), semi)
-
-    return v_ode_sorted, u_ode_sorted
-end
 
 # `new_index[old_index[i]] = i` for all `i`.
 function invert_permutation!(new_index, old_index, semi)
@@ -525,4 +495,66 @@ function copy_parallel!(dest, src, semi)
     end
 
     return dest
+end
+
+# An integration array viewed in the current system order, which is the order of
+# the neighborhood searches before their update. `wrap_v` and `wrap_u` return views
+# of the columns of the integration array in the order of `original_index`.
+# `update_systems_and_nhs` and `update_nhs!` update the systems and the neighborhood
+# searches with these views, so that the integration arrays only have to be copied
+# to system order once, after the particles have been sorted.
+# Note that these views are read-only and must not be modified (see `update_positions!`).
+struct PreviousOrderODEArray{A, S}
+    array   :: A
+    sorting :: S
+end
+
+@inline function wrap_v_unchecked(v_ode::PreviousOrderODEArray, system, semi)
+    return previous_order_view(wrap_v_unchecked(v_ode.array, system, semi), v_ode, system,
+                               semi)
+end
+
+@inline function wrap_u_unchecked(u_ode::PreviousOrderODEArray, system, semi)
+    return previous_order_view(wrap_u_unchecked(u_ode.array, system, semi), u_ode, system,
+                               semi)
+end
+
+@inline function wrap_v(v_ode::PreviousOrderODEArray, system, semi)
+    return wrap_v_unchecked(v_ode, system, semi)
+end
+
+@inline function wrap_u(u_ode::PreviousOrderODEArray, system, semi)
+    return wrap_u_unchecked(u_ode, system, semi)
+end
+
+# `view(array, :, original_index)` for the integration array `array` of `system`.
+@inline function previous_order_view(array, ode::PreviousOrderODEArray, system, semi)
+    original_index = ode.sorting.original_index[system_indices(system, semi)]
+
+    # Systems without integrated particles have no columns in the integration arrays.
+    # Note that the particles are only sorted when either all or none of the particles
+    # of a system are integrated (see `create_particle_sorting`).
+    index = view(original_index, axes(array, 2))
+
+    # The values of `original_index` are valid column indices by construction.
+    # Checking them would require scalar indexing on GPUs.
+    return @inbounds view(array, :, index)
+end
+
+# Return views of the integration arrays in the current system order when particle sorting
+# is used (see `PreviousOrderODEArray`). Otherwise, return the integration arrays.
+function previous_order_ode_arrays(v_ode, u_ode, semi)
+    return previous_order_ode_arrays(v_ode, u_ode, semi, particle_sorting(semi))
+end
+
+previous_order_ode_arrays(v_ode, u_ode, semi, ::Nothing) = (v_ode, u_ode)
+
+function previous_order_ode_arrays(v_ode, u_ode, semi, sorting::ParticleSorting)
+    # Passing already sorted copies is likely a mistake.
+    if v_ode isa SortedODEArray || u_ode isa SortedODEArray
+        throw(ArgumentError("expected the integration arrays, but got sorted copies " *
+                            "of the integration arrays"))
+    end
+
+    return PreviousOrderODEArray(v_ode, sorting), PreviousOrderODEArray(u_ode, sorting)
 end

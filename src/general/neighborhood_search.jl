@@ -23,19 +23,29 @@ function extract_periodic_box(nhs::PointNeighbors.GridNHSPair)
     return extract_periodic_box(nhs.neighbor_search)
 end
 
-deactivate_out_of_bounds_particles!(system, buffer, nhs, v, u, semi) = system
+# Deactivate the particles of `system` that have left the domain of the neighborhood
+# search that stores them. This is called before the neighborhood searches are updated
+# (see `update_nhs!`), since some NHS implementations cannot store particles outside
+# their domain.
+# Particles are only marked as inactive (see `mark_inactive!`), and the state of the
+# inactive particles is applied in `update_systems_and_nhs` because `v` and `u` must
+# not be modified before the neighborhood searches are updated.
+# Deactivating particles is only possible in combination with a `SystemBuffer`.
+deactivate_out_of_bounds_particles!(system, u, semi) = system
+
+deactivate_out_of_bounds_particles!(system, buffer, nhs, u, semi) = system
 
 function deactivate_out_of_bounds_particles!(system, buffer::SystemBuffer,
-                                             nhs::GridNeighborhoodSearch, v, u, semi)
-    deactivate_out_of_bounds_particles!(system, buffer, nhs, nhs.cell_list, v, u, semi)
+                                             nhs::GridNeighborhoodSearch, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer, nhs, nhs.cell_list, u, semi)
 end
 
 function deactivate_out_of_bounds_particles!(system, buffer::SystemBuffer,
-                                             nhs::PointNeighbors.GridNHSPair, v, u, semi)
-    deactivate_out_of_bounds_particles!(system, buffer, nhs.neighbor_search, v, u, semi)
+                                             nhs::PointNeighbors.GridNHSPair, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer, nhs.neighbor_search, u, semi)
 end
 
-function deactivate_out_of_bounds_particles!(system, buffer, nhs, cell_list, v, u, semi)
+function deactivate_out_of_bounds_particles!(system, buffer, nhs, cell_list, u, semi)
     return system
 end
 
@@ -44,7 +54,7 @@ end
 # simulation crashes.
 # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
 function deactivate_out_of_bounds_particles!(system, ::SystemBuffer, nhs,
-                                             cell_list::FullGridCellList, v, u, semi)
+                                             cell_list::FullGridCellList, u, semi)
     @trixi_timeit timer() "deactivate out of bounds particle" begin
         @threaded semi for particle in each_integrated_particle(system)
             particle_position = current_coords(u, system, particle)
@@ -54,7 +64,7 @@ function deactivate_out_of_bounds_particles!(system, ::SystemBuffer, nhs,
             # It tests that particles are inside the inner grid (without the padding layer for neighbor query).
             if !all(cell[i] in 2:(size(cell_list.linear_indices, i) - 1)
                     for i in eachindex(cell))
-                deactivate_particle!(system, particle, v, u)
+                mark_inactive!(system, particle)
             end
         end
 
@@ -673,12 +683,41 @@ function initialize_self_interaction_nhs(system, neighborhood_search,
 end
 
 # === Neighborhood search updates (per-system) ===
-# Update the neighborhood searches with the current coordinates in `u_ode`.
-# When `ParticleSorting` is used, this also sorts the particles, and `v_ode` and `u_ode`
-# must be the sorted copies returned by `sorted_ode_arrays`, which are reordered
-# here together with the particles (see `particle_sorting.jl`).
+# Update the neighborhood searches with the coordinates in the integration arrays
+# `v_ode` and `u_ode`.
+# When particle sorting is used (see `particle_sorting.jl`), this function sorts
+# the particles and return sorted copies of the integration arrays in system order.
+# Particles that have left the domain of their neighborhood search are deactivated
+# (see `deactivate_out_of_bounds_particles!`), and their `u` and `v` are set accordingly.
+# Like with `sorted_ode_arrays`, the returned copies will be overwritten later.
+# When modifying these sorted copies, they have to be copied back to the integration arrays
+# (see `unsort_ode_arrays!`).
+#
+# When no sorting is used, this returns `v_ode` and `u_ode`.
 function update_nhs!(semi, v_ode, u_ode)
-    update_nhs!(semi, semi.neighborhood_search_handler, v_ode, u_ode)
+    # When particle sorting is used, the neighborhood searches are updated with read-only
+    # views of the integration arrays in the current system order (see `PreviousOrderODEArray`).
+    # Otherwise, these are the integration arrays.
+    v_ode_, u_ode_ = previous_order_ode_arrays(v_ode, u_ode, semi)
+
+    foreach_system(semi) do system
+        u = wrap_u(u_ode_, system, semi)
+        deactivate_out_of_bounds_particles!(system, u, semi)
+    end
+
+    # When particle sorting is used, this also sorts the particles.
+    update_nhs!(semi, semi.neighborhood_search_handler, v_ode_, u_ode_)
+
+    # When particle sorting is used, copy the integration arrays in the new system order.
+    v_ode_system_order, u_ode_system_order = sorted_ode_arrays(v_ode, u_ode, semi)
+
+    # Set `u` and `v` for particles marked as inactive
+    # by `deactivate_out_of_bounds_particles!` above.
+    # This can't happen in `deactivate_out_of_bounds_particles!` because that function
+    # works on the previous-order arrays, which are read-only (are overwritten by sorting).
+    apply_inactive_states!(v_ode_system_order, u_ode_system_order, semi)
+
+    return v_ode_system_order, u_ode_system_order
 end
 
 function update_nhs!(semi, handler, v_ode, u_ode)
@@ -754,7 +793,7 @@ function update_nhs!(semi, handler::CombinedNHSHandler, v_ode, u_ode)
                                eachindex=each_active_particle(system),
                                parallelization_backend=semi.parallelization_backend)
 
-        sort_particles_by_nhs!(system, particle_sorting(semi), v_ode, u_ode, semi)
+        sort_particles_by_nhs!(system, particle_sorting(semi), semi)
     end
 
     return semi

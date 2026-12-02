@@ -155,7 +155,13 @@ end
                                         system_correction(system), system, particle)
 end
 
-# System updates do nothing by default, but can be dispatched if needed
+# System updates do nothing by default, but can be dispatched if needed.
+# `update_positions!` is called before the neighborhood searches are updated, for example
+# to update coordinates stored in the system that the neighborhood searches use.
+# It must not modify `v` and `u`. When particles are sorted, these are read-only views of
+# the integration arrays in the previous system order (see `PreviousOrderODEArray`).
+# Using the NHS for neighbor loops is not allowed in this function, since the NHS is not
+# updated yet.
 function update_positions!(system, v, u, v_ode, u_ode, semi, t)
     return system
 end
