@@ -216,7 +216,7 @@ function create_particle_sorting(semi, v_ode, u_ode)
 end
 
 function allocate_index(semi, n)
-    index = allocate(semi.parallelization_backend, Int, n)
+    index = allocate(semi.parallelization_backend, Int32, n)
     index .= 1:n
 
     return index
