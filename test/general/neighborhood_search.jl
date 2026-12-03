@@ -23,7 +23,7 @@
         # All particles should remain active
         initial_count = count(buffer.active_particle)
         TrixiParticles.deactivate_out_of_bounds_particles!(system, buffer, dummy_nhs,
-                                                           cell_list, u, semi)
+                                                           cell_list, u, u, semi)
         @test count(buffer.active_particle) == initial_count
     end
 
@@ -43,7 +43,7 @@
         semi = DummySemidiscretization()
 
         TrixiParticles.deactivate_out_of_bounds_particles!(system, buffer, dummy_nhs,
-                                                           cell_list, u, semi)
+                                                           cell_list, u, u, semi)
 
         # Particles 3 and 5 should be deactivated
         @test buffer.active_particle[3] == false
@@ -72,7 +72,7 @@
         semi = DummySemidiscretization()
 
         TrixiParticles.deactivate_out_of_bounds_particles!(system, buffer, dummy_nhs,
-                                                           cell_list, u, semi)
+                                                           cell_list, u, u, semi)
 
         # All should still be active
         @test all(buffer.active_particle)

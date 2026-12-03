@@ -20,17 +20,20 @@
 # Therefore, indexing the raw integration arrays with a particle index of a system
 # is not safe when sorting is enabled.
 #
-# Instead, `v_ode` and `u_ode` are copied to sorted arrays (`SortedODEArray`s)
-# in system order before they are used (see `sorted_ode_arrays`).
-# All functions working with integration arrays (`kick!`, callbacks, postprocessing)
-# work with these sorted copies. `update_systems_and_nhs` returns them.
-# Callbacks that modify the integration arrays copy the sorted arrays back
-# to the integration order at the end (see `unsort_ode_arrays!`).
-# The computed `dv_ode` in `kick!` is copied back to the integration order as well.
-# With sorting, `wrap_v` and `wrap_u` throw an error for arrays that are not
-# `SortedODEArray`s to prevent accessing the integration arrays in the wrong order.
-# Only `drift!` works directly with the integration arrays, using `original_index`
-# explicitly.
+# Instead, `wrap_v` and `wrap_u` return views of the integration arrays in system order
+# (see `system_order_view`). These views always use the current system order,
+# so functions working with the integration arrays (callbacks, postprocessing)
+# don't need to know whether particles are sorted, and they can modify the integration
+# arrays through these views.
+#
+# However, reading particle data through these views requires gathers, which are slow
+# in the neighbor loops of the interactions. Therefore, `update_systems_and_nhs` copies
+# `v_ode` and `u_ode` to sorted arrays (`SortedODEArray`s) in system order after
+# the update of the neighborhood searches (see `sorted_ode_arrays`) and returns these.
+# `wrap_v` and `wrap_u` wrap these copies directly without views.
+# `kick!` uses these copies and writes `dv_ode` to a sorted buffer, which is then copied
+# back to the integration order (see `unsort_dv!`).
+# Note that the sorted copies are read-only. Modifying them has no effect on the simulation.
 #
 # Note that this only works with the `CombinedNHSHandler`, where everything is using
 # the same search radius and therefore each system has only one NHS/cell list,
@@ -88,48 +91,66 @@ end
 
 @inline set_zero!(array::SortedODEArray) = set_zero!(parent(array))
 
-transfer2cpu(array::SortedODEArray) = SortedODEArray(transfer2cpu(parent(array)))
-
 # `SortedODEArray`s are already in system order.
-@propagate_inbounds function wrap_v(v_ode::SortedODEArray, system, semi)
-    return wrap_v_unchecked(v_ode, system, semi)
-end
-
-@propagate_inbounds function wrap_u(u_ode::SortedODEArray, system, semi)
-    return wrap_u_unchecked(u_ode, system, semi)
-end
+@inline wrap_v(v_ode::SortedODEArray, system, semi) = wrap_v_raw(v_ode, system, semi)
+@inline wrap_u(u_ode::SortedODEArray, system, semi) = wrap_u_raw(u_ode, system, semi)
 
 @inline particle_sorting(semi::Semidiscretization) = semi.particle_sorting
 
 # For other semidiscretization types (like `NamedTuple`s in tests), particles are not sorted.
 @inline particle_sorting(semi) = nothing
 
-# `wrap_v` and `wrap_u` must not be used with integration arrays in integration order
-# when particles are sorted. See the comments at the top of this file.
-@inline check_not_sorted(semi) = check_not_sorted(particle_sorting(semi))
-@inline check_not_sorted(::Nothing) = nothing
-
-@noinline function check_not_sorted(::ParticleSorting)
-    throw(ArgumentError("integration arrays must be copied to sorted arrays with " *
-                        "`sorted_ode_arrays` before they can be wrapped when particles " *
-                        "are sorted"))
+# View the wrapped integration array `array` of `system` in system order.
+# `array[:, original_index[i]]` is the column of the particle `i` in system order.
+@inline function system_order_view(array, system, semi)
+    return system_order_view(array, system, semi, particle_sorting(semi))
 end
 
-# The index in the integration arrays of each particle of `system`,
-# or `nothing` when particles are not sorted.
-@inline function integration_index(system, semi)
-    return integration_index(system, semi, particle_sorting(semi))
+@inline system_order_view(array, system, semi, ::Nothing) = array
+
+@inline function system_order_view(array, system, semi, sorting::ParticleSorting)
+    original_index = sorting.original_index[system_indices(system, semi)]
+
+    # Systems without integrated particles have no columns in the integration arrays.
+    # Note that the particles are only sorted when either all or none of the particles
+    # of a system are integrated (see `create_particle_sorting`).
+    # Note that this is a view of `original_index`, so the view below always uses the
+    # current system order, even after the particles have been sorted again.
+    index = ParticleIndex(view(original_index, axes(array, 2)))
+
+    # The values of `original_index` are valid column indices by construction.
+    # Checking them would require scalar indexing on GPUs.
+    return @inbounds view(array, :, index)
 end
 
-@inline integration_index(system, semi, ::Nothing) = nothing
+# Column index of the views returned by `system_order_view`.
+# This is only a wrapper of a vector of particle indices.
+# The wrapper is needed because, when taking a view `view(x, 1, :)` of a view
+# `x = view(array, :, index)` (e.g., in `current_density`), Julia creates a copy
+# of the index vector `index`, which allocates on CPUs and doesn't work inside
+# GPU kernels. The the comment below.
+struct ParticleIndex{T, I} <: AbstractVector{T}
+    index::I
 
-@inline function integration_index(system, semi, sorting::ParticleSorting)
-    return sorting.original_index[system_indices(system, semi)]
+    ParticleIndex(index) = new{eltype(index), typeof(index)}(index)
 end
 
-# The index in the integration arrays of the particle `particle` of a system.
-@propagate_inbounds integration_particle(::Nothing, particle) = particle
-@propagate_inbounds integration_particle(index, particle) = index[particle]
+@inline Base.size(index::ParticleIndex) = size(index.index)
+@propagate_inbounds Base.getindex(index::ParticleIndex, i::Int) = index.index[i]
+
+# A view of a view is a single view of the original array.
+# That means for `view(view(array, :, index), 1, :)`, Julia computes
+# `view(array, 1, index[:])`, where `index[:]` creates a copy of `index`.
+# In this case, `index[:]` translates to a `getindex` into `index` with `Base.Slice`,
+# which we can replace by returning `index` itself.
+# Note that this only avoids the copy when the outer column index is `:`.
+# For `view(view(array, :, index), 1, index2)` if `index2` is not `:`, Julia still
+# computes `index[index2]`, which creates a copy.
+@inline function Base.getindex(index::ParticleIndex, slice::Base.Slice)
+    @boundscheck axes(slice, 1) == axes(index, 1) || throw(BoundsError(index, slice))
+
+    return index
+end
 
 # Arrays of `system` that are not stored in the integration arrays and have to be reordered
 # when the particles are sorted. The last dimension of these arrays must be the particle.
@@ -328,7 +349,7 @@ end
 # Return the integration arrays in system order.
 # When particles are sorted, copy `v_ode` and `u_ode` to the sorted buffers in system order
 # and return these. Otherwise, return the original arrays.
-# Note that the sorted buffers are not copies. They are overwritten by the next call
+# Note that the sorted buffers are not new copies. They are overwritten by the next call
 # of this function, for example in the next `kick!`.
 # See the comments at the top of this file.
 function sorted_ode_arrays(v_ode, u_ode, semi)
@@ -348,8 +369,8 @@ function sorted_ode_arrays(v_ode, u_ode, semi, sorting::ParticleSorting)
     end
 
     @trixi_timeit timer() "copy to sorted arrays" begin
-        copy_to_system_order!(v_ode_sorted, v_ode, wrap_v_unchecked, semi)
-        copy_to_system_order!(u_ode_sorted, u_ode, wrap_u_unchecked, semi)
+        copy_to_system_order!(v_ode_sorted, v_ode, wrap_v_raw, semi)
+        copy_to_system_order!(u_ode_sorted, u_ode, wrap_u_raw, semi)
     end
 
     return v_ode_sorted, u_ode_sorted
@@ -360,27 +381,8 @@ end
 @inline sorted_dv_buffer(dv_ode, ::Nothing) = dv_ode
 @inline sorted_dv_buffer(dv_ode, sorting::ParticleSorting) = sorting.dv_ode_sorted
 
-# Return new copies of `dv_ode` and `du_ode` in system order when particles are sorted.
-# Otherwise, return the original arrays.
-# This is used by callbacks that call `kick!` to compute the RHS.
-function sorted_copies(dv_ode, du_ode, semi)
-    return sorted_copies(dv_ode, du_ode, semi, particle_sorting(semi))
-end
-
-sorted_copies(dv_ode, du_ode, semi, ::Nothing) = (dv_ode, du_ode)
-
-function sorted_copies(dv_ode, du_ode, semi, ::ParticleSorting)
-    dv_ode_sorted = SortedODEArray(similar(dv_ode))
-    du_ode_sorted = SortedODEArray(similar(du_ode))
-
-    copy_to_system_order!(dv_ode_sorted, dv_ode, wrap_v_unchecked, semi)
-    copy_to_system_order!(du_ode_sorted, du_ode, wrap_u_unchecked, semi)
-
-    return dv_ode_sorted, du_ode_sorted
-end
-
 # Copy the integration array `array_ode` to `array_ode_sorted` in system order.
-# `wrap` is `wrap_v_unchecked` or `wrap_u_unchecked`.
+# `wrap` is `wrap_v_raw` or `wrap_u_raw`.
 function copy_to_system_order!(array_ode_sorted, array_ode, wrap, semi)
     sorting = particle_sorting(semi)
 
@@ -398,7 +400,7 @@ end
 
 # Copy the integration array `array_ode_sorted` in system order back to `array_ode`
 # in integration order.
-# `wrap` is `wrap_v_unchecked` or `wrap_u_unchecked`.
+# `wrap` is `wrap_v_raw` or `wrap_u_raw`.
 function copy_to_integration_order!(array_ode, array_ode_sorted, wrap, semi)
     sorting = particle_sorting(semi)
 
@@ -418,25 +420,6 @@ function copy_to_integration_order!(array_ode, array_ode_sorted, wrap, semi)
     return array_ode
 end
 
-# Copy the sorted copies `v_ode_sorted` and `u_ode_sorted` back to the integration arrays
-# `v_ode` and `u_ode`. This is required when the sorted copies have been modified.
-function unsort_ode_arrays!(v_ode, u_ode, v_ode_sorted, u_ode_sorted, semi)
-    return unsort_ode_arrays!(v_ode, u_ode, v_ode_sorted, u_ode_sorted, semi,
-                              particle_sorting(semi))
-end
-
-unsort_ode_arrays!(v_ode, u_ode, v_ode_sorted, u_ode_sorted, semi, ::Nothing) = v_ode, u_ode
-
-function unsort_ode_arrays!(v_ode, u_ode, v_ode_sorted, u_ode_sorted, semi,
-                            ::ParticleSorting)
-    @trixi_timeit timer() "copy from sorted arrays" begin
-        copy_to_integration_order!(v_ode, v_ode_sorted, wrap_v_unchecked, semi)
-        copy_to_integration_order!(u_ode, u_ode_sorted, wrap_u_unchecked, semi)
-    end
-
-    return v_ode, u_ode
-end
-
 # Copy `dv_ode_sorted` from system order back to the integration order of `dv_ode`.
 function unsort_dv!(dv_ode, dv_ode_sorted, semi)
     unsort_dv!(dv_ode, dv_ode_sorted, semi, particle_sorting(semi))
@@ -446,7 +429,7 @@ unsort_dv!(dv_ode, dv_ode_sorted, semi, ::Nothing) = dv_ode
 
 function unsort_dv!(dv_ode, dv_ode_sorted, semi, ::ParticleSorting)
     @trixi_timeit timer() "copy from sorted arrays" begin
-        copy_to_integration_order!(dv_ode, dv_ode_sorted, wrap_v_unchecked, semi)
+        copy_to_integration_order!(dv_ode, dv_ode_sorted, wrap_v_raw, semi)
     end
 
     return dv_ode
@@ -495,66 +478,4 @@ function copy_parallel!(dest, src, semi)
     end
 
     return dest
-end
-
-# An integration array viewed in the current system order, which is the order of
-# the neighborhood searches before their update. `wrap_v` and `wrap_u` return views
-# of the columns of the integration array in the order of `original_index`.
-# `update_systems_and_nhs` and `update_nhs!` update the systems and the neighborhood
-# searches with these views, so that the integration arrays only have to be copied
-# to system order once, after the particles have been sorted.
-# Note that these views are read-only and must not be modified (see `update_positions!`).
-struct PreviousOrderODEArray{A, S}
-    array   :: A
-    sorting :: S
-end
-
-@inline function wrap_v_unchecked(v_ode::PreviousOrderODEArray, system, semi)
-    return previous_order_view(wrap_v_unchecked(v_ode.array, system, semi), v_ode, system,
-                               semi)
-end
-
-@inline function wrap_u_unchecked(u_ode::PreviousOrderODEArray, system, semi)
-    return previous_order_view(wrap_u_unchecked(u_ode.array, system, semi), u_ode, system,
-                               semi)
-end
-
-@inline function wrap_v(v_ode::PreviousOrderODEArray, system, semi)
-    return wrap_v_unchecked(v_ode, system, semi)
-end
-
-@inline function wrap_u(u_ode::PreviousOrderODEArray, system, semi)
-    return wrap_u_unchecked(u_ode, system, semi)
-end
-
-# `view(array, :, original_index)` for the integration array `array` of `system`.
-@inline function previous_order_view(array, ode::PreviousOrderODEArray, system, semi)
-    original_index = ode.sorting.original_index[system_indices(system, semi)]
-
-    # Systems without integrated particles have no columns in the integration arrays.
-    # Note that the particles are only sorted when either all or none of the particles
-    # of a system are integrated (see `create_particle_sorting`).
-    index = view(original_index, axes(array, 2))
-
-    # The values of `original_index` are valid column indices by construction.
-    # Checking them would require scalar indexing on GPUs.
-    return @inbounds view(array, :, index)
-end
-
-# Return views of the integration arrays in the current system order when particle sorting
-# is used (see `PreviousOrderODEArray`). Otherwise, return the integration arrays.
-function previous_order_ode_arrays(v_ode, u_ode, semi)
-    return previous_order_ode_arrays(v_ode, u_ode, semi, particle_sorting(semi))
-end
-
-previous_order_ode_arrays(v_ode, u_ode, semi, ::Nothing) = (v_ode, u_ode)
-
-function previous_order_ode_arrays(v_ode, u_ode, semi, sorting::ParticleSorting)
-    # Passing already sorted copies is likely a mistake.
-    if v_ode isa SortedODEArray || u_ode isa SortedODEArray
-        throw(ArgumentError("expected the integration arrays, but got sorted copies " *
-                            "of the integration arrays"))
-    end
-
-    return PreviousOrderODEArray(v_ode, sorting), PreviousOrderODEArray(u_ode, sorting)
 end

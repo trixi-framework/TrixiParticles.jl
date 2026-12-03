@@ -117,10 +117,10 @@ end
 
 # `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
 # Particles that move outside of it are deactivated to prevent simulation crashes.
-function deactivate_out_of_bounds_particles!(system::AbstractFluidSystem, u, semi)
+function deactivate_out_of_bounds_particles!(system::AbstractFluidSystem, v, u, semi)
     nhs = get_neighborhood_search(system, semi)
 
-    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
 end
 
 function compute_density!(system, u, u_ode, semi, ::ContinuityDensity)

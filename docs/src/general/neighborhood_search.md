@@ -117,12 +117,9 @@ which can be accessed with `ode.p.semi`.
 !!! warning "Accessing the time integration arrays"
     When particles are sorted, the particle indices of the systems don't match
     the particle indices in the time integration arrays.
-    Therefore, the time integration arrays must not be indexed with particle indices,
-    and `TrixiParticles.wrap_v` and `TrixiParticles.wrap_u` throw an error
-    for these arrays.
-    Callbacks and custom quantities receive copies of the time integration arrays
-    in the sorted order of the system arrays, for which `wrap_v` and `wrap_u`
-    work as usual.
+    Therefore, the time integration arrays must not be indexed with particle indices.
+    Use `TrixiParticles.wrap_v` and `TrixiParticles.wrap_u`, which return views
+    of the time integration arrays in the sorted order of the system arrays.
 
 ```@autodocs
 Modules = [TrixiParticles]
