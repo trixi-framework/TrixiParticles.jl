@@ -10,6 +10,7 @@
 Adapt.@adapt_structure InitialCondition
 Adapt.@adapt_structure ParticleSorting
 Adapt.@adapt_structure SortedODEArray
+Adapt.@adapt_structure ParticleIndex
 Adapt.@adapt_structure WeaklyCompressibleSPHSystem
 Adapt.@adapt_structure EntropicallyDampedSPHSystem
 Adapt.@adapt_structure WallBoundarySystem

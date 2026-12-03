@@ -64,32 +64,9 @@ end
     return view(buffer.eachparticle, 1:buffer.active_particle_count[])
 end
 
-# Deactivate a particle: mark it as inactive and apply the state of inactive particles
-# to `v` and `u` (see `apply_inactive_state!`).
 @inline function deactivate_particle!(system, particle, v, u)
-    apply_inactive_state!(system, particle, v, u)
-    mark_inactive!(system, particle)
-
-    return system
-end
-
-# Only mark a particle as inactive without modifying the integration arrays.
-# This is used before the update of the neighborhood searches, where `v` and `u` must not
-# be modified (see `deactivate_out_of_bounds_particles!`). The state of inactive particles
-# is then applied in `update_systems_and_nhs`.
-@inline function mark_inactive!(system, particle)
     (; active_particle) = system.buffer
 
-    # `mark_inactive!` and `active_particle[particle] = true`
-    # are never called on the same buffer inside a kernel,
-    # so we don't have any race conditions on this `active_particle` vector.
-    active_particle[particle] = false
-
-    return system
-end
-
-# Apply the state of an inactive particle in the integration arrays.
-@inline function apply_inactive_state!(system, particle, v, u)
     # Set particle far away from simulation domain
     for dim in 1:ndims(system)
         # Inf or NaN causes instability outcome.
@@ -104,29 +81,10 @@ end
         v[dim, particle] = 0
     end
 
-    return system
-end
-
-# Apply the state of inactive particles (see `apply_inactive_state!`) to all inactive
-# particles of all systems with a buffer.
-function apply_inactive_states!(v_ode, u_ode, semi)
-    foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
-        apply_inactive_states!(system, buffer(system), v, u, semi)
-    end
-
-    return v_ode, u_ode
-end
-
-apply_inactive_states!(system, ::Nothing, v, u, semi) = system
-
-function apply_inactive_states!(system, buffer::SystemBuffer, v, u, semi)
-    (; active_particle) = buffer
-
-    @threaded semi for particle in eachindex(active_particle)
-        if !active_particle[particle]
-            apply_inactive_state!(system, particle, v, u)
-        end
-    end
+    # `deactivate_particle!` and `active_particle[particle] = true`
+    # are never called on the same buffer inside a kernel,
+    # so we don't have any race conditions on this `active_particle` vector.
+    active_particle[particle] = false
 
     return system
 end
