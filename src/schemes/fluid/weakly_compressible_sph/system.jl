@@ -243,6 +243,11 @@ end
 
 @inline buffer(system::WeaklyCompressibleSPHSystem) = system.buffer
 
+# See `particle_sorting.jl`. All other arrays are recomputed in every update after sorting.
+function particle_arrays_to_sort(system::WeaklyCompressibleSPHSystem)
+    return (system.mass, shifting_arrays_to_sort(system, shifting_technique(system))...)
+end
+
 system_correction(system::WeaklyCompressibleSPHSystem) = system.correction
 
 @propagate_inbounds function current_velocity(v, system::WeaklyCompressibleSPHSystem)
@@ -399,10 +404,12 @@ function reinit_density!(system::WeaklyCompressibleSPHSystem, ::ContinuityDensit
                          v_ode, u_ode, semi)
     # Compute density with `SummationDensity` and store the result in `v`,
     # overwriting the previous integrated density.
-    summation_density!(system, semi, u, u_ode, v[end, :])
+    density = view(v, size(v, 1), :)
+
+    summation_density!(system, semi, u, u_ode, density)
 
     # Apply `ShepardKernelCorrection`
-    kernel_correction_coefficient = zeros(size(v[end, :]))
+    kernel_correction_coefficient = similar(density)
     compute_shepard_coeff!(system, current_coordinates(u, system), v_ode, u_ode, semi,
                            kernel_correction_coefficient)
     @threaded semi for particle in eachparticle(system)
