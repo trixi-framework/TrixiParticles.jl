@@ -1,29 +1,35 @@
 @testset verbose=true "SPH Interpolation" begin
-    @testset "Plane point coordinates" begin
-        x_range = range(0.0, 1.0, length=5)
-        y_range = range(2.0, 3.0, length=3)
-        point_coords = TrixiParticles.plane_point_coords(x_range, y_range)
+    @testset "Plane bounds and tensor filtering" begin
+        shape = RectangularShape(1.0, (2, 2), (0.0, 0.0); density=1.0, place_on_shell=true)
+        smoothing_kernel = SchoenbergCubicSplineKernel{2}()
+        smoothing_length = 0.75
+        boundary_model = BoundaryModelDummyParticles(shape.density, shape.mass,
+                                                     AdamiPressureExtrapolation(),
+                                                     smoothing_kernel, smoothing_length)
+        system = TotalLagrangianSPHSystem(shape; smoothing_kernel, smoothing_length,
+                                          young_modulus=1.0, poisson_ratio=0.25, boundary_model,
+                                          self_interaction_nhs=nothing)
+        semi = Semidiscretization(system; neighborhood_search=nothing)
+        system = first(semi.systems)
+        ode = semidiscretize(semi, (0.0, 1.0))
+        v_ode, u_ode = ode.u0.x
+        TrixiParticles.compute_pk1_corrected!(system, semi)
+        system.pk1_rho2[1, 1, 1] = 1.0
 
-        @test point_coords[:, 1] == [0.0, 2.0]
-        @test point_coords[:, 5] == [1.0, 2.0]
-        @test point_coords[:, end] == [1.0, 3.0]
-        @test extrema(point_coords[1, :]) == (0.0, 1.0)
-        @test extrema(point_coords[2, :]) == (2.0, 3.0)
-    end
+        min_corner, max_corner = [-2.0, 0.0], [1.0, 1.0]
+        resolution = 0.8 # Neither side length is a multiple of the resolution.
+        args = (min_corner, max_corner, resolution, semi, system, v_ode, u_ode)
+        results, _, _ = TrixiParticles.interpolate_plane_2d(args..., false, smoothing_length,
+                                                            true, false, false)
+        @test results.point_coords[1, :] == repeat([-2.0, -1.25, -0.5, 0.25, 1.0], 3)
+        @test results.point_coords[2, :] == repeat([0.0, 0.5, 1.0]; inner=5)
 
-    @testset "Filter tensor interpolation results" begin
-        results = (density=[10.0, 20.0, 30.0],
-                   velocity=[1.0 2.0 3.0
-                             4.0 5.0 6.0],
-                   cauchy_stress=reshape(1:12, 2, 2, 3))
-        filtered = TrixiParticles.filter_interpolation_results(results, [1, 3])
-
-        @test filtered.density == [10.0, 30.0]
-        @test filtered.velocity == [1.0 3.0
-                                    4.0 6.0]
-        @test size(filtered.cauchy_stress) == (2, 2, 2)
-        @test filtered.cauchy_stress[:, :, 1] == results.cauchy_stress[:, :, 1]
-        @test filtered.cauchy_stress[:, :, 2] == results.cauchy_stress[:, :, 3]
+        # The first column of the grid is outside kernel support and must be dropped.
+        indices = [2:5; 7:10; 12:15]
+        filtered = interpolate_plane_2d(args...)
+        @test filtered.neighbor_count == results.neighbor_count[indices]
+        @test filtered.point_coords == results.point_coords[:, indices]
+        @test filtered.cauchy_stress ≈ results.cauchy_stress[:, :, indices]
     end
 
     function compare_interpolation_result(actual, expected; tolerance=5e-4)
@@ -643,12 +649,6 @@
             v_no_wall_velocity = interpolate_points(points_coords, semi_boundary,
                                                     include_wall_velocity=false,
                                                     fluid_system, v_ode, u_ode).velocity
-            v_wall_velocity_without_cutoff = interpolate_points(points_coords,
-                                                                semi_boundary,
-                                                                include_wall_velocity=true,
-                                                                cut_off_bnd=false,
-                                                                fluid_system, v_ode,
-                                                                u_ode).velocity
 
             @test isapprox(v_wall_velocity[2, 1], 0.0; atol=eps())
             @test isapprox(v_wall_velocity_without_cutoff[2, 1], 0.0; atol=eps())

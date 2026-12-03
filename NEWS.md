@@ -8,9 +8,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Fixed plane interpolation coordinates to match the requested bounds, filtering of
-  tensor-valued interpolation results, and wall-velocity interpolation with
-  `cut_off_bnd=false` (#1183).
+- Fixed plane interpolation coordinates to match the requested bounds and corrected
+  filtering of tensor-valued interpolation results (#1183).
 
 ## Version 0.5.4
 
