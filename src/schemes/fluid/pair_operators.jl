@@ -39,11 +39,11 @@
                                         grad_kernel_neighbor)
     dv_particle += dv_pressure * pressure_correction
 
-    dv_particle = add_dv_viscosity(dv_particle, particle_system, neighbor_system,
-                                   v_particle_system, v_neighbor_system,
-                                   particle, neighbor, pos_diff, distance, sound_speed,
-                                   m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
-                                   viscosity_correction)
+    dv_particle = momentum_viscosity(dv_particle, grad_kernel_neighbor, particle_system,
+                                     neighbor_system, v_particle_system, v_neighbor_system,
+                                     particle, neighbor, pos_diff, distance, sound_speed,
+                                     m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
+                                     viscosity_correction)
 
     dv_particle = add_dv_surface_tension(dv_particle, surface_tension_a, surface_tension_b,
                                          particle_system, neighbor_system, particle,
@@ -55,6 +55,53 @@
                                   pos_diff, distance)
 
     return dv_particle
+end
+
+@inline momentum_viscosity(dv, other_gradient, args...) = add_dv_viscosity(dv, args...)
+
+# For reciprocal fluid forces use the same second endpoint gradient for both
+# pressure and viscosity. FSI and boundary laws keep their original dispatch.
+@inline function momentum_viscosity(dv, other_gradient::SVector,
+                                    system::AbstractFluidSystem,
+                                    neighbor_system::AbstractFluidSystem, v, v_neighbor, a,
+                                    b,
+                                    d, r, c, ma, mb, ra, rb, va, vb, gradient, factor)
+    viscosity = viscosity_model(system, neighbor_system)
+    isnothing(viscosity) && return dv
+    return viscosity(dv, system, neighbor_system, v, v_neighbor, a, b, d, r, c, ma, mb,
+                     ra, rb, va, vb, (gradient - other_gradient) / 2, factor)
+end
+
+@inline function momentum_gradients(mode, system, neighbor_system, d, r, a, b, threshold)
+    return local_smoothing_kernel_grad_unsafe(mode, system, d, r, a, threshold), nothing
+end
+
+@inline function momentum_gradients(mode, system::AbstractFluidSystem,
+                                    neighbor_system::AbstractFluidSystem, d, r, a, b,
+                                    threshold)
+    corr = system_correction(system)
+    h = smoothing_length(system, a)
+    kernel = system_smoothing_kernel(system)
+    if corr isa Union{GradientCorrection, MixedKernelGradientCorrection} &&
+       typeof(corr) === typeof(system_correction(neighbor_system)) &&
+       kernel === system_smoothing_kernel(neighbor_system) &&
+       h == smoothing_length(neighbor_system, b) &&
+       r < compact_support(kernel, h)
+        # ∇_b W = -∇_a W for the shared *radial* kernel, not for the
+        # corrected gradients. Apply each endpoint's own correction to it.
+        g = r < almostzero(h) ? zero(d) : kernel_grad_unsafe(kernel, d, r, h)
+        if corr isa MixedKernelGradientCorrection
+            w = kernel_unsafe(kernel, r, h)
+            ga = (g - w * dw_gamma(system, a)) / kernel_correction_coefficient(system, a)
+            gb = (-g - w * dw_gamma(neighbor_system, b)) /
+                 kernel_correction_coefficient(neighbor_system, b)
+        else
+            ga, gb = g, -g
+        end
+        return correction_matrix(system, a) * ga, correction_matrix(neighbor_system, b) *
+                                                  gb
+    end
+    return local_smoothing_kernel_grad_unsafe(mode, system, d, r, a, threshold), nothing
 end
 
 @inline function average_pressure(system::Union{WeaklyCompressibleSPHSystem,

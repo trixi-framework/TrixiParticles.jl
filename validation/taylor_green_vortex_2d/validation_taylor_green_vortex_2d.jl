@@ -16,6 +16,9 @@ reynolds_number = 100.0
 
 density_calculators = [ContinuityDensity(), SummationDensity()]
 perturb_coordinates = [false, true]
+continuity_layouts = [perturbed ? :perturbed : :lattice
+                      for perturbed in perturb_coordinates]
+summation_layouts = (:relaxed,) # use (:lattice, :perturbed) for the original startup comparison
 
 # Define `average_pressure` for WCSPH, so that we can use the same code below for WCSPH
 @inline function TrixiParticles.average_pressure(system::WeaklyCompressibleSPHSystem,
@@ -80,13 +83,16 @@ function diff_p_loc_p_avg(system, dv_ode, du_ode, v, u, semi, t)
     return v[end, :] .- p_avg_tot
 end
 
-for density_calculator in density_calculators, perturbation in perturb_coordinates,
+for density_calculator in density_calculators,
+    layout in
+    (density_calculator isa SummationDensity ? summation_layouts : continuity_layouts),
     wcsph in [false, true]
+
     n_particles_xy = round(Int, 1.0 / particle_spacing)
 
     name_density_calculator = density_calculator isa SummationDensity ?
                               "summation_density" : "continuity_density"
-    name_perturbation = perturbation ? "_perturbed" : ""
+    name_perturbation = layout === :lattice ? "" : "_$layout"
 
     output_directory = joinpath("out_tgv", name_density_calculator * name_perturbation,
                                 wcsph ? "wcsph" : "edac",
@@ -102,6 +108,6 @@ for density_calculator in density_calculators, perturbation in perturb_coordinat
     # Import variables into scope
     trixi_include(@__MODULE__,
                   joinpath(examples_dir(), "fluid", "taylor_green_vortex_2d.jl");
-                  density_calculator, perturb_coordinates=perturbation, wcsph,
+                  density_calculator, particle_layout=layout, wcsph,
                   particle_spacing, reynolds_number, tspan, saving_callback, pp_callback)
 end
