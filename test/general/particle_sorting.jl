@@ -164,7 +164,7 @@ using OrdinaryDiffEqLowStorageRK
             # Only the active particles are written in `drift!`.
             fluid_system = ode.p.semi.systems[1]
             n_active = length(TrixiParticles.each_active_particle(fluid_system))
-            du = TrixiParticles.wrap_u_unchecked(du_ode, fluid_system,
+            du = TrixiParticles.wrap_u_raw(du_ode, fluid_system,
                                                  ode.p.semi)
             du_reference = TrixiParticles.wrap_u(du_ode_reference,
                                                  ode_reference.p.semi.systems[1],
@@ -183,11 +183,8 @@ using OrdinaryDiffEqLowStorageRK
             # We only compare the active particles. Particles are deactivated in the RHS,
             # which is fine because the active state is stored in the system,
             # and the data of inactive particles is not used.
-            # However, `deactivate_particle!` also resets `v` and `u` of the deactivated
-            # particle in the arrays passed to the RHS. When particles are sorted,
-            # these are the sorted copies, so the integration arrays still contain the
-            # old data of inactive particles.
-            # Therefore, comparing the whole integration arrays would fail.
+            # However, the data of inactive particles depends on when they have been
+            # deactivated, so comparing the whole integration arrays could fail.
             semi_sorted = sol.prob.p.semi
             fluid_system = semi_sorted.systems[1]
             semi_reference = sol_reference.prob.p.semi
@@ -197,28 +194,27 @@ using OrdinaryDiffEqLowStorageRK
             v_ode, u_ode = sol.u[end].x
             v_ode_reference, u_ode_reference = sol_reference.u[end].x
 
-            v = TrixiParticles.wrap_v_unchecked(v_ode, fluid_system, semi_sorted)
-            u = TrixiParticles.wrap_u_unchecked(u_ode, fluid_system, semi_sorted)
+            v = TrixiParticles.wrap_v_raw(v_ode, fluid_system, semi_sorted)
+            u = TrixiParticles.wrap_u_raw(u_ode, fluid_system, semi_sorted)
             v_reference = TrixiParticles.wrap_v(v_ode_reference, fluid_reference, semi_reference)
             u_reference = TrixiParticles.wrap_u(u_ode_reference, fluid_reference, semi_reference)
 
             @test isapprox(v[:, particles], v_reference[:, particles], rtol=1e-12)
             @test isapprox(u[:, particles], u_reference[:, particles], rtol=1e-12)
 
-            # The integration arrays must be copied to system order before wrapping them.
-            @test_throws ArgumentError TrixiParticles.wrap_u(sol.u[end].x[2], fluid_system,
-                                                             semi_sorted)
-            @test_throws ArgumentError TrixiParticles.wrap_v(sol.u[end].x[1], fluid_system,
-                                                             semi_sorted)
+            # `wrap_u` returns a view of the integration array in the sorted order
+            # of the system arrays.
+            u_unsorted = TrixiParticles.wrap_u_raw(sol.u[end].x[2], fluid_system,
+                                                   semi_sorted)
+            original_index = semi_sorted.particle_sorting.original_index[1]
+            u_system_order = TrixiParticles.wrap_u(sol.u[end].x[2], fluid_system,
+                                                   semi_sorted)
+            @test u_system_order == u_unsorted[:, original_index]
 
-            # The sorted copies are in the sorted order of the system arrays.
+            # The sorted copies are in the sorted order of the system arrays as well.
             _, u_ode_sorted = TrixiParticles.sorted_ode_arrays(sol.u[end].x...,
                                                                semi_sorted)
             u = TrixiParticles.wrap_u(u_ode_sorted, fluid_system, semi_sorted)
-            u_unsorted = TrixiParticles.wrap_u_unchecked(sol.u[end].x[2],
-                                                         fluid_system,
-                                                         semi_sorted)
-            original_index = semi_sorted.particle_sorting.original_index[1]
             @test u == u_unsorted[:, original_index]
         end
     end
@@ -275,10 +271,10 @@ using OrdinaryDiffEqLowStorageRK
 
         # `dv` and `u` in system order.
         original_index = semi_sorted.particle_sorting.original_index[1]
-        dv_reference = TrixiParticles.wrap_v_unchecked(dv_ode_reference,
+        dv_reference = TrixiParticles.wrap_v_raw(dv_ode_reference,
                                                        fluid_system,
                                                        semi_sorted)[:, original_index]
-        u_reference = TrixiParticles.wrap_u_unchecked(u_ode, fluid_system,
+        u_reference = TrixiParticles.wrap_u_raw(u_ode, fluid_system,
                                                       semi_sorted)[:, original_index]
 
         # This is called by the `SortingCallback`.
@@ -286,19 +282,18 @@ using OrdinaryDiffEqLowStorageRK
 
         # The integration arrays are now in the order of the system arrays.
         @test semi_sorted.particle_sorting.original_index[1] == eachparticle(fluid_system)
-        @test TrixiParticles.wrap_u_unchecked(u_ode, fluid_system, semi_sorted) ==
+        @test TrixiParticles.wrap_u_raw(u_ode, fluid_system, semi_sorted) ==
               u_reference
 
         dv_ode = similar(v_ode)
         TrixiParticles.kick!(dv_ode, v_ode, u_ode, sol.prob.p, 0.0)
-        @test isapprox(TrixiParticles.wrap_v_unchecked(dv_ode, fluid_system,
+        @test isapprox(TrixiParticles.wrap_v_raw(dv_ode, fluid_system,
                                                        semi_sorted),
                        dv_reference, rtol=1e-14)
     end
 
     # Particle shifting in the `UpdateCallback` and the density reinitialization
-    # modify the integration arrays, which have to be copied back
-    # from the sorted copies.
+    # modify the integration arrays through views in system order.
     # With `ParticleShiftingTechnique()`, the shifting velocity is computed in the
     # `UpdateCallback` and used in all stages of the next time step, so it has to be
     # reordered when the particles are sorted.
@@ -361,7 +356,7 @@ using OrdinaryDiffEqLowStorageRK
 
         # The integration arrays are reordered, so we compare the sorted coordinates.
         fluid_system = sol.prob.p.semi.systems[1]
-        u = TrixiParticles.wrap_u_unchecked(sol.u[end].x[2], fluid_system,
+        u = TrixiParticles.wrap_u_raw(sol.u[end].x[2], fluid_system,
                                             sol.prob.p.semi)
         u_reference = TrixiParticles.wrap_u(sol_reference.u[end].x[2],
                                             sol_reference.prob.p.semi.systems[1],

@@ -283,8 +283,9 @@ Create an `ODEProblem` from the semidiscretization with the specified `tspan`.
 !!! warning "Sorting particles"
     When the neighborhood search sorts the particles (see [Sorting Particles](@ref particle_sorting)),
     the time integration arrays are not in the order of the particles in the systems.
-    They must not be indexed directly with particle indices, and `TrixiParticles.wrap_v`
-    and `TrixiParticles.wrap_u` throw an error for these arrays.
+    They must not be indexed directly with particle indices. Use `TrixiParticles.wrap_v`
+    and `TrixiParticles.wrap_u`, which return views of these arrays in the order of the
+    particles in the systems.
 
 # Returns
 A `DynamicalODEProblem` (see [the OrdinaryDiffEq.jl docs](https://docs.sciml.ai/DiffEqDocs/stable/types/dynamical_types/))
@@ -477,8 +478,7 @@ function restart_with!(semi, sol; reset_threads=true)
 
     initialize_neighborhood_searches!(semi)
 
-    # When particles are sorted, copy the integration arrays to system order.
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
     foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
         restart_with!(system, v, u)
     end
@@ -491,23 +491,19 @@ end
 
 # Return the data of `system` in the integration array `v_ode` as a matrix,
 # where the column `particle` contains the variables of the particle `particle`.
-# When particles are sorted, `v_ode` must be a sorted copy of the integration array
-# (see `particle_sorting.jl`). Otherwise, this throws an error.
+# When particles are sorted, this is a view of the integration array in system order
+# (see `particle_sorting.jl`).
 #
 # We have to pass `system` here for type stability,
 # since the type of `system` determines the return type.
-@propagate_inbounds function wrap_v(v_ode, system, semi)
-    check_not_sorted(semi)
-
-    return wrap_v_unchecked(v_ode, system, semi)
+@inline function wrap_v(v_ode, system, semi)
+    return system_order_view(wrap_v_raw(v_ode, system, semi), system, semi)
 end
 
-# Like `wrap_v`, but without checking that `v_ode` is a sorted copy of the integration
-# array when particles are sorted. The returned array is in the order of `v_ode`,
-# which is the integration order for integration arrays and the system order
-# for sorted copies. Only use this when you know what you are doing
+# Like `wrap_v`, but in the order of the array `v_ode` itself, which is the integration order
+# when particle sorting is used. Only use this when you know what you are doing
 # (see `particle_sorting.jl`).
-@inline function wrap_v_unchecked(v_ode, system, semi)
+@inline function wrap_v_raw(v_ode, system, semi)
     (; ranges_v) = semi
 
     range = ranges_v[system_indices(system, semi)]
@@ -525,14 +521,12 @@ end
 end
 
 # See `wrap_v`.
-@propagate_inbounds function wrap_u(u_ode, system, semi)
-    check_not_sorted(semi)
-
-    return wrap_u_unchecked(u_ode, system, semi)
+@inline function wrap_u(u_ode, system, semi)
+    return system_order_view(wrap_u_raw(u_ode, system, semi), system, semi)
 end
 
-# See `wrap_v_unchecked`.
-@inline function wrap_u_unchecked(u_ode, system, semi)
+# See `wrap_v_raw`.
+@inline function wrap_u_raw(u_ode, system, semi)
     (; ranges_u) = semi
 
     range = ranges_u[system_indices(system, semi)]

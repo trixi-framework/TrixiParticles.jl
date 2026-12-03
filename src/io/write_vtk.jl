@@ -94,15 +94,11 @@ function _trixi2vtk(dvdu_ode, vu_ode, semi, t; iter=nothing, overwrite=isnothing
 
     # Update quantities that are stored in the systems. These quantities (e.g. pressure)
     # still have the values from the last stage of the previous step if not updated here.
-    # When particles are sorted, this returns copies of the integration arrays
-    # in system order (see `particle_sorting.jl`).
-    v_ode, u_ode = @trixi_timeit timer() "update systems" begin
+    @trixi_timeit timer() "update systems" begin
+        v_ode, u_ode = vu_ode.x
         # Don't create sub-timers here to avoid cluttering the timer output
-        @notimeit timer() update_systems_and_nhs(vu_ode.x..., semi, t)
+        @notimeit timer() update_systems_and_nhs(v_ode, u_ode, semi, t)
     end
-
-    # When particles are sorted, copy `dv_ode` and `du_ode` to system order as well.
-    dv_ode, du_ode = sorted_copies(dvdu_ode.x..., semi)
 
     filenames = system_names(systems)
 
@@ -110,29 +106,26 @@ function _trixi2vtk(dvdu_ode, vu_ode, semi, t; iter=nothing, overwrite=isnothing
         system_index = system_indices(system, semi)
         periodic_box = extract_periodic_box(get_neighborhood_search(system, semi))
 
-        _trixi2vtk(system, dv_ode, du_ode, v_ode, u_ode, semi, t, periodic_box;
+        _trixi2vtk(system, dvdu_ode, vu_ode, semi, t, periodic_box;
                    system_name=filenames[system_index], output_directory, iter,
                    overwrite, append_collection, prefix, git_hash, max_coordinates,
                    custom_quantities...)
     end
 end
 
-# Convert data for a single TrixiParticle system to VTK format.
+# Convert data for a single TrixiParticle system to VTK format
 function trixi2vtk(system_, dvdu_ode_, vu_ode_, semi_, t, periodic_box;
                    output_directory="out", prefix="", iter=nothing,
                    overwrite=isnothing(iter),
                    system_name=vtkname(system_), max_coordinates=Inf,
                    custom_quantities...)
-    dv_ode, du_ode = dvdu_ode_.x
-    v_ode, u_ode = vu_ode_.x
-
-    return _trixi2vtk(system_, dv_ode, du_ode, v_ode, u_ode, semi_, t, periodic_box;
+    return _trixi2vtk(system_, dvdu_ode_, vu_ode_, semi_, t, periodic_box;
                       output_directory, prefix, iter, overwrite,
                       append_collection=_default_append_collection(iter), system_name,
                       max_coordinates, custom_quantities...)
 end
 
-function _trixi2vtk(system_, dv_ode_, du_ode_, v_ode_, u_ode_, semi_, t, periodic_box;
+function _trixi2vtk(system_, dvdu_ode_, vu_ode_, semi_, t, periodic_box;
                     output_directory="out", prefix="", iter=nothing,
                     overwrite=isnothing(iter),
                     append_collection=_default_append_collection(iter),
@@ -144,6 +137,8 @@ function _trixi2vtk(system_, dv_ode_, du_ode_, v_ode_, u_ode_, semi_, t, periodi
     if nparticles(system_) == 0
         return
     end
+
+    v_ode_, u_ode_ = vu_ode_.x
 
     # Transfer to CPU if data is on the GPU. Do nothing if already on CPU.
     v_ode, u_ode, system, semi = transfer2cpu(v_ode_, u_ode_, system_, semi_)
@@ -204,6 +199,7 @@ function _trixi2vtk(system_, dv_ode_, du_ode_, v_ode_, u_ode_, semi_, t, periodi
 
         # Extract custom quantities for this system
         if !isempty(custom_quantities)
+            dv_ode_, du_ode_ = dvdu_ode_.x
             dv_ode, du_ode = transfer2cpu(dv_ode_, du_ode_)
 
             for (key, quantity) in custom_quantities

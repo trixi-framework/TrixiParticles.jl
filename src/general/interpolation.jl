@@ -59,9 +59,7 @@ function interpolate_plane_2d(min_corner, max_corner, resolution, semi, ref_syst
                               cut_off_bnd=true, clip_negative_pressure=false)
     # Filter out particles without neighbors
     filter_no_neighbors = true
-    # When particles are sorted, copy the integration arrays to system order
-    # (see `particle_sorting.jl`).
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
 
     results, _,
     _ = interpolate_plane_2d(min_corner, max_corner, resolution,
@@ -146,9 +144,7 @@ function interpolate_plane_2d_vtk(min_corner, max_corner, resolution, semi, ref_
                                   smoothing_length=initial_smoothing_length(ref_system),
                                   cut_off_bnd=true, include_wall_velocity=false,
                                   output_directory="out", filename="plane")
-    # When particles are sorted, copy the integration arrays to system order
-    # (see `particle_sorting.jl`).
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
 
     interpolate_plane_2d_vtk(min_corner, max_corner, resolution, semi, ref_system,
                              v_ode, u_ode; clip_negative_pressure, include_wall_velocity,
@@ -289,9 +285,7 @@ function interpolate_plane_3d(point1, point2, point3, resolution, semi, ref_syst
                               sol::ODESolution; include_wall_velocity=false,
                               smoothing_length=initial_smoothing_length(ref_system),
                               cut_off_bnd=true, clip_negative_pressure=false)
-    # When particles are sorted, copy the integration arrays to system order
-    # (see `particle_sorting.jl`).
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
 
     interpolate_plane_3d(point1, point2, point3, resolution, semi, ref_system,
                          v_ode, u_ode; smoothing_length, cut_off_bnd, include_wall_velocity,
@@ -388,9 +382,7 @@ function interpolate_line(start, end_, n_points, semi, ref_system, sol::ODESolut
                           endpoint=true, include_wall_velocity=false,
                           smoothing_length=initial_smoothing_length(ref_system),
                           cut_off_bnd=true, clip_negative_pressure=false)
-    # When particles are sorted, copy the integration arrays to system order
-    # (see `particle_sorting.jl`).
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
 
     interpolate_line(start, end_, n_points, semi, ref_system, v_ode, u_ode; endpoint,
                      smoothing_length, cut_off_bnd, clip_negative_pressure,
@@ -478,9 +470,7 @@ results = interpolate_points(points, semi, ref_system, sol)
                                     smoothing_length=initial_smoothing_length(ref_system),
                                     cut_off_bnd=true, clip_negative_pressure=false,
                                     include_wall_velocity=false)
-    # When particles are sorted, copy the integration arrays to system order
-    # (see `particle_sorting.jl`).
-    v_ode, u_ode = sorted_ode_arrays(sol.u[end].x..., semi)
+    v_ode, u_ode = sol.u[end].x
 
     interpolate_points(point_coords, semi, ref_system, v_ode, u_ode; include_wall_velocity,
                        smoothing_length, cut_off_bnd, clip_negative_pressure)
@@ -491,8 +481,6 @@ function interpolate_points(point_coords, semi, ref_system, v_ode, u_ode;
                             smoothing_length=initial_smoothing_length(ref_system),
                             cut_off_bnd=true, clip_negative_pressure=false,
                             include_wall_velocity=false)
-    # Note that when particles are sorted, `v_ode` and `u_ode` must be sorted copies of the
-    # integration arrays (see `particle_sorting.jl`).
     neighborhood_searches = process_neighborhood_searches(semi, v_ode, u_ode, ref_system,
                                                           smoothing_length, point_coords)
 
@@ -526,27 +514,12 @@ function standalone_template(neighborhood_search::SortingGridNeighborhoodSearch)
                                          update_strategy=ParallelUpdate())
 end
 
-# Whether the neighborhood search created with `standalone_template(neighborhood_search)`
-# can be initialized directly on GPUs. Otherwise, it is initialized on the CPU and then
-# moved to the GPU.
-initialize_standalone_on_device(neighborhood_search) = false
-
-function initialize_standalone_on_device(neighborhood_search::PointNeighbors.GridNHSPair)
-    return initialize_standalone_on_device(neighborhood_search.neighbor_search)
-end
-
-# The template of a `SortingGridNeighborhoodSearch` (see `standalone_template`) only uses
-# the corners and the periodic box of the search, which are available on GPUs, and it is
-# initialized with a parallel counting sort, which also runs on GPUs.
-# TODO implement for other NHS implementations
-initialize_standalone_on_device(::SortingGridNeighborhoodSearch) = true
-
 function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing_length,
                                        point_coords)
     # When particle sorting is used, updating the existing neighborhood searches would sort
-    # the particles, and `v_ode` and `u_ode` would have to be copied again from the
-    # integration arrays, which are not available here. Therefore, new neighborhood
-    # searches are created in this case.
+    # the particles. System arrays that are not reordered when sorting (like the pressure,
+    # see `particle_arrays_to_sort`) would then be in the wrong order.
+    # Therefore, new neighborhood searches are created in this case.
     if isnothing(particle_sorting(semi)) &&
        isapprox(smoothing_length, initial_smoothing_length(ref_system))
         # Check if the neighborhood searches can be used with different points
@@ -572,45 +545,17 @@ function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing
         system_coords = current_coordinates(u, system)
         old_nhs = get_neighborhood_search(ref_system, system, semi)
 
-        if semi.parallelization_backend isa KernelAbstractions.GPU &&
-           initialize_standalone_on_device(old_nhs)
-            # Create the new neighborhood search on the CPU without data,
-            # move it to the GPU and initialize it there.
-            # TODO remove once NHS initialization is always done on the GPU.
-            nhs_ = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs),
-                                                           search_radius,
-                                                           nparticles(system))
-            nhs = Adapt.adapt(semi.parallelization_backend, nhs_)
-            point_coords_device = Adapt.adapt(semi.parallelization_backend, point_coords)
+        # Create a new neighborhood search without data with the new search radius.
+        # This is created on the CPU, even when `old_nhs` is on the GPU.
+        nhs_ = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs),
+                                                       search_radius, nparticles(system))
 
-            PointNeighbors.initialize!(nhs, point_coords_device, system_coords;
-                                       eachindex_y=each_active_particle(system),
-                                       parallelization_backend=semi.parallelization_backend)
-
-            return nhs
-        end
-
-        # `PointNeighbors.initialize!` is not GPU-compatible for every update strategy,
-        # so we need to initialize on the CPU and then adapt back to the GPU.
-        point_coords_cpu, system_coords_cpu = transfer2cpu(point_coords, system_coords)
-        if semi.parallelization_backend isa KernelAbstractions.GPU
-            old_nhs_cpu = Adapt.adapt(Array, old_nhs)
-        else
-            old_nhs_cpu = old_nhs
-        end
-
-        nhs_cpu = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs_cpu),
-                                                          search_radius,
-                                                          nparticles(system))
-
-        PointNeighbors.initialize!(nhs_cpu, point_coords_cpu, system_coords_cpu;
-                                   eachindex_y=each_active_particle(system))
-
-        if semi.parallelization_backend isa KernelAbstractions.GPU
-            nhs = Adapt.adapt(semi.parallelization_backend, nhs_cpu)
-        else
-            nhs = nhs_cpu
-        end
+        # Move the new neighborhood search to the device and initialize it there.
+        nhs = Adapt.adapt(semi.parallelization_backend, nhs_)
+        point_coords_ = Adapt.adapt(semi.parallelization_backend, point_coords)
+        PointNeighbors.initialize!(nhs, point_coords_, system_coords;
+                                   eachindex_y=each_active_particle(system),
+                                   parallelization_backend=semi.parallelization_backend)
 
         return nhs
     end

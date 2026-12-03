@@ -389,9 +389,9 @@ function InitialCondition(sol::ODESolution, system, semi; use_final_velocity=fal
     ic = system.initial_condition
 
     # The data of the initial condition is in the order of the integration arrays,
-    # so we have to use the unchecked wrapping here (see `particle_sorting.jl`).
-    v = wrap_v_unchecked(v_ode, system, semi)
-    u = wrap_u_unchecked(u_ode, system, semi)
+    # so we have to use the raw wrapping here (see `particle_sorting.jl`).
+    v = wrap_v_raw(v_ode, system, semi)
+    u = wrap_u_raw(u_ode, system, semi)
 
     # Check if particles come too close especially when the surface exhibits large curvature
     too_close = find_too_close_particles(u, min_particle_distance)
