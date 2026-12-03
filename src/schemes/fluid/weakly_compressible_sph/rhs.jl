@@ -55,10 +55,10 @@ function interact!(dv, v_particle_system, u_particle_system,
                 return init
             end
 
-            grad_kernel = local_smoothing_kernel_grad_unsafe(zero_distance_mode,
-                                                             particle_system, pos_diff,
-                                                             distance, particle,
-                                                             zero_distance_threshold)
+            grad_kernel,
+            other_gradient = momentum_gradients(zero_distance_mode, particle_system,
+                                                neighbor_system, pos_diff, distance,
+                                                particle, neighbor, zero_distance_threshold)
 
             # `foreach_neighbor` makes sure that `neighbor` is in bounds of `neighbor_system`
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
@@ -80,7 +80,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           particle, neighbor,
                                                           pos_diff, distance, grad_kernel,
                                                           sound_speed, m_a, m_b, p_a, p_b,
-                                                          rho_a, rho_b, v_a, v_b)
+                                                          rho_a, rho_b, v_a, v_b,
+                                                          other_gradient)
 
             # Extra terms in the momentum equation when using a shifting technique.
             # These are not included in `add_momentum_equation` because they must not be

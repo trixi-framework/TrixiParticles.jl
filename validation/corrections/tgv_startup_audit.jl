@@ -21,10 +21,8 @@ function tgv_startup_gradient(K, q, nominal_mass, density, regularization)
     return gradient .- mean(gradient)
 end
 
-# TGV startup control only: fit the initial masses to the prescribed EOS density
-# without changing particle positions or total mass. The penalty and positivity
-# check prevent interpreting a wildly oscillatory mass fit as good initialization.
-function tgv_fit_startup_mass!(ic, kernel, h; iterations=600, regularization=1e-5)
+# Dimensionless mass-to-density operator on this fixed, periodic unit box.
+function tgv_startup_kernel_matrix(ic, kernel, h)
     coordinates = ic.coordinates
     n = size(coordinates, 2)
     dx2 = ic.particle_spacing^2
@@ -44,14 +42,27 @@ function tgv_fit_startup_mass!(ic, kernel, h; iterations=600, regularization=1e-
         push!(jj, b)
         push!(values, dx2 * TrixiParticles.kernel(kernel, r, h))
     end
-    K = sparse(ii, jj, values, n, n)
+    return sparse(ii, jj, values, n, n)
+end
+
+# TGV startup control: fit the initial masses to the prescribed EOS density,
+# using the same raw or one-pass Shepard map as the subsequent evolution.
+function tgv_fit_startup_mass!(ic, kernel, h; iterations=600, regularization=1e-5,
+                               shepard=true)
+    K = tgv_startup_kernel_matrix(ic, kernel, h)
+    dx2 = ic.particle_spacing^2
     nominal_mass = ic.mass ./ dx2
     q = copy(nominal_mass)
     y = copy(q)
     # Accelerated projected gradient. Each step is in the zero-total-mass subspace.
     for k in 1:iterations
-        next = y .-
-               0.75 .* tgv_startup_gradient(K, y, nominal_mass, ic.density, regularization)
+        gradient = if shepard
+            tgv_startup_gradient(K, y, nominal_mass, ic.density, regularization)
+        else
+            g = K' * (K * y .- ic.density) .+ regularization .* (y .- nominal_mass)
+            g .- mean(g)
+        end
+        next = y .- 0.75 .* gradient
         y = next .+ ((k - 1) / (k + 2)) .* (next .- q)
         q = next
     end

@@ -913,10 +913,23 @@ construction and only 1.97% peak kinetic-energy deviation, yet the velocity erro
 
 #### Startup and pressure-force diagnostics
 
+For `:edac_continuity` and `:wcsph_continuity`, set `rate_prepared=true` in
+`validation_tgv_decay.jl` to prepare the initial velocity for the Taylor–Green
+pressure rate. At the same positions, masses, density and pressure, the runner
+adds a curl-free velocity field with divergence `(κ Δp − ∂ₜp − v⋅∇p)/c²`.
+It uses the current resolution's `h` and `c`, with `κ=αhc/8` for EDAC and
+`κ=δhc` for WCSPH density diffusion. The velocity error is measured against
+the original analytical field, including at `t=0`. For example:
+
+```julia
+trixi_include(@__MODULE__, joinpath(validation_dir(), "corrections", "validation_tgv_decay.jl");
+              formulations=(:edac_continuity, :wcsph_continuity), rate_prepared=true)
+```
+
 The relaxed layout does not by itself initialize the *discrete* EOS pressure. To test
-how much that matters, set `fit_startup_mass=true` for WCSPH summation with Shepard.
-The runner fits the initial masses to the prescribed Taylor–Green density using the
-one-pass Shepard formula, with a penalty on changes from the nominal masses. It
+how much that matters, set `fit_startup_mass=true` for WCSPH summation. The runner fits
+the initial masses to the prescribed Taylor–Green density using the selected raw or
+one-pass Shepard sum, with a penalty on changes from the nominal masses. It
 preserves total mass and the relaxed coordinates. The fitted masses are held fixed
 throughout the run. This is a diagnostic using the prescribed initial pressure field.
 

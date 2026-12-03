@@ -32,6 +32,19 @@
     @test tgv_compressibility_estimate(0.0, 10.0, 0.01; pressure_diffusivity=0.01) ≈
           sqrt(40) / (80 * 10^2)
 
+    # Independently differentiate the prepared velocity and compare with the
+    # material derivative of the prescribed pressure, including diffusion.
+    for x in (SVector(0.13, 0.27), SVector(0.41, 0.08)), κ in (0.0, 0.03)
+        nu, c, δ = 0.01, 10.0, 1e-6
+        v = SVector(-cospi(2x[1])*sinpi(2x[2]), sinpi(2x[1])*cospi(2x[2]))
+        p(z, t) = -exp(-16pi^2*nu*t)*(cospi(4z[1])+cospi(4z[2]))/4
+        Dp = (p(x+δ*v, δ)-p(x-δ*v, -δ))/(2δ)
+        u(z) = tgv_rate_adjustment(z, nu, κ, c)
+        div = sum((u(x+δ*e)[i]-u(x-δ*e)[i])/(2δ)
+                  for (i, e) in enumerate((SVector(1, 0), SVector(0, 1))))
+        @test c^2 * div ≈ -16pi^2*κ*p(x, 0)-Dp atol=1e-8
+    end
+
     c = 20.0
     times = tgv_sample_times(0.51, c, nothing)
     @test maximum(diff(times)) <= 0.5 / (10c) + eps(Float64)
@@ -94,12 +107,12 @@ end
     @test sum(fitted.mass) ≈ sum(ic.mass) atol=1e-14
     @test fitted.coordinates == ic.coordinates
 
-    function evaluate(ic)
+    function evaluate(ic; dc=ShepardKernelCorrection())
         eos = StateEquationCole(sound_speed=10.0, reference_density=1.0, exponent=1)
         fluid = WeaklyCompressibleSPHSystem(ic; state_equation=eos, smoothing_kernel=kernel,
                                             smoothing_length=h,
                                             density_calculator=SummationDensity(),
-                                            density_correction=ShepardKernelCorrection(),
+                                            density_correction=dc,
                                             gradient_correction=GradientCorrection(),
                                             pressure_acceleration=TP.inter_particle_averaged_pressure)
         box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[1.0, 1.0])
@@ -112,7 +125,7 @@ end
         v, u = problem.u0.x
         dv = similar(v)
         TP.kick!(dv, v, u, problem.p, 0.0)
-        pressure_error = norm(system.pressure .- ic.pressure)
+        pressure_error = maximum(abs, system.pressure .- ic.pressure)
         pressure(x, t) = -(cospi(4x[1]) + cospi(4x[2])) / 4
         audit = GC.@preserve v u begin
             tgv_pressure_force_errors(system, TP.wrap_v(v, system, semi),
@@ -134,6 +147,11 @@ end
     end
 
     @test evaluate(fitted) < 0.1 * evaluate(ic)
+    raw_fit = deepcopy(ic)
+    tgv_fit_startup_mass!(raw_fit, kernel, h; shepard=false)
+    @test sum(raw_fit.mass) ≈ sum(ic.mass)
+    @test minimum(raw_fit.mass) > 0 && raw_fit.velocity == ic.velocity
+    @test evaluate(raw_fit; dc=nothing) < 0.1 * evaluate(ic; dc=nothing)
 end
 
 @trixi_testset "Taylor–Green shifting audit" begin
@@ -290,6 +308,31 @@ end
     # The solver uses the resolution's sound speed in the initial density and time step.
     @test fluid_system.state_equation.sound_speed ≈ 10sqrt(2)
     @test dt_max * (10sqrt(2) + 1) / smoothing_length <= 0.25 + eps()
+end
+
+@trixi_testset "Taylor–Green pressure-rate preparation" begin
+    trixi_include(@__MODULE__,
+                  joinpath(validation_dir(), "corrections", "validation_tgv_decay.jl");
+                  resolutions=(16,), formulations=(:edac_continuity, :wcsph_continuity),
+                  cases=((:mixed, nothing, MixedKernelGradientCorrection()),),
+                  rate_prepared=true, edac_alpha=0.25, smoothing_length_factor=2.0,
+                  benchmark_sound_speed=12.0, t_end=0.005, n_intervals=1,
+                  timing_repeats=0, output_directory=mktempdir())
+    base = tgv_initial_condition(16, :relaxed, 1234, 12.0)
+    @test fluid.coordinates == base.coordinates && fluid.mass == base.mass
+    @test fluid.density == base.density && fluid.pressure == base.pressure
+    # Both starts must be scored against the original vortex, using the
+    # diffusivity of the actual solver at this (non-default) h, α and c.
+    starts = filter(r -> iszero(r.time), decay_results)
+    @test length(starts) == 2 && all(r -> r.rate_prepared, starts)
+    for row in starts
+        kappa = coalesce(row.pressure_diffusivity,
+                         row.diffusion_delta * row.h * row.sound_speed)
+        delta2 = [sum(abs2, tgv_rate_adjustment(x, row.nu, kappa, row.sound_speed))
+                  for x in eachcol(base.coordinates)]
+        ref2 = [sum(abs2, v) for v in eachcol(base.velocity)]
+        @test row.velocity_l2_error ≈ sqrt(dot(base.mass, delta2) / dot(base.mass, ref2))
+    end
 end
 
 @trixi_testset "Taylor–Green correction decay" begin

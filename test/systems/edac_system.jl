@@ -40,6 +40,58 @@
         @test dv[3, 1] ≈ 100*2*1.5*0.3*(-0.2)
     end
 
+    @trixi_testset "Accumulation of EDAC pressure and continuity rates" begin
+        TP = TrixiParticles
+        dx = 0.1
+        h = 2dx
+        kernel = WendlandC6Kernel{2}()
+        ic = RectangularShape(dx, (4, 3), (0.0, 0.0); density=x -> 1 + x[1],
+                              velocity=x -> SVector(x[2], x[1]), pressure=x -> 2sin(x[1]))
+        for density in (SummationDensity(), ContinuityDensity())
+            fluid = EntropicallyDampedSPHSystem(ic; smoothing_kernel=kernel,
+                                                smoothing_length=h,
+                                                sound_speed=10.0,
+                                                density_calculator=density)
+            ode = semidiscretize(Semidiscretization(fluid;
+                                                    parallelization_backend=SerialBackend()),
+                                 (0.0, 0.1); reset_threads=false)
+            semi = ode.p.semi
+            system = only(semi.systems)
+            v_ode, u_ode = ode.u0.x
+            TP.update_systems_and_nhs(v_ode, u_ode, semi, 0.0)
+            GC.@preserve v_ode u_ode begin
+                v = TP.wrap_v(v_ode, system, semi)
+                u = TP.wrap_u(u_ode, system, semi)
+                dv = fill(0.25, size(v)) # preserve terms already added by other interactions
+                TP.interact!(dv, v, u, v, u, system, system, semi)
+                for a in TP.eachparticle(system)
+                    rho_a = TP.current_density(v, system, a)
+                    V_a = system.mass[a] / rho_a
+                    dp = drho = 0.0
+                    for b in TP.eachparticle(system)
+                        d = TP.current_coords(u, system, a) -
+                            TP.current_coords(u, system, b)
+                        grad = TP.kernel_grad(kernel, d, norm(d), h)
+                        rho_b = TP.current_density(v, system, b)
+                        V_b = system.mass[b] / rho_b
+                        vel = ic.velocity[:, a] - ic.velocity[:, b]
+                        rate = V_b * rho_a * dot(vel, grad)
+                        drho += rate
+                        diffusivity = 2system.nu_edac / (inv(rho_a) + inv(rho_b))
+                        dp += system.sound_speed^2 * rate +
+                              (V_a^2 + V_b^2) / system.mass[a] *
+                              diffusivity * (ic.pressure[a] - ic.pressure[b]) *
+                              dot(grad, d) / (dot(d, d) + h^2/100)
+                    end
+                    @test dv[3, a] ≈ 0.25 + dp
+                    if density isa ContinuityDensity
+                        @test dv[4, a] ≈ 0.25 + drho
+                    end
+                end
+            end
+        end
+    end
+
     # Use `@trixi_testset` to isolate the mock functions in a separate namespace
     @trixi_testset "Constructors" begin
         coordinates_ = [

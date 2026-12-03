@@ -32,7 +32,8 @@ shift_model = :sun2019 # :strain and :adami are matched WCSPH summation controls
 strain_coefficient = 10.0
 transport_pressure_ratio = 1.0 # TVF background pressure divided by ρ_ref c²
 audit_shepard_transport = false
-fit_startup_mass = false # diagnostic for single-phase WCSPH with one-pass Shepard
+fit_startup_mass = false # fit masses once, using the configured raw or Shepard density map
+rate_prepared = false # prepare the initial velocity for the continuum pressure rate
 reference_fit_order = nothing # validation-only replacement for the Shepard denominator
 reference_fit_direction = :inverse
 reference_fit_adaptive = false
@@ -211,9 +212,11 @@ strain_coefficient === :auto ||
     throw(ArgumentError("strain_coefficient must be :auto or a finite positive number"))
 isfinite(transport_pressure_ratio) && transport_pressure_ratio > 0 ||
     throw(ArgumentError("transport_pressure_ratio must be positive and finite"))
-if fit_startup_mass && (!all(==(:wcsph_summation), formulations) ||
-    !all(case -> case[2] isa ShepardKernelCorrection, cases))
-    throw(ArgumentError("startup mass fitting requires WCSPH summation with Shepard"))
+if fit_startup_mass && !all(==(:wcsph_summation), formulations)
+    throw(ArgumentError("startup mass fitting requires WCSPH summation density"))
+end
+if rate_prepared && !all(f -> f in (:edac_continuity, :wcsph_continuity), formulations)
+    throw(ArgumentError("pressure-rate preparation requires continuity density"))
 end
 if !isnothing(reference_fit_order) &&
    (fit_startup_mass || !all(==(:wcsph_summation), formulations) ||
@@ -237,10 +240,8 @@ initial_conditions = Dict(n => tgv_initial_condition(n, initial_distribution,
                                                      something(mass_initialization_speed,
                                                                resolution_sound_speed(n)))
                           for n in resolutions)
-mass_change = Dict(n => fit_startup_mass ?
-                        tgv_fit_startup_mass!(ic, benchmark_kernel,
-                                              smoothing_length_factor / n) :
-                        0.0 for (n, ic) in initial_conditions)
+# When comparing raw and normalized sums, each map needs its own fitted masses.
+startup_fits = Dict{Tuple{Int, Bool}, Tuple{InitialCondition, Float64}}()
 mkpath(output_directory)
 decay_csv = joinpath(output_directory, "tgv_decay.csv")
 timing_csv = joinpath(output_directory, "tgv_timings.csv")
@@ -254,7 +255,22 @@ for formulation in formulations, n in sort(collect(resolutions)), (method, dc, g
     n >= 3 * TrixiParticles.compact_support(benchmark_kernel, ratio) ||
         throw(ArgumentError("too few particles per axis for the chosen kernel support"))
     h = ratio / n
+    prepared_ic,
+    mass_change = if fit_startup_mass
+        shepard = dc isa ShepardKernelCorrection
+        get!(startup_fits, (n, shepard)) do
+            prepared = deepcopy(initial_conditions[n])
+            prepared, tgv_fit_startup_mass!(prepared, benchmark_kernel, h; shepard)
+        end
+    else
+        initial_conditions[n], 0.0
+    end
     c = resolution_sound_speed(n)
+    case_ic = deepcopy(prepared_ic)
+    if rate_prepared
+        kappa = (setup.wcsph ? setup.diffusion.delta : edac_alpha / 8) * h * c
+        prepare_tgv_rate!(case_ic, 1 / reynolds_number, kappa, c)
+    end
     applied_shifting_speed = resolution_shifting_speed(n)
     shifting = if shift_model == :strain
         ConsistentShiftingSun2019(; strain_coefficient)
@@ -272,7 +288,7 @@ for formulation in formulations, n in sort(collect(resolutions)), (method, dc, g
                   density_diffusion=setup.diffusion,
                   shifting_technique=shifting,
                   sound_speed=c, edac_alpha=edac_alpha,
-                  fluid=deepcopy(initial_conditions[n]),
+                  fluid=case_ic,
                   particle_spacing=1.0 / n, particle_layout=initial_distribution,
                   smoothing_kernel=benchmark_kernel,
                   smoothing_length=h, dt_max=dt_cap,
@@ -295,11 +311,12 @@ for formulation in formulations, n in sort(collect(resolutions)), (method, dc, g
               pressure_diffusivity=setup.wcsph ? missing :
                                    only(solution.prob.p.semi.systems).nu_edac,
               pressure_mode_cutoff=pressure_modes,
-              fit_startup_mass, reference_fit_order=something(reference_fit_order, missing),
+              fit_startup_mass, rate_prepared,
+              reference_fit_order=something(reference_fit_order, missing),
               reference_fit_direction, reference_fit_adaptive,
               density_neutral_iterations=isnothing(shifting) ? 0 :
                                          density_neutral_iterations,
-              max_relative_mass_change=mass_change[n],
+              max_relative_mass_change=mass_change,
               dt_max=dt_cap, shifting=isnothing(shifting) ? :none : shift_model,
               shifting_speed=shift_model == :sun2019 ? applied_shifting_speed : missing,
               local_strain_coefficient=shift_model == :strain ? strain_coefficient :

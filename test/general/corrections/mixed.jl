@@ -58,4 +58,26 @@
                                            gradient_correction=MixedKernelGradientCorrection())
     @test eltype(boundary.cache.dw_gamma) == Float32
     @test eltype(boundary.cache.correction_matrix) == Float32
+
+    @testset "Shared radial kernel, independent endpoint corrections" begin
+        TP = TrixiParticles
+        for corr in (GradientCorrection(), MixedKernelGradientCorrection())
+            a = update_correction!(correction_setup(corr; n=6)).system
+            b = update_correction!(correction_setup(corr; n=5)).system
+            threshold = TP.almostzero(TP.initial_smoothing_length(a))
+            mode = TP.zero_distance_gradient_mode(a, a)
+            # Include a coincident mixed pair: its kernel offset must survive.
+            for d in (SVector(0.13, -0.06), zero(SVector{2, Float64}))
+                iszero(d) && corr isa GradientCorrection && continue
+                left, right = TP.momentum_gradients(mode, a, a, d, norm(d), 1, 8, threshold)
+                @test left ≈ TP.smoothing_kernel_grad(a, d, norm(d), 1)
+                @test right ≈ TP.smoothing_kernel_grad(a, -d, norm(d), 8)
+            end
+            # Distinct smoothing lengths must not share the kernel evaluation.
+            d = SVector(0.13, -0.06)
+            left, right = TP.momentum_gradients(mode, a, b, d, norm(d), 1, 8, threshold)
+            @test left ≈ TP.smoothing_kernel_grad(a, d, norm(d), 1)
+            @test isnothing(right)
+        end
+    end
 end

@@ -53,6 +53,24 @@ function tgv_compressibility_estimate(t, c, nu; pressure_diffusivity=0.0)
            c^2
 end
 
+# Leading curl-free adjustment at t=0 whose divergence is
+# (κ Δp - ∂ₜp - v⋅∇p)/c². This prepares a continuum pressure rate, not the
+# exact discrete RHS. κ is the scheme's nominal pressure/density diffusivity.
+function tgv_rate_adjustment(x, nu, kappa, c)
+    X, Y = 2x[1], 2x[2]
+    decay = -pi * (nu - kappa) * SVector(sinpi(2X), sinpi(2Y))
+    advection = SVector(cospi(X)*sinpi(3Y) - 3cospi(3X)*sinpi(Y),
+                        3sinpi(X)*cospi(3Y) - sinpi(3X)*cospi(Y)) / 40
+    return (decay + advection) / c^2
+end
+
+function prepare_tgv_rate!(ic, nu, kappa, c)
+    for (x, v) in zip(eachcol(ic.coordinates), eachcol(ic.velocity))
+        v .+= tgv_rate_adjustment(x, nu, kappa, c)
+    end
+    return ic
+end
+
 function tgv_error_summary(history, c)
     times = [row.time for row in history]
     errors = [row.velocity_l2_error for row in history]
