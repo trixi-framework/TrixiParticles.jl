@@ -280,11 +280,17 @@ function add_system_data!(system_data, viscosity::ArtificialViscosityMonaghan)
 end
 
 function add_system_data!(system_data,
-                          density_diffusion::Union{DensityDiffusionAntuono,
-                                                   DensityDiffusionMolteniColagrossi})
+                          density_diffusion::DensityDiffusionMolteniColagrossi)
     system_data["density_diffusion"] = Dict{String, Any}()
     system_data["density_diffusion"]["model"] = type2string(density_diffusion)
     system_data["density_diffusion"]["delta"] = density_diffusion.delta
+end
+
+function add_system_data!(system_data, density_diffusion::DensityDiffusionAntuono)
+    system_data["density_diffusion"] = Dict{String, Any}()
+    system_data["density_diffusion"]["model"] = type2string(density_diffusion)
+    system_data["density_diffusion"]["delta"] = density_diffusion.delta
+    system_data["density_diffusion"]["update_everystage"] = update_everystage(density_diffusion)
 end
 
 function add_system_data!(system_data, density_diffusion::DensityDiffusionFerrari)
