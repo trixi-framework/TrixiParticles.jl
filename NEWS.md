@@ -8,8 +8,9 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Fixed EDAC kernel and gradient correction cache updates and applied Shepard density
-  correction when using `SummationDensity` (#1218).
+- Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
+  `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
+  `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
 
 ## Version 0.5.4
 

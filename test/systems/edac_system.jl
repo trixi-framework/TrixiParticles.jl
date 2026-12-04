@@ -221,7 +221,7 @@
         density = fill(1000.0, 3)
         pressure = zeros(3)
         initial_condition = InitialCondition(; coordinates, velocity, mass, density,
-                                             pressure)
+                                             pressure, particle_spacing=0.1)
         smoothing_kernel = SchoenbergCubicSplineKernel{2}()
         smoothing_length = 0.5
 
@@ -229,14 +229,16 @@
                        MixedKernelGradientCorrection())
 
         @testset "$(typeof(correction))" for correction in corrections
+            buffer_size = correction isa ShepardKernelCorrection ? 1 : nothing
             system = EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel,
                                                  smoothing_length, sound_speed=10.0,
-                                                 correction, pressure_acceleration=nothing)
-            semi = Semidiscretization(system)
+                                                 correction, buffer_size,
+                                                 pressure_acceleration=nothing)
+            semi = Semidiscretization(system; neighborhood_search=nothing)
 
             TrixiParticles.initialize_neighborhood_searches!(semi)
 
-            u_ode = vec(coordinates)
+            u_ode = vec(system.initial_condition.coordinates)
             v0 = zeros(TrixiParticles.v_nvariables(system),
                        TrixiParticles.n_integrated_particles(system))
             TrixiParticles.write_v0!(v0, system)
@@ -250,6 +252,10 @@
             end
 
             TrixiParticles.update_systems_and_nhs(v_ode, u_ode, semi, 0.0)
+
+            if correction isa ShepardKernelCorrection
+                @test iszero(system.cache.density[end])
+            end
 
             for cache_key in (:kernel_correction_coefficient, :dw_gamma,
                               :correction_matrix)
