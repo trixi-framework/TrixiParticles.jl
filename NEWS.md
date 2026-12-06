@@ -33,6 +33,9 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   of a single system, which allows coloring by per-particle quantities via `zcolor` (#1298).
 - Added a tutorial on visualizing particle data and fields interpolated with
   `interpolate_plane_2d` using Plots.jl (#1298).
+- Added a 2D vortex street validation case based on Tafuni et al. (2018).
+  The example `vortex_street_2d.jl` now uses `BoundaryModelDynamicalPressureZhang` with a
+  prescribed outlet pressure and no longer uses `tensile_instability_control` (#1223).
 
 ### Important Bugfixes
 
