@@ -36,14 +36,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Fixed pressure mirroring for TLSPH and rigid-body neighbors and for EDAC momentum,
-  pressure diffusion, and average-pressure reduction at walls and structures.
-  With a boundary viscosity, `PressureMirroring` now computes the wall velocity of the
-  no-slip condition, which was zero before (#1341).
-- Fixed the advection prediction of `ImplicitIncompressibleSPHSystem` depending on the
-  order of the systems in the `Semidiscretization`. The densities and predicted velocities
-  of systems that are updated later in the same step were taken from the previous update.
-  This affected `PressureBoundaries` and simulations with multiple IISPH systems (#1341).
+- Fixed the viscous force on structures in fluid-structure interaction, which had the wrong
+  sign (#1348).
 - Fixed the fluid–structure pressure acceleration of fluids with `KernelCorrection`,
   `GradientCorrection`, `BlendedGradientCorrection` or `MixedKernelGradientCorrection` to use
   the smoothing kernel and smoothing length of the boundary model at the structure particles
@@ -52,31 +46,40 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   `BlendedGradientCorrection` depend on the order of the neighbors, so results with these
   corrections change. `DensityDiffusionAntuono` now always uses the uncorrected kernel
   gradient (#1342).
+- Fixed pressure mirroring for TLSPH and rigid-body neighbors and for EDAC momentum,
+  pressure diffusion, and average-pressure reduction at walls and structures.
+  With a boundary viscosity, `PressureMirroring` now computes the wall velocity of the
+  no-slip condition, which was zero before (#1341).
+- Fixed the advection prediction of `ImplicitIncompressibleSPHSystem` depending on the
+  order of the systems in the `Semidiscretization`. The densities and predicted velocities
+  of systems that are updated later in the same step were taken from the previous update.
+  This affected `PressureBoundaries` and simulations with multiple IISPH systems (#1341).
 - Fixed structure-fluid reaction forces with asymmetric corrected fluid kernel
   gradients by evaluating the fluid-first gradient directly. The continuity equation
   of `RigidBodySystem` boundaries with `ContinuityDensity` now uses the kernel gradient
   of the boundary model instead of the corrected fluid gradient (#1338).
-- Fixed `RectangularShape` handling of coordinate-dependent density in hydrostatic pressure
-  initialization and prevented coordinate perturbation from changing the global random state (#1196).
-- Fixed asymmetric DEM contact forces near coincidence by using a pair-local
-  radius scale for the near-zero distance cutoff (#1347).
-- Fixed the sign of the quadratic term in `ArtificialViscosityMonaghan` (#1295).
-- Fixed mathematical inconsistencies in the SPH documentation, including incorrect
-  formulas, inconsistent force-vs-acceleration notation, and wrong LaTeX text-mode
-  commands (#1086).
+
+### Bugfixes
+
 - Fixed restarting with EDAC from solution objects (#1213) and from VTK files (#1297).
+- Fixed the IISPH pressure solver to clear stale density error contributions of
+  zero-pressure particles instead of retaining them in the termination condition (#1215).
 - Fixed characteristic open boundaries to keep fallback values local to each boundary zone
   and reject unsupported bidirectional zones (#1203).
+- Fixed the sign of the quadratic term in `ArtificialViscosityMonaghan` (#1295).
+- Fixed `RectangularShape` handling of coordinate-dependent density in hydrostatic pressure
+  initialization and prevented coordinate perturbation from changing the global random state (#1196).
 - Fixed the custom quantities `kinetic_energy`, `total_mass`, `max_pressure`, `min_pressure`,
   `avg_pressure`, `max_density`, `min_density` and `avg_density` to only take active particles
   into account (#1184).
-- Fixed the IISPH pressure solver to clear stale density error contributions of
-  zero-pressure particles instead of retaining them in the termination condition (#1215).
-- Fixed the viscous force on structures in fluid-structure interaction, which had the wrong
-  sign (#1348).
+- Fixed asymmetric DEM contact forces near coincidence by using a pair-local
+  radius scale for the near-zero distance cutoff (#1347).
 - Fixed matrix point inputs, including non-contiguous views, for winding-number algorithms
   and `SignedDistanceField`. `WindingNumberJacobson()` now defaults to non-hierarchical
   winding when no geometry is provided (#1188).
+- Fixed mathematical inconsistencies in the SPH documentation, including incorrect
+  formulas, inconsistent force-vs-acceleration notation, and wrong LaTeX text-mode
+  commands (#1086).
 
 ### Documentation
 
