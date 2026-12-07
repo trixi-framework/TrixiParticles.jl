@@ -37,8 +37,6 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   of a `TotalLagrangianSPHSystem` around a point in the initial configuration (#1356).
 - Added `plot(system, sol)` and `plot(system, v_ode, u_ode, semi)` to plot the particles
   of a single system, which allows coloring by per-particle quantities via `zcolor` (#1298).
-- Added a tutorial on visualizing particle data and fields interpolated with
-  `interpolate_plane_2d` using Plots.jl (#1298).
 
 ### Performance
 
@@ -99,16 +97,18 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   winding when no geometry is provided (#1188).
 - Restored boundary-layer sampling and signed-distance field export in the
   `complex_shape_3d.jl` example (#1308).
-- Fixed mathematical inconsistencies in the SPH documentation, including incorrect
-  formulas, inconsistent force-vs-acceleration notation, and wrong LaTeX text-mode
-  commands (#1086).
 
 ### Documentation
 
+- Added a tutorial on visualizing particle data and fields interpolated with
+  `interpolate_plane_2d` using Plots.jl (#1298).
 - Added a tutorial for setting up 2D simulations from geometry files, including a curved
   pipe and a coastline dam-break basin (#1094).
 - Added a Poiseuille-flow example and validation case for `ViscosityCarreauYasuda`
   (#1207).
+- Fixed mathematical inconsistencies in the SPH documentation, including incorrect
+  formulas, inconsistent force-vs-acceleration notation, and wrong LaTeX text-mode
+  commands (#1086).
 
 ## Version 0.5.3
 
