@@ -49,7 +49,7 @@ function resize_systems!(v_ode, u_ode, semi, n_particles)
 
     # The particles of each system are stored in a contiguous range with the particle
     # as the last dimension, so the old data is the beginning of the new range.
-    ranges_v, ranges_u = ranges_vu(systems)
+    ranges_u, ranges_v = ranges_uv(systems)
     resize!(v_ode, sum(length, ranges_v))
     resize!(u_ode, sum(length, ranges_u))
 
