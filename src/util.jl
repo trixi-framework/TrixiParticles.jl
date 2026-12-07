@@ -302,8 +302,8 @@ function Base.similar(::Broadcast.Broadcasted{ThreadedBroadcastStyle{P}},
     return ThreadedBroadcastArray(similar(Array{T}, dims), parallelization_backend=P())
 end
 
-function Base.resize!(A::ThreadedBroadcastArray, length::Int)
-    resize!(A.array, length)
+function Base.resize!(A::ThreadedBroadcastArray, n::Integer)
+    resize!(A.array, n)
 
     return A
 end

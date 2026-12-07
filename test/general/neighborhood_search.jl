@@ -79,6 +79,55 @@
         # All should still be active
         @test all(buffer.active_particle)
     end
+
+    @testset "Buffered System Is Not the First System" begin
+        # The function receives `v_ode` and `u_ode` and wraps them itself.
+        # With the buffered system second, reading `u_ode` without wrapping would read
+        # the coordinates of the first system.
+        state_equation = StateEquationCole(; sound_speed=10.0, reference_density=1000.0,
+                                           exponent=1)
+        function fluid_system(coordinates; buffer_size=nothing)
+            n = size(coordinates, 2)
+            initial_condition = InitialCondition(; coordinates, mass=ones(n),
+                                                 density=fill(1000.0, n),
+                                                 particle_spacing=0.1)
+            return WeaklyCompressibleSPHSystem(initial_condition; buffer_size,
+                                               smoothing_kernel=WendlandC2Kernel{2}(),
+                                               smoothing_length=0.12,
+                                               density_calculator=ContinuityDensity(),
+                                               state_equation)
+        end
+
+        # The first particle of the first system is outside of the bounds
+        coordinates_a = [2.0 0.0 0.5
+                         0.0 0.0 0.5]
+        coordinates_b = [-0.5 0.0 0.5
+                         -0.5 -0.5 0.0]
+        system_a = fluid_system(coordinates_a)
+        system_b = fluid_system(coordinates_b; buffer_size=2)
+        semi = Semidiscretization(system_a, system_b; neighborhood_search=nothing,
+                                  parallelization_backend=SerialBackend())
+
+        u_ode = zeros(last(semi.ranges_u[end]))
+        v_ode = zeros(last(semi.ranges_v[end]))
+        TrixiParticles.wrap_u(u_ode, system_a, semi)[:, 1:3] .= coordinates_a
+        TrixiParticles.wrap_u(u_ode, system_b, semi)[:, 1:3] .= coordinates_b
+
+        # Move the second particle of the buffered system out of bounds
+        TrixiParticles.wrap_u(u_ode, system_b, semi)[1, 2] = -2.0
+
+        cell_list = TrixiParticles.FullGridCellList(; min_corner=(-1.0, -1.0),
+                                                    max_corner=(1.0, 1.0),
+                                                    search_radius=0.1)
+        dummy_nhs = (; cell_size=0.1, n_cells=0, periodic_box=nothing, cell_list)
+
+        buffer = TrixiParticles.buffer(system_b)
+        TrixiParticles.deactivate_out_of_bounds_particles!(system_b, buffer, dummy_nhs,
+                                                           cell_list, v_ode, u_ode, semi)
+
+        # Exactly the moved particle is deactivated
+        @test TrixiParticles.each_active_particle(system_b, buffer) == [1, 3]
+    end
 end
 
 @testset "Unequal query and neighbor counts" begin

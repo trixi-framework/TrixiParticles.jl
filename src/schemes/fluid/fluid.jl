@@ -20,14 +20,16 @@ end
     return v
 end
 
+# Setters for particles that a callback activates or creates (e.g. particle refinement).
+# They are only defined for fluid systems.
 # WARNING!
-# These functions are intended to be used internally to set the velocity
-# of newly activated particles in a callback.
-# DO NOT use outside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
+# Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
 # outside of callbacks.
 @inline function set_particle_velocity!(v, system::AbstractFluidSystem, particle,
                                         particle_velocity)
-    velocity = current_velocity(v, system) # Needed e.g. when using `ContinuityDensity`
+    # Use `current_velocity` instead of indexing `v` directly, since `v` can contain
+    # additional rows (e.g., the density with `ContinuityDensity`).
+    velocity = current_velocity(v, system)
 
     for dim in 1:ndims(system)
         velocity[dim, particle] = particle_velocity[dim]
@@ -36,19 +38,18 @@ end
     return v
 end
 
-# WARNING!
-# These functions are intended to be used internally to set the position
-# of newly activated particles in a callback.
-# DO NOT use outside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
-# outside of callbacks.
 @inline function set_particle_position!(u, system::AbstractFluidSystem, particle, position)
+    coordinates = current_coordinates(u, system)
+
     for dim in 1:ndims(system)
-        u[dim, particle] = position[dim]
+        coordinates[dim, particle] = position[dim]
     end
 
     return u
 end
 
+# Unlike the setters above, this changes the system and not `v` or `u`.
+# Like them, it should only be used inside a callback.
 @inline function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
     system.mass[particle] = mass
 
@@ -80,6 +81,7 @@ end
     return system.mass[particle]
 end
 
+# The smoothing length stored in the cache, i.e. the one passed to the constructor
 smoothing_length(system::AbstractFluidSystem) = system.cache.smoothing_length
 
 function smoothing_length(system::AbstractFluidSystem, particle)
@@ -94,7 +96,7 @@ function initial_smoothing_length(system::AbstractFluidSystem)
     return initial_smoothing_length(system, system.particle_refinement)
 end
 
-initial_smoothing_length(system, ::Nothing) = system.cache.smoothing_length
+initial_smoothing_length(system, ::Nothing) = smoothing_length(system)
 
 function initial_smoothing_length(system, refinement)
     # TODO
