@@ -283,6 +283,7 @@
 
         function create_fluid_system(scheme, velocity, density, viscosity;
                                      shifting_technique=nothing, correction=nothing,
+                                     density_calculator=ContinuityDensity(),
                                      coordinates=zeros(2, 1))
             fluid = InitialCondition(; coordinates,
                                      velocity=reshape(collect(velocity), 2, 1),
@@ -293,7 +294,7 @@
             if scheme == "WCSPH"
                 return WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
                                                    smoothing_length, state_equation,
-                                                   density_calculator=ContinuityDensity(),
+                                                   density_calculator,
                                                    viscosity, shifting_technique,
                                                    correction)
             elseif scheme == "IISPH"
@@ -308,8 +309,8 @@
             average_pressure_reduction = scheme == "EDAC with average pressure reduction"
             return EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
                                                sound_speed, viscosity, shifting_technique,
-                                               average_pressure_reduction,
-                                               density_calculator=ContinuityDensity())
+                                               average_pressure_reduction, correction,
+                                               density_calculator)
         end
 
         function create_structure_system(structure_type, viscosity;
@@ -354,17 +355,20 @@
         # Run the regular update step to compute the boundary pressure, the wall velocity
         # for the viscosity, and the average pressure of EDAC. Return the systems
         # stored in the semidiscretization and the wrapped arrays.
-        function initialize(fluid_system, structure_system; boundary_first=false)
+        function initialize(fluid_system, structure_system; boundary_first=false,
+                            interaction_matrix=nothing)
             systems = boundary_first ? (structure_system, fluid_system) :
                       (fluid_system, structure_system)
             semi = if structure_system isa TotalLagrangianSPHSystem
                 @test_logs (:info,
                             r"^To create the self-interaction neighborhood search of a `TotalLagrangianSPHSystem`") begin
                     Semidiscretization(systems...;
+                                       interaction_matrix,
                                        parallelization_backend=SerialBackend())
                 end
             else
                 @test_logs Semidiscretization(systems...;
+                                              interaction_matrix,
                                               parallelization_backend=SerialBackend())
             end
             ode = semidiscretize(semi, (0.0, 0.01))
@@ -473,12 +477,13 @@
                                                                                                   structure_configurations
 
                     # TLSPH does not support `ContinuityDensity` boundaries.
-                    # Structures don't support `SummationDensity` boundaries.
                     boundary_densities = if structure_type === TotalLagrangianSPHSystem
-                        (AdamiPressureExtrapolation(), PressureZeroing(),
+                        (AdamiPressureExtrapolation(), SummationDensity(),
+                         PressureZeroing(),
                          PressureMirroring())
                     else
-                        (AdamiPressureExtrapolation(), PressureZeroing(),
+                        (AdamiPressureExtrapolation(), SummationDensity(),
+                         PressureZeroing(),
                          ContinuityDensity(), PressureMirroring())
                     end
 
@@ -526,7 +531,20 @@
                             @test isapprox(force_structure, -force_fluid,
                                            rtol=sqrt(eps()), atol=sqrt(eps()))
 
-                            if state.density == fluid_density
+                            if boundary_density isa SummationDensity
+                                # The boundary density is the density summation over the
+                                # fluid particle and the structure particle itself with
+                                # their hydrodynamic masses. This single particle has a
+                                # much lower density than the fluid, so its pressure is
+                                # strongly negative and the pair force is attractive.
+                                kernel_values = 10 / (7pi) + 5 / (112pi) # `W(0) + W(1.5)`
+                                expected_density = fluid_density * particle_spacing^2 *
+                                                   kernel_values
+                                @test structure.boundary_model.cache.density[1] ≈
+                                      expected_density
+                                @test structure.boundary_model.pressure[1] ≈
+                                      state_equation(expected_density)
+                            elseif state.density == fluid_density
                                 @test iszero(TrixiParticles.current_pressure(v_fluid, fluid,
                                                                              1))
                                 @test iszero(structure.boundary_model.pressure[1])
@@ -717,27 +735,23 @@
 
         # `ShepardKernelCorrection` requires `SummationDensity` for the fluid,
         # so it cannot be tested with the prescribed fluid densities above.
-        shepard_configurations = ((TotalLagrangianSPHSystem, AdamiPressureExtrapolation()),
-                                  (RigidBodySystem, AdamiPressureExtrapolation()),
-                                  (RigidBodySystem, ContinuityDensity()))
+        shepard = ShepardKernelCorrection()
+        shepard_configurations = ((TotalLagrangianSPHSystem, AdamiPressureExtrapolation(),
+                                   nothing),
+                                  (RigidBodySystem, AdamiPressureExtrapolation(), nothing),
+                                  (RigidBodySystem, ContinuityDensity(), nothing),
+                                  (RigidBodySystem, ContinuityDensity(), shepard))
 
-        @testset "`ShepardKernelCorrection`, `$structure_type`, `$(nameof(typeof(boundary_density)))`" for (structure_type,
-                                                                                                            boundary_density) in
-                                                                                                           shepard_configurations
-
+        @testset "Shepard fluid: $config" for config in shepard_configurations
+            structure_type, boundary_density, boundary_correction = config
             viscosity = ViscosityAdami(nu=0.1)
             velocity = (1.0, 0.5)
-            fluid_ic = InitialCondition(; coordinates=zeros(2, 1),
-                                        velocity=reshape(collect(velocity), 2, 1),
-                                        mass=[fluid_density * particle_spacing^2],
-                                        density=[fluid_density], particle_spacing)
-            fluid_system = WeaklyCompressibleSPHSystem(fluid_ic; smoothing_kernel,
-                                                       smoothing_length, state_equation,
-                                                       density_calculator=SummationDensity(),
-                                                       correction=ShepardKernelCorrection(),
-                                                       viscosity)
+            fluid_system = create_fluid_system("WCSPH", velocity, fluid_density, viscosity;
+                                               density_calculator=SummationDensity(),
+                                               correction=shepard)
             structure_system = create_structure_system(structure_type, viscosity;
-                                                       boundary_density)
+                                                       boundary_density,
+                                                       boundary_correction)
             (fluid, structure, arrays,
              semi, _) = initialize(fluid_system, structure_system)
             (force_fluid, force_structure,
@@ -756,32 +770,52 @@
             end
         end
 
-        # Check that FSI pressure forces use the kernel and smoothing length of the boundary
-        # model at the structure particles. Place three fluid particles inside the support
-        # of the boundary kernel but outside the support of the TLSPH kernel. Using the
-        # TLSPH kernel would give zero boundary gradients for all three neighbors.
+        # Check that FSI pressure forces use the kernel, smoothing length and correction of
+        # the boundary model at the structure particles. Place three fluid particles inside
+        # the support of the boundary kernel but outside the support of the TLSPH kernel.
+        # Using the TLSPH kernel would give zero boundary gradients for all three neighbors.
         #
-        # The particles are not on a line. Compare the fluid force and the structure's total
-        # reaction force with an independent calculation using cubic-spline values.
-        # Set the fluid correction data explicitly, so that this comparison only checks
-        # the gradient of the boundary model, which is uncorrected.
+        # The particles are not on a line, giving a non-identity correction matrix.
+        # Fill the boundary caches with NaN before initialization, then compare the
+        # fluid force and the structure's total reaction force with an independent
+        # calculation using cubic-spline values. Set the fluid correction data explicitly,
+        # so that this comparison checks the initialization and use of the boundary data.
         @testset "Boundary kernel in pressure acceleration with corrected gradients" begin
             coordinates = [0.0 1.5 2.4; 0.0 -1.0 1.2]
+            # Only the first fluid particle moves, isolating its continuity contribution.
+            velocity = [1.0 0.0 0.0; 0.5 0.0 0.0]
+            density = 1005.0
+            displacements = (SVector(1.5, 0.0), SVector(0.0, 1.0), SVector(-0.9, -1.2))
             kernel_values = (5 / (112pi), 5 / (14pi), 5 / (112pi))
-            # Kernel gradients at the structure particle for the displacements
-            # `(1.5, 0)`, `(0, 1)` and `(-0.9, -1.2)` to the three fluid particles
+            # Kernel gradients at the structure particle for the displacements above
+            # to the three fluid particles
             gradients = (SVector(-15 / (56pi), 0.0), SVector(0.0, -15 / (14pi)),
                          SVector(9 / (56pi), 12 / (56pi)))
-            volume = fluid_density / 1005.0
+            volume = fluid_density / density
+            # The structure self-interaction is disabled below, so only the fluid
+            # neighbors contribute to the correction values of the boundary model.
+            coefficient = volume * sum(kernel_values)
+            dw_gamma = volume * sum(gradients) / coefficient
+            normalized_gradients = map(gradients, kernel_values) do gradient, value
+                (gradient - value * dw_gamma) / coefficient
+            end
 
             for structure_type in structure_types,
                 correction in (KernelCorrection(), GradientCorrection(),
-                 BlendedGradientCorrection(0.3), MixedKernelGradientCorrection())
+                 BlendedGradientCorrection(0.3), MixedKernelGradientCorrection()),
+                boundary_correction in (nothing, correction)
 
                 kernel_correction = correction isa Union{KernelCorrection,
                                           MixedKernelGradientCorrection}
+                boundary_gradients = !isnothing(boundary_correction) && kernel_correction ?
+                                     normalized_gradients : gradients
+                moment = zeros(2, 2)
+                for (gradient, pos_diff) in zip(boundary_gradients, displacements)
+                    moment .-= volume * gradient * transpose(pos_diff)
+                end
+                boundary_matrix = inv(moment)
 
-                fluid_ic = InitialCondition(; coordinates, density=1005.0,
+                fluid_ic = InitialCondition(; coordinates, velocity, density,
                                             mass=fill(fluid_density, 3), particle_spacing)
                 fluid_system = WeaklyCompressibleSPHSystem(fluid_ic; smoothing_kernel,
                                                            smoothing_length, state_equation,
@@ -790,11 +824,22 @@
                 # All three fluid neighbors are inside the compact support of the boundary
                 # model (2) and outside the compact support of the smoothing kernel of the
                 # `TotalLagrangianSPHSystem` (2 * 0.4).
+                boundary_density = structure_type === RigidBodySystem ?
+                                   ContinuityDensity() : AdamiPressureExtrapolation()
                 structure_system = create_structure_system(structure_type, nothing;
+                                                           boundary_density,
+                                                           boundary_initial_density=density,
+                                                           boundary_correction,
                                                            structure_smoothing_kernel=WendlandC2Kernel{2}(),
                                                            structure_smoothing_length=0.4)
+                cache = structure_system.boundary_model.cache
+                for field in (:kernel_correction_coefficient, :dw_gamma,
+                              :correction_matrix)
+                    haskey(cache, field) && fill!(getproperty(cache, field), NaN)
+                end
                 fluid, structure, arrays, semi,
-                _ = initialize(fluid_system, structure_system)
+                _ = initialize(fluid_system, structure_system;
+                               interaction_matrix=[true true; true false])
 
                 # Prescribe fluid correction data to isolate the boundary gradient
                 fluid_coefficient = 2.0
@@ -809,24 +854,51 @@
                         fluid.cache.correction_matrix[:, :, particle] .= fluid_matrix
                     end
                 end
-                force_fluid, force_structure = pair_forces(fluid, structure, arrays, semi)
-
-                # Independent pressure forces from the cubic-spline values above.
-                # The boundary gradient is uncorrected, the fluid gradient is corrected.
-                expected_forces = map(gradients, kernel_values) do gradient, value
+                # Independent pair gradients from the cubic-spline values above
+                pair_gradients = map(gradients, kernel_values,
+                                     boundary_gradients) do gradient, value,
+                                                            boundary_gradient
                     fluid_gradient = kernel_correction ?
                                      (-gradient - value * fluid_dw_gamma) /
                                      fluid_coefficient : -gradient
                     if correction isa Union{GradientCorrection,
                              MixedKernelGradientCorrection}
                         fluid_gradient = fluid_matrix * fluid_gradient
+                        if !isnothing(boundary_correction)
+                            boundary_gradient = boundary_matrix * boundary_gradient
+                        end
                     elseif correction isa BlendedGradientCorrection
                         lambda = correction.blending_factor
                         fluid_gradient = (1 - lambda) * fluid_gradient +
                                          lambda * fluid_matrix * fluid_gradient
+                        if !isnothing(boundary_correction)
+                            boundary_gradient = (1 - lambda) * boundary_gradient +
+                                                lambda * boundary_matrix *
+                                                boundary_gradient
+                        end
                     end
-                    500.0 * volume^2 * (gradient - fluid_gradient)
+                    return fluid_gradient, boundary_gradient
                 end
+                force_fluid, force_structure,
+                dv_structure = pair_forces(fluid, structure,
+                                           arrays, semi)
+                pressure = state_equation(density)
+                expected_forces = [pressure * volume^2 * (W_b - W_a)
+                                   for (W_a, W_b) in pair_gradients]
+                @test force_fluid ≈ first(expected_forces)
+                @test force_structure ≈ -sum(expected_forces)
+
+                if structure isa RigidBodySystem
+                    W_b = pair_gradients[1][2]
+                    expected_density_rate = -fluid.mass[1] * dot(velocity[:, 1], W_b)
+                    @test dv_structure[end, 1] ≈ expected_density_rate
+                end
+
+                # At zero boundary pressure only the fluid gradients contribute.
+                structure.boundary_model.pressure[1] = 0.0
+                force_fluid, force_structure = pair_forces(fluid, structure, arrays, semi)
+                expected_forces = [-pressure * volume^2 * W_a
+                                   for (W_a, _) in pair_gradients]
                 @test force_fluid ≈ first(expected_forces)
                 @test force_structure ≈ -sum(expected_forces)
 
@@ -841,35 +913,52 @@
         # Check the pressure forces when a fluid particle and a structure particle are
         # at the same position (coincident particles), or less than `almostzero(h)` apart.
         #
-        # The uncorrected kernel gradient is treated as zero at these distances, which
-        # includes the gradient of the boundary model of the structure. With
-        # `KernelCorrection`, the fluid gradient can still be nonzero. Prescribe fluid
-        # correction data with a nonzero gradient at zero distance. The fluid and structure
-        # must then experience equal and opposite forces. For the other configurations
-        # tested here, pairs at the same position are skipped and both forces must be zero.
+        # The uncorrected kernel gradient is treated as zero at these distances. With
+        # `KernelCorrection`, the gradients of the fluid and of the boundary model can
+        # still be nonzero. Prescribe correction data with nonzero gradients at zero
+        # distance. The fluid and structure must then experience equal and opposite forces.
+        # For the other configurations tested here, pairs at the same position are skipped
+        # and both forces must be zero.
         #
-        # For rigid bodies, use `ContinuityDensity` and also check that the boundary-density
-        # derivative, which uses the uncorrected gradient of the boundary model, vanishes.
+        # For rigid bodies, use `ContinuityDensity` and also check the boundary-density
+        # derivative. With `KernelCorrection` for the boundary model, include a separation
+        # just above the zero-distance threshold to check continuity across it.
         @testset "Coincident FSI pressure and boundary continuity" begin
             velocity = SVector(1.0, -0.5)
             density = 1005.0
             volume = fluid_density / density
             kernel_zero = 10 / (7pi)
             coefficient = 2.0
-            dw_gamma = SVector(-0.5, -0.5)
-            # Kernel-corrected fluid gradient `(∇W - W γ) / c` at zero distance
-            fluid_gradient = -kernel_zero * dw_gamma / coefficient
-            near_zero_configurations = (("WCSPH", KernelCorrection()),
-                                        ("WCSPH", GradientCorrection()),
-                                        ("WCSPH", BlendedGradientCorrection(0.3)),
-                                        ("WCSPH", nothing),
-                                        ("EDAC", nothing),
-                                        ("EDAC with average pressure reduction", nothing))
+            fluid_dw_gamma = SVector(-0.5, -0.5)
+            boundary_dw_gamma = SVector(0.25, -1.0)
+            # Kernel-corrected gradients `(∇W - W γ) / c` at zero distance
+            fluid_gradient = -kernel_zero * fluid_dw_gamma / coefficient
+            boundary_gradient = -kernel_zero * boundary_dw_gamma / coefficient
+            # Fluid scheme, fluid correction and boundary correction
+            near_zero_configurations = (("WCSPH", KernelCorrection(), nothing),
+                                        ("WCSPH", KernelCorrection(), KernelCorrection()),
+                                        ("WCSPH", GradientCorrection(), nothing),
+                                        ("WCSPH", GradientCorrection(),
+                                         GradientCorrection()),
+                                        ("WCSPH", BlendedGradientCorrection(0.3),
+                                         BlendedGradientCorrection(0.3)),
+                                        ("WCSPH", nothing, nothing),
+                                        ("EDAC", nothing, nothing),
+                                        ("EDAC with average pressure reduction", nothing,
+                                         nothing))
             almostzero = TrixiParticles.almostzero(smoothing_length)
-            distances = (0.0, almostzero / 2)
+            distances = (0.0, almostzero / 2, 10 * almostzero)
 
-            for (structure_type, (scheme, correction), distance) in
+            for (structure_type, (scheme, correction, boundary_correction), distance) in
                 Iterators.product(structure_types, near_zero_configurations, distances)
+                kernel_boundary = boundary_correction isa KernelCorrection
+
+                # The above-threshold case only tests the boundary-density derivative.
+                if distance >= almostzero &&
+                   !(structure_type === RigidBodySystem && kernel_boundary)
+                    continue
+                end
+
                 fluid_coordinates = reshape([1.5 + distance, 0.0], 2, 1)
                 fluid_system = create_fluid_system(scheme, velocity, density, nothing;
                                                    correction,
@@ -878,28 +967,43 @@
                                    ContinuityDensity() : AdamiPressureExtrapolation()
                 structure_system = create_structure_system(structure_type, nothing;
                                                            boundary_density,
+                                                           boundary_correction,
                                                            boundary_initial_density=density)
                 fluid, structure, arrays, semi,
                 _ = initialize(fluid_system, structure_system)
 
+                # Cache assembly is covered above; prescribe nonzero gradients at zero
+                # distance to isolate the pressure at coincident pairs.
                 if correction isa KernelCorrection
                     fluid.cache.kernel_correction_coefficient .= coefficient
-                    fluid.cache.dw_gamma .= dw_gamma
+                    fluid.cache.dw_gamma .= fluid_dw_gamma
+                end
+                if kernel_boundary
+                    structure.boundary_model.cache.kernel_correction_coefficient .= coefficient
+                    structure.boundary_model.cache.dw_gamma .= boundary_dw_gamma
                 end
                 (force_fluid, force_structure,
                  dv_structure) = pair_forces(fluid, structure, arrays, semi)
 
-                # Use the EOS value to account for rounding in the initial pressure.
-                # With a vanishing boundary gradient, the pair force on the fluid is
-                # `-m_a m_b / (ρ_a ρ_b) p_a ∇W_a`.
-                pressure = state_equation(density)
-                expected = correction isa KernelCorrection ?
-                           -pressure * volume^2 * fluid_gradient : zero(fluid_gradient)
-                @test isapprox(force_fluid, expected, rtol=1e-14, atol=1e-14)
-                @test isapprox(force_structure, -expected, rtol=1e-14, atol=1e-14)
+                W_a = correction isa KernelCorrection ? fluid_gradient :
+                      zero(fluid_gradient)
+                W_b = kernel_boundary ? boundary_gradient : zero(boundary_gradient)
+                if distance < almostzero
+                    # Use the EOS value to account for rounding in the initial pressure.
+                    # The pair force on the fluid is `-m_a m_b / (ρ_a ρ_b) p (W_a - W_b)`.
+                    pressure = state_equation(density)
+                    expected = pressure * volume^2 * (W_b - W_a)
+                    @test isapprox(force_fluid, expected, rtol=1e-14, atol=1e-14)
+                    @test isapprox(force_structure, -expected, rtol=1e-14, atol=1e-14)
+                end
 
                 if structure isa RigidBodySystem
-                    @test iszero(dv_structure[end, 1])
+                    # Both particles have density `density`, so their density ratio is one.
+                    # Compare against the zero-distance limit, including just above the
+                    # threshold, where the uncorrected gradient is small but nonzero.
+                    expected_density_rate = -fluid.mass[1] * dot(velocity, W_b)
+                    @test isapprox(dv_structure[end, 1], expected_density_rate,
+                                   rtol=1e-5, atol=1e-12)
                 end
             end
         end
