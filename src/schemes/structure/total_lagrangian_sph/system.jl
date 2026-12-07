@@ -124,6 +124,10 @@ function TotalLagrangianSPHSystem(initial_condition; smoothing_kernel, smoothing
         throw(ArgumentError("smoothing kernel dimensionality must be $NDIMS for a $(NDIMS)D problem"))
     end
 
+    # `ContinuityDensity` requires integrating the boundary density of all particles,
+    # including clamped ones. The ODE state only contains `n_integrated_particles`, with
+    # `v_nvariables` variables per particle. Increasing `v_nvariables` therefore does not
+    # provide density unknowns for clamped particles, whose motion must remain prescribed.
     if boundary_model isa BoundaryModelDummyParticles{ContinuityDensity}
         throw(ArgumentError("`BoundaryModelDummyParticles` with density calculator " *
                             "`ContinuityDensity` is not supported for a `TotalLagrangianSPHSystem`"))
@@ -230,8 +234,9 @@ function initialize_self_interaction_nhs(system::TotalLagrangianSPHSystem,
 
     # Create concrete NHS from template
     search_radius = compact_support(system, system)
-    self_interaction_nhs = copy_neighborhood_search(template, search_radius,
-                                                    nparticles(system))
+    n_points = nparticles(system)
+    self_interaction_nhs = copy_neighborhood_search(template, search_radius, n_points,
+                                                    n_points)
 
     # Note that for large numbers of particles, initialization can take a while
     PointNeighbors.initialize!(self_interaction_nhs,
@@ -504,8 +509,12 @@ function update_boundary_interpolation!(system::TotalLagrangianSPHSystem, v, u,
                                         v_ode, u_ode, semi, t)
     (; boundary_model) = system
 
-    # Only update boundary model
+    # Only update the boundary model. This cannot be in `update_quantities!`,
+    # which the `SplitIntegrationCallback` also calls without any fluid systems.
     update_structure_boundary_density!(boundary_model, system, v, u, v_ode, u_ode, semi)
+    @trixi_timeit timer() "interpolate wall velocity" begin
+        interpolate_wall_velocity!(boundary_model, system, v, u, v_ode, u_ode, semi)
+    end
     update_pressure!(boundary_model, system, v, u, v_ode, u_ode, semi)
 end
 

@@ -32,6 +32,14 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
+- Fixed pressure mirroring for TLSPH and rigid-body neighbors and for EDAC momentum,
+  pressure diffusion, and average-pressure reduction at walls and structures.
+  With a boundary viscosity, `PressureMirroring` now computes the wall velocity of the
+  no-slip condition, which was zero before (#1341).
+- Fixed the advection prediction of `ImplicitIncompressibleSPHSystem` depending on the
+  order of the systems in the `Semidiscretization`. The densities and predicted velocities
+  of systems that are updated later in the same step were taken from the previous update.
+  This affected `PressureBoundaries` and simulations with multiple IISPH systems (#1341).
 - Fixed the correction values of the `BoundaryModelDummyParticles` of a
   `TotalLagrangianSPHSystem` or `RigidBodySystem`, which were not computed or computed with
   the TLSPH kernel, the frozen TLSPH neighborhood or the contact search of rigid bodies.

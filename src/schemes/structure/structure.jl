@@ -161,8 +161,12 @@ function interact_structure_fluid!(dv, v_particle_system, u_particle_system,
 
         # In fluid-structure interaction, use the "hydrodynamic pressure" of the structure
         # particles corresponding to the chosen boundary model.
-        p_a = current_pressure(v_particle_system, particle_system, particle)
+        # The following call is equivalent to
+        #     `p_a = current_pressure(v_particle_system, particle_system, particle)`
+        # except for structures using `PressureMirroring`, where this returns `p_a = p_b`, which is
+        # the pressure of the fluid particle, mirroring the fluid-structure interaction.
         p_b = current_pressure(v_neighbor_system, neighbor_system, neighbor)
+        p_a = neighbor_pressure(v_particle_system, particle_system, particle, p_b)
 
         # The kernel gradient of the boundary model at the structure particle is required
         # by the pressure acceleration of a fluid with an asymmetric corrected kernel
