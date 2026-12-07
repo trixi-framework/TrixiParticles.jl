@@ -481,7 +481,7 @@ function interpolate_points(point_coords, semi, ref_system, v_ode, u_ode;
                             smoothing_length=initial_smoothing_length(ref_system),
                             cut_off_bnd=true, clip_negative_pressure=false,
                             include_wall_velocity=false)
-    neighborhood_searches = process_neighborhood_searches(semi, u_ode, ref_system,
+    neighborhood_searches = process_neighborhood_searches(semi, v_ode, u_ode, ref_system,
                                                           smoothing_length, point_coords)
 
     return interpolate_points(point_coords, semi, ref_system,
@@ -494,12 +494,34 @@ end
 # be copied, so we use the neighborhood search of the neighbor system as template.
 @inline standalone_template(neighborhood_search) = neighborhood_search
 @inline function standalone_template(neighborhood_search::PointNeighbors.GridNHSPair)
-    return neighborhood_search.neighbor_search
+    return standalone_template(neighborhood_search.neighbor_search)
 end
 
-function process_neighborhood_searches(semi, u_ode, ref_system, smoothing_length,
+# A `SortingGridNeighborhoodSearch` requires the points to be reordered by its own cells.
+# The particles are sorted by the cells of the neighborhood search of the
+# semidiscretization, which uses a different search radius than the new neighborhood
+# search. Therefore, we use a regular `GridNeighborhoodSearch` with the same grid.
+function standalone_template(neighborhood_search::SortingGridNeighborhoodSearch)
+    (; cell_list, periodic_box) = neighborhood_search
+    (; min_corner, max_corner) = cell_list
+
+    cell_list_ = FullGridCellList(; min_corner, max_corner,
+                                  backend=PointNeighbors.CompactVectorOfVectors{Int32})
+
+    NDIMS = ndims(neighborhood_search)
+
+    return GridNeighborhoodSearch{NDIMS}(; periodic_box, cell_list=cell_list_,
+                                         update_strategy=ParallelUpdate())
+end
+
+function process_neighborhood_searches(semi, v_ode, u_ode, ref_system, smoothing_length,
                                        point_coords)
-    if isapprox(smoothing_length, initial_smoothing_length(ref_system))
+    # When particle sorting is used, updating the existing neighborhood searches would sort
+    # the particles. System arrays that are not reordered when sorting (like the pressure,
+    # see `particle_arrays_to_sort`) would then be in the wrong order.
+    # Therefore, new neighborhood searches are created in this case.
+    if isnothing(particle_sorting(semi)) &&
+       isapprox(smoothing_length, initial_smoothing_length(ref_system))
         # Check if the neighborhood searches can be used with different points
         # than it was initialized with.
         f(system) = PointNeighbors.requires_update(get_neighborhood_search(ref_system,
@@ -507,7 +529,9 @@ function process_neighborhood_searches(semi, u_ode, ref_system, smoothing_length
         if !any(f, semi.systems)
             # We can use the existing neighborhood searches.
             # Update existing NHS with the current coordinates.
-            update_nhs!(semi, u_ode)
+            # Only the NHS is updated, so that no particles of the solution
+            # are deactivated (see `update_nhs!`).
+            update_nhs!(semi, semi.neighborhood_search_handler, v_ode, u_ode)
             return map(system -> get_neighborhood_search(ref_system, system, semi),
                        semi.systems)
         end
@@ -521,27 +545,17 @@ function process_neighborhood_searches(semi, u_ode, ref_system, smoothing_length
         system_coords = current_coordinates(u, system)
         old_nhs = get_neighborhood_search(ref_system, system, semi)
 
-        # `PointNeighbors.initialize!` is not GPU-compatible for every update strategy,
-        # so we need to initialize on the CPU and then adapt back to the GPU.
-        point_coords_cpu, system_coords_cpu = transfer2cpu(point_coords, system_coords)
-        if semi.parallelization_backend isa KernelAbstractions.GPU
-            old_nhs_cpu = Adapt.adapt(Array, old_nhs)
-        else
-            old_nhs_cpu = old_nhs
-        end
+        # Create a new neighborhood search without data with the new search radius.
+        # This is created on the CPU, even when `old_nhs` is on the GPU.
+        nhs_ = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs),
+                                                       search_radius, nparticles(system))
 
-        nhs_cpu = PointNeighbors.copy_neighborhood_search(standalone_template(old_nhs_cpu),
-                                                          search_radius,
-                                                          nparticles(system))
-
-        PointNeighbors.initialize!(nhs_cpu, point_coords_cpu, system_coords_cpu;
-                                   eachindex_y=each_active_particle(system))
-
-        if semi.parallelization_backend isa KernelAbstractions.GPU
-            nhs = Adapt.adapt(semi.parallelization_backend, nhs_cpu)
-        else
-            nhs = nhs_cpu
-        end
+        # Move the new neighborhood search to the device and initialize it there.
+        nhs = Adapt.adapt(semi.parallelization_backend, nhs_)
+        point_coords_ = Adapt.adapt(semi.parallelization_backend, point_coords)
+        PointNeighbors.initialize!(nhs, point_coords_, system_coords;
+                                   eachindex_y=each_active_particle(system),
+                                   parallelization_backend=semi.parallelization_backend)
 
         return nhs
     end
