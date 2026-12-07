@@ -21,9 +21,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - The `correction` of a `BoundaryModelDummyParticles` of a `TotalLagrangianSPHSystem` or
   `RigidBodySystem` must now be `nothing`. Previously, it was ignored or caused an error
   (#1342).
+- `ViscosityCarreauYasuda` now bounds the distance used to estimate the pairwise shear rate
+  from below by `shear_rate_epsilon` times the pair-averaged smoothing length. The existing
+  `epsilon` keyword now only regularizes the viscous force (#1207).
 
 ### Features
 
+- Added GPU support for particle packing (#1296).
+- `StepsizeCallback` now applies a capillary timestep limit at interfaces between fluid
+  systems that use the same Morris surface-tension model (#1024).
 - Added the `ThrustCalculator` custom quantity to calculate the hydrodynamic force exerted by
   interacting fluid systems on a `TotalLagrangianSPHSystem` along a given `direction` (#1229).
 - Added `StructureMotionCalculator`, a custom quantity for the `PostprocessCallback`
@@ -33,6 +39,12 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   of a single system, which allows coloring by per-particle quantities via `zcolor` (#1298).
 - Added a tutorial on visualizing particle data and fields interpolated with
   `interpolate_plane_2d` using Plots.jl (#1298).
+
+### Performance
+
+- Improved multithreaded TLSPH performance on NUMA systems by initializing runtime
+  arrays in parallel (#1294).
+- Added a profiling timer for transport-velocity updates (#1319).
 
 ### Important Bugfixes
 
@@ -61,9 +73,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Bugfixes
 
+- Fixed the IISPH pressure solve to use the correct neighbor coordinates for other IISPH
+  systems and walls using `PressureBoundaries` (#1216).
+- Fixed precomputed neighborhood searches when query and neighbor particle counts differ
+  (#1350).
 - Fixed restarting with EDAC from solution objects (#1213) and from VTK files (#1297).
 - Fixed the IISPH pressure solver to clear stale density error contributions of
   zero-pressure particles instead of retaining them in the termination condition (#1215).
+- Fixed incorrect `hydrodynamic_density` values in GPU VTK output for dummy-particle
+  boundaries using `ContinuityDensity` (#1330).
 - Fixed characteristic open boundaries to keep fallback values local to each boundary zone
   and reject unsupported bidirectional zones (#1203).
 - Fixed the sign of the quadratic term in `ArtificialViscosityMonaghan` (#1295).
@@ -74,9 +92,13 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   into account (#1184).
 - Fixed asymmetric DEM contact forces near coincidence by using a pair-local
   radius scale for the near-zero distance cutoff (#1347).
+- Fixed unnecessary right-hand-side evaluations after state-mutating callbacks when using
+  `SymplecticPositionVerlet` (#1264).
 - Fixed matrix point inputs, including non-contiguous views, for winding-number algorithms
   and `SignedDistanceField`. `WindingNumberJacobson()` now defaults to non-hierarchical
   winding when no geometry is provided (#1188).
+- Restored boundary-layer sampling and signed-distance field export in the
+  `complex_shape_3d.jl` example (#1308).
 - Fixed mathematical inconsistencies in the SPH documentation, including incorrect
   formulas, inconsistent force-vs-acceleration notation, and wrong LaTeX text-mode
   commands (#1086).
@@ -85,10 +107,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 - Added a tutorial for setting up 2D simulations from geometry files, including a curved
   pipe and a coastline dam-break basin (#1094).
-
-### Features
-
-- Added GPU support for particle packing (#1296).
+- Added a Poiseuille-flow example and validation case for `ViscosityCarreauYasuda`
+  (#1207).
 
 ## Version 0.5.3
 
@@ -104,11 +124,6 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Added the number of split integration time steps to the `InfoCallback` output
   when a `SplitIntegrationCallback` is used (#1194).
 
-### Performance
-
-- Improved multithreaded TLSPH performance on NUMA systems by initializing runtime
-  arrays in parallel (#1294).
-
 ### Important Bugfixes
 
 - Fixed signed-distance constraints in `ParticlePackingSystem` when using a separate
@@ -117,8 +132,6 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Fixed Bernoulli pressure extrapolation for moving wall boundaries and wall boundary
   restarts with `ContinuityDensity` (#1201).
 - Fixed `StepsizeCallback` for inviscid simulations (#1244).
-- Fixed unnecessary right-hand-side evaluations after state-mutating callbacks when using
-  `SymplecticPositionVerlet` (#1264).
 
 ## Version 0.5.2
 
