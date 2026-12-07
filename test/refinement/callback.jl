@@ -110,7 +110,7 @@
         @test n_active > n_initial
 
         # The integrator has the size of the resized systems
-        sizes_v, sizes_u = TrixiParticles.sizes_vu(semi.systems)
+        sizes_u, sizes_v = TrixiParticles.sizes_uv(semi.systems)
         @test length(v_ode) == sum(sizes_v)
         @test length(u_ode) == sum(sizes_u)
 
