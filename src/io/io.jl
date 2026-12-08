@@ -77,10 +77,12 @@ add_system_data!(system_data, data::Nothing) = system_data
 
 function add_system_data!(system_data, system::AbstractFluidSystem)
     system_data["system_type"] = type2string(system)
-    system_data["particle_spacing"] = particle_spacing(system, 1)
+    # Scalars, also with refinement: the initial values. With refinement, the values of
+    # each particle are written as point data (see `write2vtk!`).
+    system_data["particle_spacing"] = system.initial_condition.particle_spacing
     system_data["density_calculator"] = type2string(system.density_calculator)
     system_data["smoothing_kernel"] = type2string(system.smoothing_kernel)
-    system_data["smoothing_length"] = smoothing_length(system)
+    system_data["smoothing_length"] = initial_smoothing_length(system)
     system_data["acceleration"] = system.acceleration
     system_data["sound_speed"] = system_sound_speed(system)
     system_data["pressure_acceleration_formulation"] = nameof(system.pressure_acceleration_formulation)

@@ -100,6 +100,7 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
                                      correction=nothing, source_terms=nothing,
                                      surface_tension=nothing, surface_normal_method=nothing,
                                      reference_particle_spacing=0, color_value=1,
+                                     # Internal and undocumented for now (see `ParticleRefinement`)
                                      particle_refinement=nothing)
     buffer = isnothing(buffer_size) ? nothing :
              SystemBuffer(nparticles(initial_condition), buffer_size)
@@ -114,6 +115,8 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
 
     mass = copy(initial_condition.mass)
     pressure = similar(initial_condition.pressure)
+
+    particle_refinement = convert_refinement_eltype(particle_refinement, ELTYPE)
 
     if ndims(smoothing_kernel) != NDIMS
         throw(ArgumentError("smoothing kernel dimensionality must be $NDIMS for a $(NDIMS)D problem"))
@@ -162,9 +165,8 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
         cache = (; cache..., reference_particle_spacing)
     end
 
-    if !isnothing(particle_refinement)
-        smoothing_length = fill(convert(ELTYPE, smoothing_length), n_particles)
-    end
+    smoothing_length_ = create_smoothing_length(smoothing_length, particle_refinement,
+                                                initial_condition, n_particles, ELTYPE)
 
     return WeaklyCompressibleSPHSystem(initial_condition, mass, pressure,
                                        density_calculator, state_equation,
@@ -172,7 +174,7 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
                                        density_diffusion, correction, pressure_acceleration,
                                        shifting_technique, source_terms, surface_tension,
                                        surface_normal_method, buffer, particle_refinement,
-                                       cache, smoothing_length)
+                                       cache, smoothing_length_)
 end
 
 function Base.show(io::IO, system::WeaklyCompressibleSPHSystem)
