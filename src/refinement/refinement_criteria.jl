@@ -73,10 +73,13 @@ function apply_spatial_criterion!(system,
     system_coords = current_coordinates(u, system)
     neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
 
-    foreach_symmetric_point_neighbor(system, neighbor_system,
-                                     system_coords, neighbor_coords, semi;
-                                     points=each_integrated_particle(system)) do particle,
-                                                                                 _, _, _
+    foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords, semi;
+                           points=each_integrated_particle(system)) do particle, neighbor,
+                                                                       _, distance
+        # Only boundary particles within the compact support of the pair count.
+        # The neighborhood search can also return pairs that are further apart.
+        pair_in_support(system, neighbor_system, particle, neighbor, distance) || return
+
         # The first boundary in this call overwrites the target spacing of the previous
         # call, further boundaries can only decrease it (`MarkBoundary` in the code
         # of Haftu et al.). Note that each thread only writes to its own `particle`.
