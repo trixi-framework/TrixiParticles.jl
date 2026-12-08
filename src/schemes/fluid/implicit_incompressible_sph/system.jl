@@ -44,7 +44,7 @@ struct ImplicitIncompressibleSPHSystem{NDIMS, ELTYPE <: Real, ARRAY1D, ARRAY2D,
     pressure_acceleration_formulation :: PF
     surface_normal_method             :: Nothing # TODO
     surface_tension                   :: Nothing # TODO
-    particle_refinement               :: Nothing # TODO
+    particle_refinement               :: Nothing # Not supported by IISPH
     density                           :: ARRAY1D
     predicted_density                 :: ARRAY1D
     advection_velocity                :: ARRAY2D # Array{ELTYPE, 2}
@@ -72,7 +72,7 @@ function ImplicitIncompressibleSPHSystem(initial_condition; smoothing_kernel,
                                          omega=0.5, max_error=0.1, min_iterations=2,
                                          max_iterations=20, time_step,
                                          artificial_sound_speed=1000.0)
-    particle_refinement = nothing # TODO
+    particle_refinement = nothing # IISPH doesn't support particle refinement
     surface_tension = nothing # TODO
 
     NDIMS = ndims(initial_condition)

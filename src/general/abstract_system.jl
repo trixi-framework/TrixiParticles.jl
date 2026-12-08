@@ -184,38 +184,53 @@ function finalize_interaction!(system, dv, v, u, dv_ode, v_ode, u_ode, semi)
     return system
 end
 
+# The `ParticleRefinement` of the system, or `nothing` if the system doesn't refine its
+# particles. This is a different question than `has_variable_smoothing_length` below:
+# a system can store one smoothing length per particle without refining its own particles
+# (e.g. an open boundary next to a refined fluid).
 @inline get_refinement(system::AbstractSystem) = nothing
 
-# Whether the system stores one smoothing length per particle
+# Whether the system stores one smoothing length per particle.
+# Not restricted to `AbstractSystem`, since boundary models use the smoothing length
+# functions below as well (e.g. `check_smoothing_kernel_fsi`).
 @inline has_variable_smoothing_length(system) = false
 
 @inline function initial_smoothing_length(system)
     return initial_smoothing_length(system, Val(has_variable_smoothing_length(system)))
 end
 
+# Go through `smoothing_length(system, particle)`, which systems with a constant smoothing
+# length outside their own field overload (e.g. `WallBoundarySystem`). The particle doesn't
+# matter, since the smoothing length is the same for all particles.
 @inline initial_smoothing_length(system, ::Val{false}) = smoothing_length(system, nothing)
 
+# A system with a variable smoothing length has to implement `spacing_to_smoothing_length`
 @inline function initial_smoothing_length(system, ::Val{true})
     return spacing_to_smoothing_length(system, system.initial_condition.particle_spacing)
 end
 
+# A scalar, or a vector with one smoothing length per particle
 @inline smoothing_length(system) = system.smoothing_length
 
-@inline function smoothing_length(system, particle)
+@propagate_inbounds function smoothing_length(system, particle)
     return smoothing_length(system, Val(has_variable_smoothing_length(system)), particle)
 end
 
 @inline smoothing_length(system, ::Val{false}, particle) = smoothing_length(system)
-@inline smoothing_length(system, ::Val{true}, particle) = smoothing_length(system)[particle]
 
-@inline function set_particle_smoothing_length!(system, particle, smoothing_length)
+@propagate_inbounds function smoothing_length(system, ::Val{true}, particle)
+    return smoothing_length(system)[particle]
+end
+
+@propagate_inbounds function set_particle_smoothing_length!(system, particle, h)
     set_particle_smoothing_length!(system, Val(has_variable_smoothing_length(system)),
-                                   particle, smoothing_length)
+                                   particle, h)
 end
 
 @inline set_particle_smoothing_length!(system, ::Val{false}, particle, h) = system
 
-@inline function set_particle_smoothing_length!(system, ::Val{true}, particle, h)
+@propagate_inbounds function set_particle_smoothing_length!(system, ::Val{true}, particle,
+                                                            h)
     smoothing_length(system)[particle] = h
 
     return system
@@ -224,10 +239,12 @@ end
 @inline system_smoothing_kernel(system) = system.smoothing_kernel
 @inline system_correction(system) = nothing
 
-@inline function particle_spacing(system, particle)
+@propagate_inbounds function particle_spacing(system, particle)
     return particle_spacing(system, get_refinement(system), particle)
 end
 
+# With refinement, the particle spacing follows from the mass of the particle
+# (see `src/refinement/refinement.jl`)
 @inline function particle_spacing(system, ::Nothing, particle)
     return system.initial_condition.particle_spacing
 end

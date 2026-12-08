@@ -80,14 +80,7 @@ end
 end
 
 @inline function spacing_to_smoothing_length(system::AbstractFluidSystem, particle_spacing)
-    return get_refinement(system).smoothing_length_factor * particle_spacing
-end
-
-# With refinement, the particle spacing follows from the mass of the particle
-@inline function particle_spacing(system, refinement, particle)
-    (; reference_density) = refinement
-
-    return (hydrodynamic_mass(system, particle) / reference_density)^(1 / ndims(system))
+    return spacing_to_smoothing_length(get_refinement(system), particle_spacing)
 end
 
 function write_u0!(u0, system::AbstractFluidSystem)

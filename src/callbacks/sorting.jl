@@ -152,21 +152,24 @@ function sort_system!(system, v, u, perm, buffer::Nothing)
     system_velocity .= system_velocity[:, perm]
     system_pressure .= system_pressure[perm]
     system_density .= system_density[perm]
-    sort_variable_particle_data!(system, perm)
+    sort_mass_and_smoothing_length!(system, perm)
 
     return system
 end
 
-# With refinement, masses and smoothing lengths differ between particles
-@inline function sort_variable_particle_data!(system, perm)
-    return sort_variable_particle_data!(system, get_refinement(system), perm)
+# Masses can differ between particles, e.g. in the initial condition or with refinement.
+# The smoothing length only needs sorting when each particle has its own.
+@inline function sort_mass_and_smoothing_length!(system, perm)
+    system.mass .= system.mass[perm]
+
+    return sort_smoothing_length!(system, Val(has_variable_smoothing_length(system)), perm)
 end
 
-@inline sort_variable_particle_data!(system, ::Nothing, perm) = system
+@inline sort_smoothing_length!(system, ::Val{false}, perm) = system
 
-function sort_variable_particle_data!(system, refinement, perm)
-    system.mass .= system.mass[perm]
-    system.smoothing_length .= system.smoothing_length[perm]
+function sort_smoothing_length!(system, ::Val{true}, perm)
+    h = smoothing_length(system)
+    h .= h[perm]
 
     return system
 end

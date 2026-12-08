@@ -96,112 +96,82 @@
     end
 
     @testset verbose=true "sort_system!" begin
-        coordinates = [3.0 1.0 4.0 2.0
-                       30.0 10.0 40.0 20.0]
-        velocity = [13.0 11.0 14.0 12.0
-                    23.0 21.0 24.0 22.0]
-        density = [103.0, 101.0, 104.0, 102.0]
-        mass = ones(4)
-        state_equation = Val(:state_equation)
-        smoothing_kernel = SchoenbergCubicSplineKernel{2}()
-        smoothing_length = 0.1
-
-        initial_condition = InitialCondition(; coordinates, velocity, mass, density)
-        system = WeaklyCompressibleSPHSystem(initial_condition;
-                                             smoothing_kernel, smoothing_length,
-                                             density_calculator=SummationDensity(),
-                                             state_equation)
-
-        v = copy(velocity)
-        u = copy(coordinates)
-        system.cache.density .= density
-        system.pressure .= [203.0, 201.0, 204.0, 202.0]
-
-        perm = [2, 4, 1, 3]
-        TrixiParticles.sort_system!(system, v, u, perm, nothing)
-
-        @test u == coordinates[:, perm]
-        @test v == velocity[:, perm]
-        @test system.cache.density == density[perm]
-        @test system.pressure == [203.0, 201.0, 204.0, 202.0][perm]
-    end
-
-    @testset verbose=true "sort_system! With Buffer" begin
-        coordinates = [3.0 1.0 4.0 2.0
-                       30.0 10.0 40.0 20.0]
-        velocity = [13.0 11.0 14.0 12.0
-                    23.0 21.0 24.0 22.0]
-        density = fill(100.0, 4)
-        mass = ones(4)
-        initial_condition = InitialCondition(; coordinates, velocity, mass, density,
+        n_particles = 4
+        coordinates = zeros(2, n_particles)
+        initial_condition = InitialCondition(; coordinates, density=100.0, mass=1.0,
                                              particle_spacing=0.1)
-        create_system(;
-                      kwargs...) = WeaklyCompressibleSPHSystem(initial_condition;
-                                                               smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
-                                                               smoothing_length=0.1,
-                                                               density_calculator=SummationDensity(),
-                                                               state_equation=Val(:state_equation),
-                                                               buffer_size=2, kwargs...)
-
-        # The two inactive buffer particles are moved to the end
-        perm = [6, 5, 4, 3, 2, 1]
-        expected_perm = [4, 3, 2, 1, 6, 5]
-
-        @testset "Without Refinement" begin
-            system = create_system()
-            v = copy(system.initial_condition.velocity)
-            u = copy(system.initial_condition.coordinates)
-
-            TrixiParticles.sort_system!(system, v, u, perm, system.buffer)
-
-            @test u[:, 1:4] == coordinates[:, expected_perm[1:4]]
-            @test v[:, 1:4] == velocity[:, expected_perm[1:4]]
-            @test TrixiParticles.smoothing_length(system) == 0.1
-        end
-
-        @testset "With Refinement" begin
-            refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=0.5,
-                                                           min_spacing=0.05,
-                                                           max_spacing=0.1,
-                                                           reference_density=1000.0)
-            system = create_system(; particle_refinement=refinement)
-            v = copy(system.initial_condition.velocity)
-            u = copy(system.initial_condition.coordinates)
-            system.mass .= [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
-            system.smoothing_length .= [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
-
-            TrixiParticles.sort_system!(system, v, u, perm, system.buffer)
-
-            @test system.mass == [4.0, 3.0, 2.0, 1.0, 6.0, 5.0]
-            @test system.smoothing_length == [0.4, 0.3, 0.2, 0.1, 0.6, 0.5]
-        end
-    end
-
-    @testset verbose=true "sort_system! Without Buffer With Refinement" begin
-        coordinates = [3.0 1.0 4.0
-                       30.0 10.0 40.0]
-        velocity = [13.0 11.0 14.0
-                    23.0 21.0 24.0]
-        density = [103.0, 101.0, 104.0]
-        mass = [1.0, 2.0, 3.0]
-        initial_condition = InitialCondition(; coordinates, velocity, mass, density)
-        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=0.5,
+        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=2.0,
                                                        min_spacing=0.05, max_spacing=0.1,
-                                                       reference_density=1000.0)
-        system = WeaklyCompressibleSPHSystem(initial_condition;
-                                             smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
-                                             smoothing_length=0.1,
-                                             density_calculator=SummationDensity(),
-                                             state_equation=Val(:state_equation),
-                                             particle_refinement=refinement)
-        v = copy(velocity)
-        u = copy(coordinates)
-        system.smoothing_length .= [0.1, 0.2, 0.3]
+                                                       smoothing_length_factor=1.0,
+                                                       reference_density=100.0)
 
-        TrixiParticles.sort_system!(system, v, u, [3, 1, 2], nothing)
+        # Each field holds the particle index, so that every field can be checked
+        # after sorting
+        function set_traceable_data!(system, v, u)
+            n = size(u, 2)
+            u .= [(1:n)'; 10 .* (1:n)']
+            v .= [10 .+ (1:n)'; 20 .+ (1:n)']
+            system.cache.density .= 100 .+ (1:n)
+            system.pressure .= 200 .+ (1:n)
+            # Masses differ between particles also without refinement
+            system.mass .= 1:n
+            if TrixiParticles.has_variable_smoothing_length(system)
+                system.smoothing_length .= 0.01 .* (1:n)
+            end
 
-        @test system.mass == [3.0, 1.0, 2.0]
-        @test system.smoothing_length == [0.3, 0.1, 0.2]
+            return system
+        end
+
+        # Without buffer, the particles are sorted by `perm`.
+        # With buffer, the two inactive buffer particles are moved to the end.
+        @testset "Buffer Size $buffer_size" for buffer_size in (0, 2)
+            @testset "Refinement: $(!isnothing(particle_refinement))" for particle_refinement in
+                                                                          (nothing,
+                                                                           refinement)
+                buffer_size_ = buffer_size == 0 ? nothing : buffer_size
+                system = WeaklyCompressibleSPHSystem(initial_condition;
+                                                     smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
+                                                     smoothing_length=0.1,
+                                                     density_calculator=SummationDensity(),
+                                                     state_equation=Val(:state_equation),
+                                                     buffer_size=buffer_size_,
+                                                     particle_refinement)
+                n = TrixiParticles.nparticles(system)
+                @test n == n_particles + buffer_size
+
+                u = zeros(2, n)
+                v = zeros(2, n)
+                set_traceable_data!(system, v, u)
+
+                if buffer_size == 0
+                    perm = [2, 4, 1, 3]
+                    expected_perm = perm
+                else
+                    perm = [6, 5, 4, 3, 2, 1]
+                    expected_perm = [4, 3, 2, 1, 6, 5]
+                end
+
+                TrixiParticles.sort_system!(system, v, u, perm, system.buffer)
+
+                @test u == [expected_perm'; 10 .* expected_perm']
+                @test v == [10 .+ expected_perm'; 20 .+ expected_perm']
+                @test system.cache.density == 100 .+ expected_perm
+                @test system.pressure == 200 .+ expected_perm
+                @test system.mass == expected_perm
+
+                if isnothing(particle_refinement)
+                    @test TrixiParticles.smoothing_length(system) == 0.1
+                else
+                    @test system.smoothing_length ≈ 0.01 .* expected_perm
+                end
+
+                if buffer_size > 0
+                    @test system.buffer.active_particle ==
+                          [true, true, true, true, false, false]
+                    @test system.buffer.active_particle_count[] == n_particles
+                end
+            end
+        end
     end
 
     @testset "Illegal Input" begin
