@@ -34,6 +34,45 @@
         @test filtered.cauchy_stress ≈ results.cauchy_stress[:, :, indices]
     end
 
+    @testset "VTK plane grid and point data" begin
+        fluid = InitialCondition(; coordinates=[0.0 1.0; 0.0 2/3],
+                                 velocity=[1.0 3.0; 2.0 4.0], density=[1000.0, 1100.0],
+                                 pressure=[10.0, 20.0], mass=ones(2))
+        system = WeaklyCompressibleSPHSystem(fluid;
+                                             smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
+                                             smoothing_length=0.1,
+                                             density_calculator=ContinuityDensity(),
+                                             state_equation=nothing)
+        semi = Semidiscretization(system; neighborhood_search=nothing)
+        ode = semidiscretize(semi, (0.0, 1.0))
+        system.pressure .= fluid.pressure
+        v_ode, u_ode = ode.u0.x
+
+        mktempdir() do output_directory
+            files = interpolate_plane_2d_vtk([0.0, 0.0], [1.0, 1.0], 0.4,
+                                             semi, system, v_ode, u_ode; output_directory)
+            vtk = TrixiParticles.ReadVTK.VTKFile(only(files))
+            @test TrixiParticles.ReadVTK.get_origin(vtk) == [0.0, 0.0]
+            @test TrixiParticles.ReadVTK.get_spacing(vtk) ≈ [1 / 3, 1 / 3]
+            @test TrixiParticles.ReadVTK.get_whole_extent(vtk) == [0, 3, 0, 3, 0, 0]
+
+            # Only (0, 0) and (1, 2/3) coincide with particles. All other grid
+            # points are farther away than the kernel support radius of 0.2.
+            populated = [1, 12]
+            empty = [2:11; 13:16]
+            data = TrixiParticles.ReadVTK.get_point_data(vtk)
+            density = vec(TrixiParticles.ReadVTK.get_data(data["density"]))
+            pressure = vec(TrixiParticles.ReadVTK.get_data(data["pressure"]))
+            velocity = reshape(TrixiParticles.ReadVTK.get_data(data["velocity"]), :, 16)
+            @test density[populated] ≈ [1000.0, 1100.0]
+            @test pressure[populated] ≈ [10.0, 20.0]
+            @test velocity[1:2, populated] ≈ [1.0 3.0; 2.0 4.0]
+            @test all(isnan, density[empty])
+            @test all(isnan, pressure[empty])
+            @test all(isnan, velocity[1:2, empty])
+        end
+    end
+
     function compare_interpolation_result(actual, expected; tolerance=5e-4)
         @test length(actual.density) == length(expected.density)
         for i in 1:length(expected.density)
@@ -655,7 +694,7 @@
             @test isapprox(v_wall_velocity[2, 1], 0.0; atol=eps())
             @test isapprox(v_wall_velocity_without_cutoff[2, 1], 0.0; atol=eps())
             @test isapprox(v_no_wall_velocity[2, 1], 0.1; atol=eps())
-            @test any(isapprox.(v_wall_velocity[:, 3:end], v_no_wall_velocity[:, 3:end],
+            @test all(isapprox.(v_wall_velocity[:, 3:end], v_no_wall_velocity[:, 3:end],
                                 atol=eps()))
         end
     end
@@ -955,7 +994,8 @@
 
                 result = interpolate_plane_3d(p1, p2, p3,
                                               resolution, semi_no_boundary,
-                                              fluid_system, v_no_bnd, u_no_bnd)
+                                              fluid_system, v_no_bnd, u_no_bnd;
+                                              cut_off_bnd)
 
                 expected_res = (density=[666.0, 666.0, 666.0, 666.0, 666.0, 666.0, 666.0,
                                     666.0, 666.0, 666.0, 666.0, 666.0
@@ -1025,7 +1065,7 @@
             @test isapprox(v_wall_velocity[2, 1], 0.0; atol=eps())
             @test isapprox(v_wall_velocity_without_cutoff[2, 1], 0.0; atol=eps())
             @test isapprox(v_no_wall_velocity[2, 1], 0.1; atol=eps())
-            @test any(isapprox.(v_wall_velocity[:, 3:end], v_no_wall_velocity[:, 3:end],
+            @test all(isapprox.(v_wall_velocity[:, 3:end], v_no_wall_velocity[:, 3:end],
                                 atol=eps()))
         end
     end
