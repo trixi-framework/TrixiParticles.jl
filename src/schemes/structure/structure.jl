@@ -157,13 +157,17 @@ function interact_structure_fluid!(dv, v_particle_system, u_particle_system,
             return
         end
 
-        # Both directions must interact with the same pairs
+        # Skip pairs outside of the compact supports of both particles. Their kernel
+        # gradients are zero, so this only saves work. The fluid system comes first,
+        # because the smoothing lengths of the pair are those of the fluid interaction
+        # (see `pair_smoothing_lengths`).
         if !pair_in_support(neighbor_system, particle_system, neighbor, particle, distance)
             return
         end
 
         # Evaluate the gradient exactly as in the fluid-structure interaction, i.e.,
-        # with the fluid particle's kernel and correction and the fluid-first displacement.
+        # with `symmetric_kernel_grad` in the fluid-first order and the fluid-first
+        # displacement.
         # Note that we cannot just flip the sign of the structure-first gradient, since
         # corrections like `KernelCorrection` add a term that keeps its sign
         # when the displacement is reversed.

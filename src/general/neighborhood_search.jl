@@ -163,7 +163,8 @@ end
     compact_support_ = compact_support(smoothing_kernel, smoothing_length)
 
     # Fluid particles with a variable smoothing length can reach further than the model.
-    # The kernels of both particles of a pair vanish beyond their compact support.
+    # Use the larger of both compact supports so that all pairs within the fluid particle's
+    # compact support are found.
     has_variable_smoothing_length(neighbor) || return compact_support_
 
     return max(compact_support_, compact_support(neighbor, system))
@@ -838,32 +839,12 @@ function update!(neighborhood_search, x, y, semi; points_moving=(true, true),
                            parallelization_backend=semi.parallelization_backend)
 end
 
-# === Neighbor loops for variable smoothing lengths ===
+# === Pairs with variable smoothing lengths ===
 # With variable smoothing lengths, the neighborhood search can return pairs that are outside
-# of the compact support of both particles. Skip these pairs by returning `skip_value`.
-# Pairs within the larger of both compact supports are kept. Terms using the kernel of the
-# smaller particle vanish beyond its own support, so these terms have to use the safe kernel
-# functions (e.g. `kernel_grad`), which are zero outside of the compact support.
-@inline function skip_unsupported_pairs(f, system, neighbor_system, skip_value)
-    return skip_unsupported_pairs(f,
-                                  Val(has_variable_smoothing_length(system,
-                                                                    neighbor_system)),
-                                  system, neighbor_system, skip_value)
-end
-
-# With a constant smoothing length, this is exactly what the neighborhood search returns
-@inline skip_unsupported_pairs(f, ::Val{false}, system, neighbor_system, skip_value) = f
-
-@inline function skip_unsupported_pairs(f::F, ::Val{true}, system, neighbor_system,
-                                        skip_value) where {F}
-    return @inline function (particle, neighbor, pos_diff, distance)
-        if !pair_in_support(system, neighbor_system, particle, neighbor, distance)
-            return skip_value
-        end
-
-        return f(particle, neighbor, pos_diff, distance)
-    end
-end
+# of the compact supports of both particles. The interactions use the safe kernel functions
+# (e.g., `kernel_grad`), which are zero outside of the compact support, so these pairs
+# don't contribute. A pair within the larger of both compact supports interacts, also
+# beyond the compact support of the particle with the smaller smoothing length.
 
 # Whether a pair is within the larger of both compact supports
 @inline function pair_in_support(system, neighbor_system, particle, neighbor, distance)
@@ -914,21 +895,4 @@ end
 
 @inline function pair_smoothing_kernel(system::TotalLagrangianSPHSystem)
     return system.boundary_model.smoothing_kernel
-end
-
-@inline function foreach_symmetric_point_neighbor(f, system, neighbor_system,
-                                                  system_coords, neighbor_coords, semi;
-                                                  kwargs...)
-    foreach_point_neighbor(skip_unsupported_pairs(f, system, neighbor_system, nothing),
-                           system, neighbor_system, system_coords, neighbor_coords, semi;
-                           kwargs...)
-end
-
-@propagate_inbounds function mapreduce_symmetric_neighbor(f, op, system, neighbor_system,
-                                                          system_coords, neighbor_coords,
-                                                          neighborhood_search, backend,
-                                                          particle; init)
-    return mapreduce_neighbor(skip_unsupported_pairs(f, system, neighbor_system, init), op,
-                              system_coords, neighbor_coords, neighborhood_search,
-                              backend, particle; init)
 end

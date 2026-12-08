@@ -40,17 +40,12 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Make sure that the returned names `dv_particle_` and `drho_particle_`
         # are not used inside the closure to avoid allocations.
         (dv_particle_,
-         drho_particle_) = @inbounds mapreduce_symmetric_neighbor(dv_drho_sum,
-                                                                  particle_system,
-                                                                  neighbor_system,
-                                                                  system_coords,
-                                                                  neighbor_system_coords,
-                                                                  neighborhood_search,
-                                                                  backend, particle;
-                                                                  init) do particle,
-                                                                           neighbor,
-                                                                           pos_diff,
-                                                                           distance
+         drho_particle_) = @inbounds mapreduce_neighbor(dv_drho_sum, system_coords,
+                                                        neighbor_system_coords,
+                                                        neighborhood_search,
+                                                        backend, particle;
+                                                        init) do particle, neighbor,
+                                                                 pos_diff, distance
             # Skip neighbors with (almost) the same position because the kernel gradient
             # is zero, but computing it would divide by zero (see `almostzero`).
             # Note that `return` only exits the closure, i.e., skips the current neighbor.
