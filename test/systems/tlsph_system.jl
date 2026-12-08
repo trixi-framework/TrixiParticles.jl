@@ -258,6 +258,40 @@
                 @test J ≈ deformation_gradients[deformation_name]
             end
         end
+
+        @testset "Affine shear with Wendland C2 ($D-D, $T / $C)" for D in (2, 3),
+                                                                     (T, C) in
+                                                                     ((Float64, Float64),
+                                                                      (Float32, Float32),
+                                                                      (Float32, Float64))
+
+            spacing = T(0.125)
+            particles = RectangularShape(spacing, ntuple(_ -> 5, D),
+                                         ntuple(_ -> zero(C), D);
+                                         density=T(1000), coordinates_eltype=C)
+            # Vary the neighbor volumes and check the clamped particles as well.
+            particles.mass .*= range(T(0.8), T(1.2); length=nparticles(particles))
+            system = TotalLagrangianSPHSystem(particles;
+                                              smoothing_kernel=WendlandC2Kernel{D}(),
+                                              smoothing_length=T(1.4) * spacing,
+                                              young_modulus=T(1e6), poisson_ratio=T(0.3),
+                                              clamped_particles=[1, 2])
+            semi = Semidiscretization(system; neighborhood_search=nothing,
+                                      parallelization_backend=SerialBackend())
+            semi = semidiscretize(semi, (0.0, 1.0)).p.semi
+            system = only(semi.systems)
+
+            F = Matrix{T}(I, D, D)
+            F[1, 2] = T(0.375)
+            F[D, 1] = T(-0.25)
+            system.current_coordinates .= F * system.initial_coordinates
+            TrixiParticles.calc_deformation_grad!(system.deformation_grad, system, semi)
+
+            for particle in TrixiParticles.eachparticle(system)
+                J = TrixiParticles.deformation_gradient(system, particle)
+                @test isapprox(J, F; atol=64 * eps(T), rtol=64 * eps(T))
+            end
+        end
     end
 
     # Use `@trixi_testset` to isolate the mock functions in a separate namespace

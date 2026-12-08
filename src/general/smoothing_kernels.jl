@@ -467,9 +467,14 @@ end
 
 @inline function kernel_deriv_div_r_unsafe(kernel::WendlandC2Kernel, r::Real, h)
     h_inv = 1 / h
+    coefficient = -5 * normalization_factor(kernel, h_inv)
+    return wendland_c2_deriv_div_r(r, h_inv, coefficient, h_inv^2)
+end
+
+@inline function wendland_c2_deriv_div_r(r, h_inv, coefficient, h_inv_squared)
     q = r * h_inv
 
-    return -5 * normalization_factor(kernel, h_inv) * (1 - q / 2)^3 * h_inv^2
+    return coefficient * (1 - q / 2)^3 * h_inv_squared
 end
 
 @inline function normalization_factor(::WendlandC2Kernel{2}, h_inv)

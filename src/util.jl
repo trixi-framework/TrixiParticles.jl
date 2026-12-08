@@ -283,6 +283,13 @@ end
 # For things like `A .= B .+ C` where `A` is a `ThreadedBroadcastArray`.
 function Broadcast.copyto!(dest::ThreadedBroadcastArray,
                            bc::Broadcast.Broadcasted{Nothing})
+    if dest.array isa Vector && dest.parallelization_backend isa PolyesterBackend &&
+       Threads.nthreads() == 1
+        # Use Base's vector loop when Polyester has only one thread available.
+        Broadcast.copyto!(dest.array, bc)
+        return dest
+    end
+
     # Check bounds
     axes(dest.array) == axes(bc) || Broadcast.throwdm(axes(dest.array), axes(bc))
 
