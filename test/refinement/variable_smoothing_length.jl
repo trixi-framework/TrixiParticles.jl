@@ -69,8 +69,10 @@
         @test TrixiParticles.smoothing_length(system, 2) == 0.12
     end
 
-    @testset "WCSPH With Refinement" begin
-        system = wcsph(; particle_refinement=refinement)
+    @testset "$(nameof(typeof(create_system()))) With Refinement" for create_system in
+                                                                      (wcsph,
+                                                                       edac)
+        system = create_system(; particle_refinement=refinement)
 
         @test TrixiParticles.get_refinement(system) == refinement
         @test TrixiParticles.has_variable_smoothing_length(system)
@@ -98,12 +100,6 @@
                     "($(1.2 * 0.1))"
         @test_throws ArgumentError(error_str) wcsph(; smoothing_length=0.15,
                                                     particle_refinement=refinement)
-    end
-
-    @testset "EDAC With Refinement Is Not Supported Yet" begin
-        error_str = "particle refinement is not supported with " *
-                    "`EntropicallyDampedSPHSystem` yet"
-        @test_throws ArgumentError(error_str) edac(; particle_refinement=refinement)
     end
 
     @testset "`Float32` System With a `Float64` Refinement" begin
