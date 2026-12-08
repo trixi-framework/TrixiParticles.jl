@@ -537,34 +537,10 @@ end
     end
 end
 
-@inline function deformation_kernel_gradient(system, kernel=nothing)
-    return (pos_diff, distance,
-            particle) -> smoothing_kernel_grad_unsafe(system, pos_diff,
-                                                      distance, particle)
-end
-
-@inline function deformation_kernel_gradient(system::TotalLagrangianSPHSystem)
-    return deformation_kernel_gradient(system, system_smoothing_kernel(system))
-end
-
-@inline function deformation_kernel_gradient(system::TotalLagrangianSPHSystem,
-                                             kernel::WendlandC2Kernel)
-    # TLSPH uses a constant smoothing length and applies its correction matrix separately.
-    # Precompute these factors before the particle loop so they are not recomputed per particle.
-    h_inv = 1 / initial_smoothing_length(system)
-    coefficient = -5 * normalization_factor(kernel, h_inv)
-    h_inv_squared = h_inv^2
-    return (pos_diff, distance,
-            _) -> wendland_c2_deriv_div_r(distance, h_inv,
-                                          coefficient, h_inv_squared) *
-                  pos_diff
-end
-
 @inline function calc_deformation_grad!(deformation_grad, system, semi)
     (; mass, material_density) = system
 
     h = initial_smoothing_length(system)
-    kernel_gradient = deformation_kernel_gradient(system)
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     initial_coords = initial_coordinates(system)
@@ -595,7 +571,8 @@ end
 
             # Now that we know that `distance` is not zero, we can safely call the unsafe
             # version of the kernel gradient to avoid redundant zero checks.
-            grad_kernel = kernel_gradient(initial_pos_diff, initial_distance, particle)
+            grad_kernel = smoothing_kernel_grad_unsafe(system, initial_pos_diff,
+                                                       initial_distance, particle)
 
             # Since this is one of the most performance critical functions, using fast
             # divisions here gives a significant speedup on GPUs.
