@@ -7,7 +7,8 @@
                                                      AdamiPressureExtrapolation(),
                                                      smoothing_kernel, smoothing_length)
         system = TotalLagrangianSPHSystem(shape; smoothing_kernel, smoothing_length,
-                                          young_modulus=1.0, poisson_ratio=0.25, boundary_model,
+                                          young_modulus=1.0, poisson_ratio=0.25,
+                                          boundary_model,
                                           self_interaction_nhs=nothing)
         semi = Semidiscretization(system; neighborhood_search=nothing)
         system = first(semi.systems)
@@ -19,8 +20,9 @@
         min_corner, max_corner = [-2.0, 0.0], [1.0, 1.0]
         resolution = 0.8 # Neither side length is a multiple of the resolution.
         args = (min_corner, max_corner, resolution, semi, system, v_ode, u_ode)
-        results, _, _ = TrixiParticles.interpolate_plane_2d(args..., false, smoothing_length,
-                                                            true, false, false)
+        results, _,
+        _ = TrixiParticles.interpolate_plane_2d(args..., false, smoothing_length,
+                                                true, false, false)
         @test results.point_coords[1, :] == repeat([-2.0, -1.25, -0.5, 0.25, 1.0], 3)
         @test results.point_coords[2, :] == repeat([0.0, 0.5, 1.0]; inner=5)
 
