@@ -149,8 +149,10 @@ function sort_system!(system, v, u, perm, buffer::Nothing)
     system_density = current_density(v, system)
     system_pressure = current_pressure(v, system)
 
-    system_coords .= system_coords[:, perm]
-    system_velocity .= system_velocity[:, perm]
+    # Use ordinary ranges so Julia 1.13 does not pass static axes to `similar` when
+    # indexing the underlying `PtrArray`.
+    system_coords .= system_coords[1:size(system_coords, 1), perm]
+    system_velocity .= system_velocity[1:size(system_velocity, 1), perm]
     system_pressure .= system_pressure[perm]
     system_density .= system_density[perm]
 

@@ -258,10 +258,12 @@ end
             # This is only true since it assumed that the color is 1
             @test all(bnd_color .>= 0.0)
 
-            # Test that computed normals match expected normals
-            @test isapprox(computed_normals[:, surface_particles],
-                           expected_normals[:, surface_particles], norm=x -> norm(x, Inf),
-                           atol=0.04)
+            # Check the maximum component error explicitly because affected Julia 1.13
+            # versions ignore `norm` for the array difference in `isapprox`.
+            # See https://github.com/JuliaLang/LinearAlgebra.jl/issues/1675.
+            normal_error = computed_normals[:, surface_particles] -
+                           expected_normals[:, surface_particles]
+            @test norm(normal_error, Inf) <= 0.04
 
             compute_curvature!(system, semi, ode)
 
@@ -358,10 +360,10 @@ end
             # this is only true since it assumed that the color is 1
             @test all(bnd_color .>= 0.0)
 
-            # Test that computed normals match expected normals
-            @test isapprox(computed_normals[:, surface_particles],
-                           expected_normals[:, surface_particles], norm=x -> norm(x, Inf),
-                           atol=0.04)
+            # Use the same maximum component error as in the CSS/CSF test.
+            normal_error = computed_normals[:, surface_particles] -
+                           expected_normals[:, surface_particles]
+            @test norm(normal_error, Inf) <= 0.04
 
             # Optionally, test that interior particles have near-zero normals
             # for i in setdiff(1:nparticles, surface_particles)

@@ -310,9 +310,11 @@
             end
 
             #### Verification
-            @test TrixiParticles.pk2_stress_tensor(J, lame_lambda, lame_mu, 1) ≈
-                  expected_pk2[deformation]
-            @test TrixiParticles.pk1_stress_tensor(system, 1) ≈ expected_pk1[deformation]
+            # A pure rotation gives zero stress up to floating-point roundoff.
+            @test isapprox(TrixiParticles.pk2_stress_tensor(J, lame_lambda, lame_mu, 1),
+                           expected_pk2[deformation]; atol=10 * eps(), rtol=sqrt(eps()))
+            @test isapprox(TrixiParticles.pk1_stress_tensor(system, 1),
+                           expected_pk1[deformation]; atol=10 * eps(), rtol=sqrt(eps()))
         end
     end
 

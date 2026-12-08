@@ -130,8 +130,32 @@
                 distances = data.signed_distances
 
                 @test isapprox(signed_distance_field.positions, points; rtol=1e-4)
-                @test isapprox(signed_distance_field.normals, vertex_normals; rtol=1e-4)
                 @test isapprox(signed_distance_field.distances, distances; rtol=1e-4)
+
+                @test all(eachindex(vertex_normals)) do j
+                    normal = signed_distance_field.normals[j]
+                    reference_normal = vertex_normals[j]
+                    isapprox(normal, reference_normal; rtol=1e-4) && return true
+
+                    # Equidistant faces can give different normals at the same point.
+                    # Accept a mismatch only if both normals come from closest faces.
+                    position = signed_distance_field.positions[j]
+                    distance = signed_distance_field.distances[j]
+                    closest_normals = eltype(vertex_normals)[]
+                    for face in TrixiParticles.eachface(geometry)
+                        negative, squared_distance,
+                        face_normal = TrixiParticles.signed_point_face_distance(position,
+                                                                                geometry,
+                                                                                face)
+                        if negative == signbit(distance) &&
+                           isapprox(squared_distance, abs2(distance); atol=10 * eps())
+                            push!(closest_normals, face_normal)
+                        end
+                    end
+                    return any(n -> isapprox(n, normal; rtol=1e-4), closest_normals) &&
+                           any(n -> isapprox(n, reference_normal; rtol=1e-4),
+                               closest_normals)
+                end
             end
         end
     end
