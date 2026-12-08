@@ -115,12 +115,6 @@ function EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel, smooth
     mass = copy(initial_condition.mass)
     n_particles = length(initial_condition.mass)
 
-    # The EDAC interactions don't support variable smoothing lengths yet
-    if !isnothing(particle_refinement)
-        throw(ArgumentError("particle refinement is not supported with " *
-                            "`EntropicallyDampedSPHSystem` yet"))
-    end
-
     particle_refinement = convert_refinement_eltype(particle_refinement, ELTYPE)
 
     if ndims(smoothing_kernel) != NDIMS
