@@ -81,7 +81,8 @@ end
     return spacing_to_smoothing_length(get_refinement(system), particle_spacing)
 end
 
-# Kernel gradient shared by both particles of a pair
+# Kernel gradient shared by both particles of a pair.
+# Callers must skip pairs with (almost) zero distance (see `skip_zero_distance`).
 @inline function symmetric_kernel_grad(particle_system, neighbor_system,
                                        pos_diff, distance, particle, neighbor)
     return symmetric_kernel_grad(Val(has_variable_smoothing_length(particle_system,
@@ -92,14 +93,14 @@ end
 
 @inline function symmetric_kernel_grad(::Val{false}, particle_system, neighbor_system,
                                        pos_diff, distance, particle, neighbor)
-    # Now that we know that `distance` is not zero, we can safely call the unsafe
-    # version of the kernel gradient to avoid redundant zero checks.
+    # Callers skip zero distances, so we can use the unsafe version of the kernel gradient
+    # to avoid redundant zero checks.
     return smoothing_kernel_grad_unsafe(particle_system, pos_diff, distance, particle)
 end
 
 # With variable smoothing lengths, the average of the gradients of both particles keeps
-# the pair interaction antisymmetric. Pairs up to the larger of both compact supports reach
-# this point, so we need the safe version, which is zero outside of the compact support.
+# the pair interaction antisymmetric. The neighborhood search can return pairs outside of
+# the compact support of either particle, so we need the safe version, which is zero there.
 @inline function symmetric_kernel_grad(::Val{true}, particle_system, neighbor_system,
                                        pos_diff, distance, particle, neighbor)
     kernel = system_smoothing_kernel(particle_system)
@@ -354,7 +355,15 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
                 throw(ArgumentError("corrections are not supported with particle " *
                                     "refinement, but the system " *
                                     "`$(nameof(typeof(system)))` uses " *
-                                    "`$(nameof(typeof(system_correction(system))))`."))
+                                    "`$(nameof(typeof(system_correction(system))))`"))
+            end
+        end
+
+        # Open boundaries don't support variable smoothing lengths yet
+        foreach_system(systems) do system
+            if system isa OpenBoundarySystem
+                throw(ArgumentError("particle refinement is not supported with " *
+                                    "`OpenBoundarySystem` yet"))
             end
         end
     end
