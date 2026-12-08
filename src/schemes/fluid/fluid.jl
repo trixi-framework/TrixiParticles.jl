@@ -20,6 +20,42 @@ end
     return v
 end
 
+# Setters for particles that a callback activates or creates (e.g. particle refinement).
+# They are only defined for fluid systems.
+# WARNING!
+# Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
+# outside of callbacks.
+@inline function set_particle_velocity!(v, system::AbstractFluidSystem, particle,
+                                        particle_velocity)
+    # Use `current_velocity` instead of indexing `v` directly, since `v` can contain
+    # additional rows (e.g., the density with `ContinuityDensity`).
+    velocity = current_velocity(v, system)
+
+    for dim in 1:ndims(system)
+        velocity[dim, particle] = particle_velocity[dim]
+    end
+
+    return v
+end
+
+@inline function set_particle_position!(u, system::AbstractFluidSystem, particle, position)
+    coordinates = current_coordinates(u, system)
+
+    for dim in 1:ndims(system)
+        coordinates[dim, particle] = position[dim]
+    end
+
+    return u
+end
+
+# Unlike the setters above, this changes the system and not `v` or `u`.
+# Like them, it should only be used inside a callback.
+@inline function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
+    system.mass[particle] = mass
+
+    return system
+end
+
 function create_cache_density(initial_condition, ::SummationDensity)
     density = similar(initial_condition.density)
 
@@ -31,49 +67,18 @@ function create_cache_density(ic, ::ContinuityDensity)
     return (;)
 end
 
-function create_cache_refinement(initial_condition, ::Nothing, smoothing_length)
-    smoothing_length_factor = smoothing_length / initial_condition.particle_spacing
-    return (; smoothing_length, smoothing_length_factor)
-end
-
-# TODO
-function create_cache_refinement(initial_condition, refinement, smoothing_length)
-    # TODO: If refinement is not `Nothing` and `correction` is not `Nothing`, then throw an error
-end
-
 @propagate_inbounds function hydrodynamic_mass(system::AbstractFluidSystem, particle)
     return system.mass[particle]
 end
 
-function smoothing_length(system::AbstractFluidSystem, particle)
-    return smoothing_length(system, system.particle_refinement, particle)
+@inline get_refinement(system::AbstractFluidSystem) = system.particle_refinement
+
+@inline function has_variable_smoothing_length(system::AbstractFluidSystem)
+    return !isnothing(get_refinement(system))
 end
 
-function smoothing_length(system::AbstractFluidSystem, ::Nothing, particle)
-    return system.cache.smoothing_length
-end
-
-function initial_smoothing_length(system::AbstractFluidSystem)
-    return initial_smoothing_length(system, system.particle_refinement)
-end
-
-initial_smoothing_length(system, ::Nothing) = system.cache.smoothing_length
-
-function initial_smoothing_length(system, refinement)
-    # TODO
-    return system.cache.initial_smoothing_length_factor *
-           system.initial_condition.particle_spacing
-end
-
-@inline function particle_spacing(system::AbstractFluidSystem, particle)
-    return particle_spacing(system, system.particle_refinement, particle)
-end
-
-@inline particle_spacing(system, ::Nothing, _) = system.initial_condition.particle_spacing
-
-@inline function particle_spacing(system, refinement, particle)
-    (; smoothing_length_factor) = system.cache
-    return smoothing_length(system, particle) / smoothing_length_factor
+@inline function spacing_to_smoothing_length(system::AbstractFluidSystem, particle_spacing)
+    return spacing_to_smoothing_length(get_refinement(system), particle_spacing)
 end
 
 function write_u0!(u0, system::AbstractFluidSystem)
@@ -122,7 +127,7 @@ function update_positions!(system::AbstractFluidSystem, v, u, v_ode, u_ode, semi
     # This function deactivates particles that move outside the bounding box to prevent
     # simulation crashes.
     # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
-    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v_ode, u_ode, semi)
 end
 
 function compute_density!(system, u, u_ode, semi, ::ContinuityDensity)
