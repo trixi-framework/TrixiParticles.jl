@@ -188,10 +188,11 @@
 
                 Base.getindex(::Val{:mock_material_density}, ::Int64) = density
 
-                function TrixiParticles.smoothing_kernel_grad_unsafe(::MockSystem,
-                                                                     pos_diff, distance,
-                                                                     particle)
-                    return kernel_derivative * pos_diff / distance
+                TrixiParticles.system_smoothing_kernel(::MockSystem) = Val(:mock_kernel)
+
+                function TrixiParticles.kernel_deriv_div_r_unsafe(::Val{:mock_kernel},
+                                                                  distance, h)
+                    return kernel_derivative / distance
                 end
                 semi = DummySemidiscretization()
 

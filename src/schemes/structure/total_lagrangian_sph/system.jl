@@ -538,9 +538,15 @@ end
 end
 
 @inline function calc_deformation_grad!(deformation_grad, system, semi)
-    (; mass, material_density) = system
-
+    kernel = system_smoothing_kernel(system)
     h = initial_smoothing_length(system)
+    return calc_deformation_grad!(deformation_grad, system, semi, kernel, h)
+end
+
+# Pass the fixed smoothing length as a scalar argument. Keeping this loop separate
+# allows Julia 1.13 to move the kernel's smoothing-length factors outside the particle loop.
+@noinline function calc_deformation_grad!(deformation_grad, system, semi, kernel, h)
+    (; mass, material_density) = system
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     initial_coords = initial_coordinates(system)
@@ -571,8 +577,7 @@ end
 
             # Now that we know that `distance` is not zero, we can safely call the unsafe
             # version of the kernel gradient to avoid redundant zero checks.
-            grad_kernel = smoothing_kernel_grad_unsafe(system, initial_pos_diff,
-                                                       initial_distance, particle)
+            grad_kernel = kernel_grad_unsafe(kernel, initial_pos_diff, initial_distance, h)
 
             # Since this is one of the most performance critical functions, using fast
             # divisions here gives a significant speedup on GPUs.
