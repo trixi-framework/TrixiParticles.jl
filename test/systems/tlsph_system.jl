@@ -188,8 +188,6 @@
 
                 Base.getindex(::Val{:mock_material_density}, ::Int64) = density
 
-                TrixiParticles.system_smoothing_kernel(::MockSystem) = Val(:mock_kernel)
-
                 function TrixiParticles.kernel_deriv_div_r_unsafe(::Val{:mock_kernel},
                                                                   distance, h)
                     return kernel_derivative / distance
@@ -198,7 +196,9 @@
 
                 # Compute deformation gradient
                 deformation_grad = ones(2, 2, 2)
-                TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi)
+                TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi,
+                                                      Val(:mock_kernel),
+                                                      system.smoothing_length)
 
                 #### Verification
                 @test deformation_grad[:, :, particle] == expected[i]
@@ -252,7 +252,8 @@
 
                 # Compute the deformation gradient for the particle in the middle
                 TrixiParticles.calc_deformation_grad!(system.deformation_grad,
-                                                      system, semi)
+                                                      system, semi, smoothing_kernel,
+                                                      smoothing_length)
                 J = TrixiParticles.deformation_gradient(system, 41)
 
                 #### Verification
@@ -281,12 +282,14 @@
                                       parallelization_backend=SerialBackend())
             semi = semidiscretize(semi, (0.0, 1.0)).p.semi
             system = only(semi.systems)
+            (; deformation_grad, smoothing_kernel, smoothing_length) = system
 
             F = Matrix{T}(I, D, D)
             F[1, 2] = T(0.375)
             F[D, 1] = T(-0.25)
             system.current_coordinates .= F * system.initial_coordinates
-            TrixiParticles.calc_deformation_grad!(system.deformation_grad, system, semi)
+            TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi,
+                                                  smoothing_kernel, smoothing_length)
 
             for particle in TrixiParticles.eachparticle(system)
                 J = TrixiParticles.deformation_gradient(system, particle)

@@ -520,9 +520,11 @@ function update_boundary_interpolation!(system::TotalLagrangianSPHSystem, v, u,
 end
 
 @inline function compute_pk1_corrected!(system, semi)
-    (; deformation_grad, pk1_rho2, material_density) = system
+    (; deformation_grad, pk1_rho2, material_density, smoothing_kernel,
+     smoothing_length) = system
 
-    calc_deformation_grad!(deformation_grad, system, semi)
+    calc_deformation_grad!(deformation_grad, system, semi, smoothing_kernel,
+                           smoothing_length)
 
     @threaded semi for particle in eachparticle(system)
         pk1_particle = @inbounds pk1_stress_tensor(system, particle)
@@ -535,12 +537,6 @@ end
             @inbounds pk1_rho2[i, j, particle] = pk1_particle_corrected[i, j] * rho2_inv
         end
     end
-end
-
-@inline function calc_deformation_grad!(deformation_grad, system, semi)
-    kernel = system_smoothing_kernel(system)
-    h = initial_smoothing_length(system)
-    return calc_deformation_grad!(deformation_grad, system, semi, kernel, h)
 end
 
 # Pass the fixed smoothing length as a scalar argument. Keeping this loop separate
