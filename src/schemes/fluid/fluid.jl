@@ -437,14 +437,6 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
 
         check_boundary_spacing(fluid_system, get_refinement(fluid_system), systems)
         check_splitting_pattern(fluid_system, get_refinement(fluid_system))
-
-        # Open boundaries don't support variable smoothing lengths yet
-        foreach_system(systems) do system
-            if system isa OpenBoundarySystem
-                throw(ArgumentError("particle refinement is not supported with " *
-                                    "`OpenBoundarySystem` yet"))
-            end
-        end
     end
 
     if !(fluid_system isa ParticlePackingSystem) && !isnothing(fluid_system.surface_tension)

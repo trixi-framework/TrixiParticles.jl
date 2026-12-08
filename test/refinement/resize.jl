@@ -421,12 +421,13 @@
     end
 
     @testset verbose=true "Shifting and Open Boundary" begin
-        # With shifting, the zone must be at least two compact supports wide
+        # With shifting, the zone must be at least two compact supports wide (0.6 here).
+        # 5 layers (0.5) are rejected and 6 layers pass only by rounding, so use 7.
         fluid_system = edac(tank.fluid; particle_refinement=refinement, buffer_size=4,
                             shifting_technique=ParticleShiftingTechnique())
         boundary_zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.5]),
                                      face_normal=[1.0, 0.0], boundary_type=InFlow(),
-                                     open_boundary_layers=5, density=reference_density,
+                                     open_boundary_layers=7, density=reference_density,
                                      particle_spacing)
         open_boundary = OpenBoundarySystem(boundary_zone; fluid_system, buffer_size=4,
                                            boundary_model=BoundaryModelDynamicalPressureZhang())

@@ -279,10 +279,9 @@ function create_cache_refinement(initial_condition, refinement)
 
     # The target spacing persists between refinement calls (see `update_target_spacing!`).
     # Initialize it with the spacing that corresponds to the initial mass.
-    # TODO: A buffer particle keeps the target spacing of its slot when it is activated.
-    # Splitting sets the target spacing of its new particles (#1386). Open boundaries, which
-    # also activate particles, are rejected with particle refinement until #1390, which
-    # sets the target spacing of an entering particle from its mass.
+    # A particle that is activated gets its target spacing from the code that activates it:
+    # splitting copies the one of the split particle, and a particle that enters from an
+    # open boundary gets the one of its mass (`initialize_refined_particle!`).
     # The refinement has the element type of the fluid system, while the initial condition
     # can be `Float64`. `root_ndims` keeps the element type (`^` with `1 / ndims` would
     # give `Float64` on the CPU).
@@ -365,10 +364,8 @@ end
 
 @inline function initialize_refined_particle!(system, refinement, particle)
     (; target_spacing, is_fixed) = system.cache
-    (; reference_density) = refinement
 
-    mass = hydrodynamic_mass(system, particle)
-    target_spacing[particle] = (mass / reference_density)^(1 / ndims(system))
+    target_spacing[particle] = particle_spacing(system, refinement, particle)
     is_fixed[particle] = false
 
     return system

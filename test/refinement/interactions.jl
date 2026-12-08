@@ -469,24 +469,6 @@
         end
     end
 
-    @testset verbose=true "Open Boundaries Are Rejected" begin
-        fluid = RectangularShape(0.1, (5, 5), (0.0, 0.0); density=1000.0)
-        fluid_system = WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
-                                                   smoothing_length=0.12,
-                                                   density_calculator=ContinuityDensity(),
-                                                   state_equation, buffer_size=4,
-                                                   particle_refinement=refinement)
-        boundary_zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.5]),
-                                     face_normal=[1.0, 0.0], boundary_type=InFlow(),
-                                     open_boundary_layers=5, density=1000.0,
-                                     particle_spacing=0.1)
-        open_boundary = OpenBoundarySystem(boundary_zone; fluid_system, buffer_size=4,
-                                           boundary_model=BoundaryModelDynamicalPressureZhang())
-
-        @test_throws "particle refinement is not supported with `OpenBoundarySystem` yet" Semidiscretization(fluid_system,
-                                                                                                             open_boundary)
-    end
-
     @testset verbose=true "Boundary Models and Structures" begin
         fluid = InitialCondition(; coordinates=[0.15; 0.0;;], mass=[10.0], density=[1100.0],
                                  velocity=[1.0; 0.0;;], particle_spacing=0.1)
