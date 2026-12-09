@@ -53,10 +53,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                 return init
             end
 
-            # Now that we know that `distance` is not zero, we can safely call the unsafe
-            # version of the kernel gradient to avoid redundant zero checks.
-            grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff,
-                                                       distance, particle)
+            grad_kernel = symmetric_kernel_grad(particle_system, neighbor_system,
+                                                pos_diff, distance, particle, neighbor)
 
             # `foreach_neighbor` makes sure that `neighbor` is in bounds of `neighbor_system`
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
@@ -93,7 +91,6 @@ function interact!(dv, v_particle_system, u_particle_system,
 
             drho_particle = zero(rho_a)
 
-            # TODO If variable smoothing_length is used, this should use the neighbor smoothing length
             # Propagate `@inbounds` to the continuity equation, which accesses particle data
             drho_particle = @inbounds add_continuity_equation(drho_particle,
                                                               density_calculator,
@@ -144,13 +141,14 @@ end
      surface_tension_correction) = free_surface_correction(correction, particle_system,
                                                            rho_a, rho_b)
 
-    # For `ContinuityDensity` without correction, this is equivalent to
+    # For `ContinuityDensity` without correction and without variable smoothing lengths,
+    # this is equivalent to
     # dv_pressure = -m_b * (p_a + p_b) / (rho_a * rho_b) * grad_kernel.
-    dv_pressure = pressure_acceleration(particle_system, neighbor_system,
-                                        particle, neighbor,
-                                        m_a, m_b, p_a, p_b, rho_a, rho_b, pos_diff,
-                                        distance, grad_kernel, correction,
-                                        grad_kernel_neighbor)
+    dv_pressure = pressure_acceleration_variable_h(particle_system, neighbor_system,
+                                                   particle, neighbor,
+                                                   m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                                   pos_diff, distance, grad_kernel,
+                                                   correction, grad_kernel_neighbor)
     dv_particle += dv_pressure * pressure_correction
 
     dv_particle = add_dv_viscosity(dv_particle, particle_system, neighbor_system,
