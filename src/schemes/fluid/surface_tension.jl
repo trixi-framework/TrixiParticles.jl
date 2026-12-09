@@ -155,15 +155,14 @@ end
                                                 pos_diff, distance)
     (; surface_tension_coefficient) = surface_tension
 
-    # Eq. 2
-    if distance > 0.5 * support_radius
-        # Attractive force
-        C = (support_radius - distance)^3 * distance^3
-    else
-        # `distance < 0.5 * support_radius`
-        # Repulsive force
-        C = 2 * (support_radius - distance)^3 * distance^3 - support_radius^6 / 64.0
-    end
+    # Eq. 2. Both forces are computed and one is selected without a branch,
+    # which allows SIMD vectorization.
+    # Attractive force for `distance > 0.5 * support_radius`.
+    C_attractive = (support_radius - distance)^3 * distance^3
+    # Repulsive force for `distance <= 0.5 * support_radius`.
+    C_repulsive = 2 * (support_radius - distance)^3 * distance^3 - support_radius^6 / 64.0
+    
+    C = ifelse(distance > 0.5 * support_radius, C_attractive, C_repulsive)
     C *= 32.0 / (pi * support_radius^9)
 
     # Eq. 1 in acceleration form
@@ -214,17 +213,19 @@ end
     (; smoothing_kernel) = particle_system
 
     # No cohesion with oneself (see `almostzero`).
-    distance < almostzero(initial_smoothing_length(particle_system)) && return dv_particle
+    # Instead of returning early, the result is discarded at the end of this function.
+    # This avoids a branch, which allows SIMD vectorization.
+    skip = distance < almostzero(initial_smoothing_length(particle_system))
 
     m_b = hydrodynamic_mass(neighbor_system, neighbor)
     support_radius = compact_support(smoothing_kernel,
                                      smoothing_length(particle_system, particle))
 
-    dv_particle += surface_tension_correction *
-                   cohesion_force_akinci(surface_tension_a, support_radius, m_b,
-                                         pos_diff, distance)
+    dv_cohesion = surface_tension_correction *
+                  cohesion_force_akinci(surface_tension_a, support_radius, m_b,
+                                        pos_diff, distance)
 
-    return dv_particle
+    return ifelse(skip, dv_particle, dv_particle + dv_cohesion)
 end
 
 @inline function add_dv_surface_tension(dv_particle,
@@ -240,20 +241,22 @@ end
 
     smoothing_length_ = smoothing_length(particle_system, particle)
     # No surface tension with oneself (see `almostzero`).
-    distance < almostzero(initial_smoothing_length(particle_system)) && return dv_particle
+    # Instead of returning early, the result is discarded at the end of this function.
+    # This avoids a branch, which allows SIMD vectorization.
+    skip = distance < almostzero(initial_smoothing_length(particle_system))
 
     m_b = hydrodynamic_mass(neighbor_system, neighbor)
     n_a = surface_normal(particle_system, particle)
     n_b = surface_normal(neighbor_system, neighbor)
     support_radius = compact_support(smoothing_kernel, smoothing_length_)
 
-    dv_particle += surface_tension_correction *
-                   cohesion_force_akinci(surface_tension_a, support_radius, m_b,
-                                         pos_diff, distance)
-    dv_particle -= surface_tension_correction * surface_tension_coefficient *
-                   (n_a - n_b) * smoothing_length_
+    dv_surface_tension = surface_tension_correction *
+                         cohesion_force_akinci(surface_tension_a, support_radius, m_b,
+                                               pos_diff, distance)
+    dv_surface_tension -= surface_tension_correction * surface_tension_coefficient *
+                          (n_a - n_b) * smoothing_length_
 
-    return dv_particle
+    return ifelse(skip, dv_particle, dv_particle + dv_surface_tension)
 end
 @inline function add_dv_surface_tension(dv_particle,
                                         surface_tension_a::SurfaceTensionMorris,
@@ -266,15 +269,17 @@ end
     (; surface_tension_coefficient) = surface_tension_a
 
     # No surface tension with oneself (see `almostzero`).
-    distance < almostzero(initial_smoothing_length(particle_system)) && return dv_particle
+    # Instead of returning early, the result is discarded at the end of this function.
+    # This avoids a branch, which allows SIMD vectorization.
+    skip = distance < almostzero(initial_smoothing_length(particle_system))
 
     n_a = surface_normal(particle_system, particle)
     curvature_a = curvature(particle_system, particle)
 
-    dv_particle -= surface_tension_correction * surface_tension_coefficient / rho_a *
-                   curvature_a * n_a
+    dv_surface_tension = surface_tension_correction * surface_tension_coefficient / rho_a *
+                         curvature_a * n_a
 
-    return dv_particle
+    return ifelse(skip, dv_particle, dv_particle - dv_surface_tension)
 end
 
 function compute_stress_tensors!(system, surface_tension, v, u, v_ode, u_ode, semi, t)
@@ -341,17 +346,19 @@ end
     (; surface_tension_coefficient) = surface_tension_a
 
     # No surface tension with oneself (see `almostzero`).
-    distance < almostzero(initial_smoothing_length(particle_system)) && return dv_particle
+    # Instead of returning early, the result is discarded at the end of this function.
+    # This avoids a branch, which allows SIMD vectorization.
+    skip = distance < almostzero(initial_smoothing_length(particle_system))
 
     S_a = stress_tensor(particle_system, particle)
     S_b = stress_tensor(neighbor_system, neighbor)
 
     m_b = hydrodynamic_mass(neighbor_system, neighbor)
 
-    dv_particle += surface_tension_correction * surface_tension_coefficient * m_b *
-                   (S_a + S_b) / (rho_a * rho_b) * grad_kernel
+    dv_surface_tension = surface_tension_correction * surface_tension_coefficient * m_b *
+                         (S_a + S_b) / (rho_a * rho_b) * grad_kernel
 
-    return dv_particle
+    return ifelse(skip, dv_particle, dv_particle + dv_surface_tension)
 end
 
 @inline function add_dv_adhesion(dv_particle,
