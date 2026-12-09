@@ -2,7 +2,7 @@ struct SystemBuffer{AP, APC, EP}
     active_particle       :: AP # Vector{Bool}
     active_particle_count :: APC
     eachparticle          :: EP # Vector{Int}
-    buffer_size           :: Int
+    buffer_size           :: Int # initial number of buffer particles, not updated by resizing
 end
 
 function SystemBuffer(active_size, buffer_size::Integer)

@@ -331,3 +331,12 @@ end
 
     return dest
 end
+
+# Resize `array` to length `n` and fill the new entries with `value`
+function resize_and_fill!(array, n, value)
+    n_old = length(array)
+    resize!(array, n)
+    array[(n_old + 1):n] .= value
+
+    return array
+end

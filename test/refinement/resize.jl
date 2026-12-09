@@ -3,10 +3,14 @@
     sound_speed = 10.0
     reference_density = 1000.0
     state_equation = StateEquationCole(; sound_speed, reference_density, exponent=7)
+    # A non-default smoothing length factor, so that the new smoothing lengths are only
+    # correct if they are computed from the factor of the refinement
+    smoothing_length_factor = 1.5
     refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2, min_spacing=0.05,
-                                                   max_spacing=0.1, reference_density)
+                                                   max_spacing=0.1, reference_density,
+                                                   smoothing_length_factor)
     particle_spacing = 0.1
-    smoothing_length = 1.2 * particle_spacing
+    smoothing_length = smoothing_length_factor * particle_spacing
 
     tank = RectangularTank(particle_spacing, (0.5, 0.5), (0.7, 0.7), reference_density;
                            n_layers=3)
@@ -132,8 +136,16 @@
             @test length(buffer.active_particle) == n_new
             @test length(buffer.eachparticle) == n_new
             @test TrixiParticles.each_active_particle(fluid_system) == active
-            @test TrixiParticles.smoothing_length(fluid_system) isa Vector
+            @test buffer.active_particle_count[] == length(active)
+            @test buffer.eachparticle == 1:n_new
             @test length(TrixiParticles.smoothing_length(fluid_system)) == n_new
+        end
+
+        @testset "`show`" begin
+            # The initial buffer plus the new particles
+            n_buffer = 4 + (n_new - n_old)
+            @test occursin(Regex("#buffer_particles: …+ $n_buffer "),
+                           sprint(show, MIME"text/plain"(), fluid_system))
         end
 
         @testset "Ranges" begin
@@ -233,6 +245,68 @@
         @test length(v_ode) == length_v
     end
 
+    @testset verbose=true "Two Resized Systems" begin
+        # Both fluids have particle refinement. The resized fluid is not the first system.
+        fluid_2 = RectangularShape(particle_spacing, (3, 3), (0.8, 0.1);
+                                   density=reference_density)
+
+        function create_semi()
+            return semidiscretize_systems(wcsph(tank.fluid; particle_refinement=refinement,
+                                                buffer_size=4),
+                                          WallBoundarySystem(tank.boundary,
+                                                             boundary_model),
+                                          edac(fluid_2; particle_refinement=refinement,
+                                               buffer_size=4))
+        end
+
+        function check_resized(v_ode, u_ode, p, n_new, resized_systems)
+            (; semi) = p
+
+            for (i, system) in enumerate(semi.systems)
+                n = i in resized_systems ? n_new[i] : nparticles(system)
+                @test nparticles(system) == n
+            end
+
+            # `v_ode` and `u_ode` have the length of the new ranges
+            @test length(v_ode) == last(semi.ranges_v[end])
+            @test length(u_ode) == last(semi.ranges_u[end])
+
+            for system in semi.systems[[1, 3]]
+                (; buffer) = system
+                n_active = nparticles(system) - length(buffer.eachparticle) +
+                           buffer.active_particle_count[]
+
+                @test length(buffer.active_particle) == nparticles(system)
+                @test buffer.active_particle_count[] == n_active
+                @test length(TrixiParticles.each_active_particle(system)) ==
+                      buffer.active_particle_count[]
+            end
+
+            dv_ode = rhs(v_ode, u_ode, p)
+            @test all(isfinite, dv_ode)
+        end
+
+        @testset "Only the Second Fluid" begin
+            v_ode, u_ode, p = create_semi()
+            systems = p.semi.systems
+            n_new = [nparticles(systems[1]), nparticles(systems[2]),
+                nparticles(systems[3]) + 5]
+
+            TrixiParticles.resize_systems!(v_ode, u_ode, p.semi, n_new)
+            check_resized(v_ode, u_ode, p, n_new, [3])
+        end
+
+        @testset "Both Fluids" begin
+            v_ode, u_ode, p = create_semi()
+            systems = p.semi.systems
+            n_new = [nparticles(systems[1]) + 3, nparticles(systems[2]),
+                nparticles(systems[3]) + 5]
+
+            TrixiParticles.resize_systems!(v_ode, u_ode, p.semi, n_new)
+            check_resized(v_ode, u_ode, p, n_new, [1, 3])
+        end
+    end
+
     @testset verbose=true "Rejected" begin
         function test_rejected(error_str, create_fluid, n_extra=1)
             v_ode, u_ode,
@@ -282,6 +356,21 @@
                           () -> wcsph(tank.fluid; particle_refinement=refinement,
                                       buffer_size=4,
                                       surface_normal_method=ColorfieldSurfaceNormal(),
+                                      reference_particle_spacing=particle_spacing))
+        end
+
+        @testset "Shifting Technique with WCSPH" begin
+            test_rejected("resizing a system with a shifting technique is not supported",
+                          () -> wcsph(tank.fluid; particle_refinement=refinement,
+                                      buffer_size=4,
+                                      shifting_technique=TransportVelocityAdami(background_pressure=1.0)))
+        end
+
+        @testset "Surface Tension" begin
+            test_rejected("resizing a system with surface normals or surface tension",
+                          () -> wcsph(tank.fluid; particle_refinement=refinement,
+                                      buffer_size=4,
+                                      surface_tension=SurfaceTensionAkinci(surface_tension_coefficient=1.0),
                                       reference_particle_spacing=particle_spacing))
         end
 

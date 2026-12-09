@@ -211,7 +211,9 @@ function Base.show(io::IO, ::MIME"text/plain", system::WeaklyCompressibleSPHSyst
         summary_header(io, "WeaklyCompressibleSPHSystem{$(ndims(system))}")
         if system.buffer isa SystemBuffer
             summary_line(io, "#particles", nparticles(system))
-            summary_line(io, "#buffer_particles", system.buffer.buffer_size)
+            # `initial_condition` includes the initial buffer particles
+            n_added = nparticles(system) - nparticles(system.initial_condition)
+            summary_line(io, "#buffer_particles", system.buffer.buffer_size + n_added)
         else
             summary_line(io, "#particles", nparticles(system))
         end
