@@ -13,6 +13,10 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
+- Fixed surface-tension configuration checks to require a surface tension model or
+  surface normal method on all fluids when any fluid uses one. Also fixed the Morris
+  surface tension curvature, which was divided by a reset correction factor when more
+  than one fluid system used a surface normal method (#1214).
 
 ## Version 0.5.4
 
