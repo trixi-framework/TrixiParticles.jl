@@ -27,12 +27,34 @@
         @test directions[2] ≈ [0.5, sqrt(3) / 2]
         @test isapprox(sum(directions), zeros(2), atol=1e-14)
 
-        @test refinement.splitting_pattern isa TrixiParticles.HexagonalSplitting
-        @test refinement.max_mass_factor == 1.05
-
         # TODO: Splitting patterns in 3D
         @test_throws "`HexagonalSplitting` is not implemented in 3D" TrixiParticles.split_directions(pattern,
                                                                                                      Val(3))
+    end
+
+    @testset "`ParticleRefinement` Defaults" begin
+        @test refinement.splitting_pattern isa TrixiParticles.HexagonalSplitting
+        @test refinement.max_mass_factor == 1.05
+    end
+
+    @testset "Input Checks and Element Type" begin
+        kwargs = (; spacing_ratio=1.2, min_spacing=0.05, max_spacing=0.1,
+                  reference_density)
+
+        @test_throws ArgumentError TrixiParticles.ParticleRefinement(; kwargs...,
+                                                                     max_mass_factor=1.0)
+        @test_throws ArgumentError TrixiParticles.HexagonalSplitting(epsilon=0.0)
+        @test_throws ArgumentError TrixiParticles.TriangularSplitting(alpha=-1.0)
+
+        # The parameters are promoted to a common type
+        @test TrixiParticles.HexagonalSplitting(epsilon=0.4f0, alpha=0.9f0) isa
+              TrixiParticles.HexagonalSplitting{Float32}
+        @test TrixiParticles.HexagonalSplitting(epsilon=0.4f0) isa
+              TrixiParticles.HexagonalSplitting{Float64}
+
+        refinement32 = TrixiParticles.convert_refinement_eltype(refinement, Float32)
+        @test refinement32.splitting_pattern isa TrixiParticles.HexagonalSplitting{Float32}
+        @test refinement32.max_mass_factor isa Float32
     end
 
     @testset verbose=true "`TriangularSplitting`" begin
@@ -82,11 +104,11 @@
                                            kwargs...)
     end
 
-    function semidiscretize_systems(fluid_system)
+    function semidiscretize_systems(fluid_system; backend=SerialBackend())
         semi = Semidiscretization(fluid_system,
                                   WallBoundarySystem(tank.boundary, boundary_model);
                                   neighborhood_search,
-                                  parallelization_backend=SerialBackend())
+                                  parallelization_backend=backend)
         ode = semidiscretize(semi, (0.0, 0.1))
         v_ode, u_ode = ode.u0.x
 
@@ -291,9 +313,15 @@
         fluid_system.cache.target_spacing[center] = particle_spacing / 2
         TrixiParticles.split_particles!(semi, v_ode, u_ode)
 
-        @test nparticles(fluid_system) ==
-              max(round(Int, 1.25 * capacity), n_active + 6 + 4)
+        # The buffer grew, holds all new particles and keeps some free slots
+        @test nparticles(fluid_system) > capacity
+        @test nparticles(fluid_system) >= n_active + 6
         @test fluid_system.buffer.active_particle_count[] == n_active + 6
+        @test count(fluid_system.buffer.active_particle) == n_active + 6
+
+        # The old particles keep their data
+        @test fluid_system.mass[center] ≈ tank.fluid.mass[center] / 7
+        @test fluid_system.mass[1] == tank.fluid.mass[1]
 
         dv_ode = rhs(v_ode, u_ode, p)
         @test length(dv_ode) == length(v_ode)
@@ -330,6 +358,233 @@
         TrixiParticles.split_particles!(semi, v_ode, u_ode)
 
         @test fluid_system.buffer.active_particle_count[] == n_active + 6
+    end
+
+    @testset verbose=true "Two Split Particles With Resize" begin
+        # Twelve new particles do not fit into four free slots
+        v_ode, u_ode, p = semidiscretize_systems(wcsph(buffer_size=4))
+        (; semi) = p
+        fluid_system = semi.systems[1]
+        capacity = nparticles(fluid_system)
+        n_active = fluid_system.buffer.active_particle_count[]
+        second = argmin(vec(sum(abs2, coordinates .- [0.25, 0.65], dims=1)))
+        parents = [center, second]
+        mass = copy(fluid_system.mass)
+        total_mass = sum(mass[1:n_active])
+
+        fluid_system.cache.target_spacing[parents] .= particle_spacing / 2
+        TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+        u = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+        active = TrixiParticles.each_active_particle(fluid_system)
+        new_particles = setdiff(active, 1:n_active)
+        h = smoothing_length
+
+        @test nparticles(fluid_system) > capacity
+        @test fluid_system.buffer.active_particle_count[] == n_active + 12
+        @test length(new_particles) == 12
+        @test sum(fluid_system.mass[active]) ≈ total_mass
+        @test all(≈(mass[parents[1]] / 7), fluid_system.mass[new_particles])
+
+        # Each new particle is next to exactly one of the split particles, at distance `0.4 h`
+        for particle in new_particles
+            position = TrixiParticles.current_coords(u, fluid_system, particle)
+            distances = [norm(position -
+                              TrixiParticles.current_coords(u, fluid_system, parent))
+                         for parent in parents]
+            @test count(≈(0.4 * h), distances) == 1
+        end
+
+        # No new particle is at the position of another particle
+        positions = [TrixiParticles.current_coords(u, fluid_system, particle)
+                     for particle in active]
+        @test all(norm(positions[i] - positions[j]) > 1e-8
+                  for i in eachindex(positions) for j in (i + 1):length(positions))
+
+        dv_ode = rhs(v_ode, u_ode, p)
+        @test length(dv_ode) == length(v_ode)
+    end
+
+    @testset verbose=true "Several Fluid Systems" begin
+        # Systems 1 and 3 have refinement and split, system 2 has no refinement. Resizing
+        # systems 1 and 3 shifts the data of system 2 and 3 in `v_ode` and `u_ode`.
+        block(position) = RectangularShape(particle_spacing, (5, 5), position;
+                                           density=reference_density)
+        unrefined_ic = block((1.5, 0.0))
+        second_ic = block((3.0, 0.0))
+
+        refined_1 = wcsph(buffer_size=4)
+        unrefined = WeaklyCompressibleSPHSystem(unrefined_ic; smoothing_kernel,
+                                                smoothing_length, state_equation,
+                                                density_calculator=ContinuityDensity())
+        refined_2 = EntropicallyDampedSPHSystem(second_ic; smoothing_kernel,
+                                                smoothing_length, sound_speed,
+                                                density_calculator=SummationDensity(),
+                                                particle_refinement=refinement,
+                                                buffer_size=4)
+        semi = Semidiscretization(refined_1, unrefined, refined_2,
+                                  WallBoundarySystem(tank.boundary, boundary_model);
+                                  neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+
+        # Non-trivial values to detect data that ends up in the wrong place
+        v_ode .= (1:length(v_ode)) ./ 1000
+
+        v_unrefined = copy(TrixiParticles.wrap_v(v_ode, unrefined, semi))
+        u_unrefined = copy(TrixiParticles.wrap_u(u_ode, unrefined, semi))
+        v_wall = copy(TrixiParticles.wrap_v(v_ode, semi.systems[4], semi))
+        n_unrefined = nparticles(unrefined)
+        n_active = [refined_1.buffer.active_particle_count[],
+            refined_2.buffer.active_particle_count[]]
+        center_2 = argmin(vec(sum(abs2, second_ic.coordinates .- [3.2, 0.2], dims=1)))
+
+        refined_1.cache.target_spacing[center] = particle_spacing / 2
+        refined_2.cache.target_spacing[center_2] = particle_spacing / 2
+        TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+        @test refined_1.buffer.active_particle_count[] == n_active[1] + 6
+        @test refined_2.buffer.active_particle_count[] == n_active[2] + 6
+        @test refined_1.mass[center] ≈ tank.fluid.mass[center] / 7
+        @test refined_2.mass[center_2] ≈ second_ic.mass[center_2] / 7
+
+        # The system without refinement is unchanged
+        @test nparticles(unrefined) == n_unrefined
+        @test TrixiParticles.wrap_v(v_ode, unrefined, semi) == v_unrefined
+        @test TrixiParticles.wrap_u(u_ode, unrefined, semi) == u_unrefined
+        @test unrefined.mass == unrefined_ic.mass
+        @test TrixiParticles.wrap_v(v_ode, semi.systems[4], semi) == v_wall
+
+        # The positions of the particles of the last system are at the right place
+        u_2 = TrixiParticles.wrap_u(u_ode, refined_2, semi)
+        @test TrixiParticles.current_coords(u_2, refined_2, center_2) ==
+              second_ic.coordinates[:, center_2]
+        new_particles = setdiff(TrixiParticles.each_active_particle(refined_2),
+                                1:n_active[2])
+        h = smoothing_length
+        for particle in new_particles
+            position = TrixiParticles.current_coords(u_2, refined_2, particle)
+            @test norm(position - second_ic.coordinates[:, center_2]) ≈ 0.4 * h
+        end
+    end
+
+    @testset verbose=true "Structure Neighbor" begin
+        fluid_ic = RectangularShape(particle_spacing, (7, 7), (0.0, 0.0);
+                                    density=reference_density)
+        structure_ic = RectangularShape(particle_spacing, (2, 7), (-0.2, 0.0);
+                                        density=reference_density)
+        structure_model = BoundaryModelDummyParticles(structure_ic.density,
+                                                      structure_ic.mass,
+                                                      AdamiPressureExtrapolation(),
+                                                      smoothing_kernel, smoothing_length;
+                                                      state_equation,
+                                                      reference_particle_spacing=particle_spacing)
+        structure = TotalLagrangianSPHSystem(structure_ic; smoothing_kernel,
+                                             smoothing_length, young_modulus=1.0e5,
+                                             poisson_ratio=0.3,
+                                             boundary_model=structure_model)
+        fluid = WeaklyCompressibleSPHSystem(fluid_ic; smoothing_kernel, smoothing_length,
+                                            state_equation,
+                                            density_calculator=ContinuityDensity(),
+                                            particle_refinement=refinement,
+                                            buffer_size=10)
+        semi = Semidiscretization(fluid, structure; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        n_active = fluid.buffer.active_particle_count[]
+
+        # Move a particle in front of the structure particle at `(-0.1, 0.3)`, so that the
+        # new particle in direction of the structure would be inside of the structure.
+        near_structure = argmin(vec(sum(abs2, fluid_ic.coordinates .- [0.0, 0.3], dims=1)))
+        far = argmin(vec(sum(abs2, fluid_ic.coordinates .- [0.4, 0.3], dims=1)))
+        u = TrixiParticles.wrap_u(u_ode, fluid, semi)
+        TrixiParticles.set_particle_position!(u, fluid, near_structure, [-0.06, 0.3])
+        TrixiParticles.update_nhs!(semi, u_ode)
+
+        fluid.cache.target_spacing[[near_structure, far]] .= particle_spacing / 2
+        TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+        @test fluid.buffer.active_particle_count[] == n_active + 6
+        @test fluid.mass[near_structure] == fluid_ic.mass[near_structure]
+        @test fluid.mass[far] ≈ fluid_ic.mass[far] / 7
+    end
+
+    @testset verbose=true "New Particles Are Neighbors" begin
+        v_ode, u_ode, p = semidiscretize_systems(wcsph())
+        (; semi) = p
+        fluid_system = semi.systems[1]
+        n_active = fluid_system.buffer.active_particle_count[]
+
+        fluid_system.cache.target_spacing[center] = particle_spacing / 2
+        TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+        u = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+        coords = TrixiParticles.current_coordinates(u, fluid_system)
+        neighbors = Int[]
+        TrixiParticles.foreach_point_neighbor(fluid_system, fluid_system, coords, coords,
+                                              semi;
+                                              points=center) do particle, neighbor,
+                                                                pos_diff, distance
+            push!(neighbors, neighbor)
+        end
+
+        # The new particles are at `0.4 h` from the particle, which is in the support
+        @test issubset((n_active + 1):(n_active + 6), neighbors)
+    end
+
+    @testset verbose=true "Just Above the Mass Limit" begin
+        v_ode, u_ode, p = semidiscretize_systems(wcsph())
+        (; semi) = p
+        fluid_system = semi.systems[1]
+        n_active = fluid_system.buffer.active_particle_count[]
+
+        # Slightly heavier than `max_mass_factor * m_ref`
+        fluid_system.cache.target_spacing[center] = particle_spacing / sqrt(1.06)
+        TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+        @test fluid_system.buffer.active_particle_count[] == n_active + 6
+        @test fluid_system.mass[center] ≈ tank.fluid.mass[center] / 7
+    end
+
+    @testset verbose=true "Threads" begin
+        function split_two(backend)
+            v_ode, u_ode, p = semidiscretize_systems(wcsph(buffer_size=4); backend)
+            (; semi) = p
+            fluid_system = semi.systems[1]
+            second = argmin(vec(sum(abs2, coordinates .- [0.25, 0.65], dims=1)))
+            fluid_system.cache.target_spacing[[center, second]] .= particle_spacing / 2
+            TrixiParticles.split_particles!(semi, v_ode, u_ode)
+
+            return copy(v_ode), copy(u_ode), copy(fluid_system.mass),
+                   copy(TrixiParticles.smoothing_length(fluid_system))
+        end
+
+        # The new particles do not depend on the order of the threads
+        serial = split_two(SerialBackend())
+        for backend in (PolyesterBackend(), ThreadsStaticBackend())
+            @test split_two(backend) == serial
+        end
+    end
+
+    @testset "Pattern Is Checked at the Setup in 3D" begin
+        # The splitting patterns are only implemented in 2D
+        ic = RectangularShape(0.1, (3, 3, 3), zeros(3); density=reference_density)
+        refinement_3d = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2,
+                                                          min_spacing=0.05,
+                                                          max_spacing=0.1,
+                                                          reference_density)
+        system_3d = WeaklyCompressibleSPHSystem(ic; smoothing_kernel=WendlandC2Kernel{3}(),
+                                                smoothing_length=1.2 * 0.1,
+                                                density_calculator=SummationDensity(),
+                                                state_equation,
+                                                particle_refinement=refinement_3d,
+                                                buffer_size=10)
+
+        @test_throws "`HexagonalSplitting` is not implemented in 3D" Semidiscretization(system_3d)
     end
 
     @testset verbose=true "Splitting Requires a Buffer" begin

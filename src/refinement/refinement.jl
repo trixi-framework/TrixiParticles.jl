@@ -12,8 +12,10 @@ struct ParticleRefinement{ELTYPE, RC, SP}
     smoothing_length_factor :: ELTYPE # Smoothing length divided by the particle spacing
     reference_density       :: ELTYPE # Converts a particle mass into a particle spacing
     refinement_criteria     :: RC     # Tuple of refinement criteria
-    splitting_pattern       :: SP
-    max_mass_factor         :: ELTYPE # Particles above `max_mass_factor * m_ref` are split
+    splitting_pattern       :: SP     # How a particle is split (e.g., `HexagonalSplitting`)
+    # Particles heavier than `max_mass_factor * m_ref` are split, where `m_ref` is the mass
+    # that corresponds to the target spacing of the particle (see `reference_mass`)
+    max_mass_factor::ELTYPE
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
@@ -23,6 +25,10 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             max_mass_factor=21 // 20)
     if !(refinement_criteria isa Tuple)
         refinement_criteria = (refinement_criteria,)
+    end
+
+    if !(max_mass_factor > 1)
+        throw(ArgumentError("`max_mass_factor` must be larger than 1"))
     end
 
     # An empty tuple or another type would fail inside the refinement kernel
@@ -52,13 +58,15 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
-     reference_density, refinement_criteria, splitting_pattern, max_mass_factor) = refinement
+     reference_density, refinement_criteria, splitting_pattern,
+     max_mass_factor) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
                               convert(ELTYPE, smoothing_length_factor),
                               convert(ELTYPE, reference_density), refinement_criteria,
-                              splitting_pattern, convert(ELTYPE, max_mass_factor))
+                              convert_splitting_eltype(splitting_pattern, ELTYPE),
+                              convert(ELTYPE, max_mass_factor))
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
@@ -121,9 +129,9 @@ function create_cache_refinement(initial_condition, refinement)
     target_spacing = root_ndims.(volume, Val(ndims(initial_condition)))
     target_spacing_tmp = similar(target_spacing)
 
+    # Particles whose target spacing was set by a criterion in this refinement call.
     # Use `zeros(Bool, n)` instead of `falses(n)`, since writing to a `BitVector`
     # is not thread-safe.
-    # Particles whose target spacing was set by a criterion in this refinement call
     is_fixed = zeros(Bool, n_particles)
 
     # Particles that are split in this refinement call

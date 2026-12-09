@@ -436,6 +436,7 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
         end
 
         check_boundary_spacing(fluid_system, get_refinement(fluid_system), systems)
+        check_splitting_pattern(fluid_system, get_refinement(fluid_system))
 
         # Open boundaries don't support variable smoothing lengths yet
         foreach_system(systems) do system
