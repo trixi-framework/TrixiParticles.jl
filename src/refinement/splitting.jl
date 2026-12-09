@@ -1,14 +1,8 @@
-"""
-    split_particles!(semi, v_ode, u_ode)
-
-Split all particles of fluid systems with particle refinement whose mass is larger than
-`max_mass_factor` times the mass that corresponds to their target spacing
-(Alg. 2 in Haftu et al.). The new particles are activated in free slots of the
-`SystemBuffer`, which is resized when it is almost full.
-
-!!! warning
-    This can change the length of `v_ode` and `u_ode` (see `resize_systems!`).
-"""
+# Split all particles of fluid systems with particle refinement whose mass is larger than
+# `max_mass_factor` times the mass that corresponds to their target spacing
+# (Alg. 2 in Haftu et al. [Haftu2022](@cite)). The new particles are activated in free slots
+# of the `SystemBuffer`, which is resized when it is almost full.
+# Note that this can change the length of `v_ode` and `u_ode` (see `resize_systems!`).
 function split_particles!(semi, v_ode, u_ode)
     n_new_particles = zeros(Int, length(semi.systems))
 
@@ -20,8 +14,11 @@ function split_particles!(semi, v_ode, u_ode)
 
     sum(n_new_particles) == 0 && return semi
 
-    capacities = [split_capacity(system, n_new_particles[i])
-                  for (i, system) in enumerate(semi.systems)]
+    capacities = zeros(Int, length(semi.systems))
+    foreach_system(semi) do system
+        i = system_indices(system, semi)
+        capacities[i] = capacity_after_split(system, n_new_particles[i])
+    end
     resize_systems!(v_ode, u_ode, semi, capacities)
 
     foreach_system(semi) do system
@@ -57,6 +54,10 @@ function collect_split_candidates!(system, refinement, u_ode, semi)
                                     max_mass_factor * reference_mass(system, particle)
     end
 
+    # Without candidates, there is nothing to split. This also avoids the splitting pattern,
+    # which is not implemented in all dimensions.
+    any(split_candidate) || return 0
+
     foreach_system(semi) do neighbor_system
         skip_splitting_near_boundary!(system, neighbor_system, u_ode, semi)
     end
@@ -72,6 +73,8 @@ end
 # than half of the boundary particle spacing. With dummy particles, the boundary surface is
 # half a particle spacing in front of the boundary particles, so this prevents new particles
 # on or behind the boundary surface.
+# The boundary spacing is `particle_spacing(neighbor_system, neighbor)`, which also covers
+# the override of a `RigidBodySystem`.
 # TODO: This rule is not safe. It measures the distance to the boundary particles,
 # not to the boundary surface. Inside the boundary, a point between two neighboring
 # boundary particles is `Δs_b / 2` away from both, and a point in the center of a grid cell
@@ -80,17 +83,21 @@ end
 # larger than `Δs_b` for coarse particles, so they can end up at exactly these positions.
 # A safer rule would be a boundary fraction `φ(x) = Σ_b V_b W(x - x_b)` with `V_b = Δs_b^d`,
 # which is about 0.5 at a flat boundary surface and about 1 inside the boundary.
-# TODO: New particles in open boundary zones follow in the open boundary PR.
+# TODO: The factor `1 / 2` assumes dummy particles. With Monaghan-Kajtar boundary particles,
+# a new particle can end up behind a boundary of a single layer. The examples use
+# dummy particles.
+# TODO: New particles in open boundary zones follow in #1390.
 function skip_splitting_near_boundary!(system,
                                        neighbor_system::Union{WallBoundarySystem,
-                                                              AbstractStructureSystem},
+                                                              TotalLagrangianSPHSystem,
+                                                              RigidBodySystem},
                                        u_ode, semi)
     (; split_candidate) = system.cache
     (; splitting_pattern) = get_refinement(system)
     (; epsilon) = splitting_pattern
 
     directions = split_directions(splitting_pattern, Val(ndims(system)))
-    min_distance = neighbor_system.initial_condition.particle_spacing / 2
+    ELTYPE = eltype(system)
 
     u = wrap_u(u_ode, system, semi)
     u_neighbor = wrap_u(u_ode, neighbor_system, semi)
@@ -99,28 +106,36 @@ function skip_splitting_near_boundary!(system,
 
     # Note that each thread only writes to its own `particle`
     foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords, semi;
-                           points=each_integrated_particle(system)) do particle, _,
+                           points=each_integrated_particle(system)) do particle, neighbor,
                                                                        pos_diff, _
         split_candidate[particle] || return
 
+        min_distance = convert(ELTYPE, particle_spacing(neighbor_system, neighbor) / 2)
+
         # `pos_diff` is the position of `particle` relative to the boundary particle
         offset = epsilon * smoothing_length(system, particle)
-        for direction in directions
-            if norm(pos_diff + offset * direction) < min_distance
-                split_candidate[particle] = false
-            end
+        if any(direction -> norm(pos_diff + offset * direction) < min_distance,
+               directions)
+            split_candidate[particle] = false
         end
     end
 
     return system
 end
 
-@inline split_capacity(system, n_new_particles) = nparticles(system)
+# Grow the buffer when the new particles would fill more than this fraction of it,
+# by this factor (or more, see below)
+const SPLIT_BUFFER_FILL_LIMIT = 0.95
+const SPLIT_BUFFER_GROWTH_FACTOR = 1.25
 
-# Grow the buffer when the new particles would fill more than 95% of it
-function split_capacity(system::AbstractFluidSystem, n_new_particles)
+@inline capacity_after_split(system, n_new_particles) = nparticles(system)
+
+function capacity_after_split(system::AbstractFluidSystem, n_new_particles)
     n_new_particles == 0 && return nparticles(system)
 
+    # The refinement callback checks this before the simulation starts (#1389). The fluid
+    # system constructors don't, so that systems with particle refinement can be built
+    # without a buffer when they are never split (e.g. in unit tests).
     (; buffer) = system
     if !(buffer isa SystemBuffer)
         throw(ArgumentError("splitting particles requires a `SystemBuffer`. " *
@@ -130,9 +145,11 @@ function split_capacity(system::AbstractFluidSystem, n_new_particles)
     capacity = nparticles(system)
     n_required = buffer.active_particle_count[] + n_new_particles
 
-    n_required > 0.95 * capacity || return capacity
+    n_required > SPLIT_BUFFER_FILL_LIMIT * capacity || return capacity
 
-    return max(round(Int, 1.25 * capacity), n_required + buffer.buffer_size)
+    # Keep a margin of `buffer.buffer_size` free slots after the new particles
+    return max(round(Int, SPLIT_BUFFER_GROWTH_FACTOR * capacity),
+               n_required + buffer.buffer_size)
 end
 
 function apply_splitting!(system, v_ode, u_ode, semi)
@@ -146,7 +163,7 @@ function apply_splitting!(system, v_ode, u_ode, semi)
 
     directions = split_directions(splitting_pattern, Val(ndims(system)))
     n_new_per_particle = length(directions)
-    n_split = n_new_per_particle + 1
+    n_particles_after_split = n_new_per_particle + 1
 
     # The new particles of the `i`-th candidate are activated in the free slots
     # `(i - 1) * n_new_per_particle + 1` to `i * n_new_per_particle`
@@ -158,7 +175,7 @@ function apply_splitting!(system, v_ode, u_ode, semi)
         particle = candidates[i]
 
         h = smoothing_length(system, particle)
-        mass = hydrodynamic_mass(system, particle) / n_split
+        mass = hydrodynamic_mass(system, particle) / n_particles_after_split
         position = current_coords(u, system, particle)
         velocity = current_velocity(v, system, particle)
         # TODO: The density of EDAC with `SummationDensity` is the one of the last
@@ -172,7 +189,7 @@ function apply_splitting!(system, v_ode, u_ode, semi)
         set_particle_smoothing_length!(system, particle, alpha * h)
 
         # As in the code of Haftu et al., the new particles copy the properties
-        # of the particle
+        # of the particle.
         for j in 1:n_new_per_particle
             new_particle = free_slots[(i - 1) * n_new_per_particle + j]
             new_position = position + epsilon * h * directions[j]
