@@ -37,6 +37,32 @@
         @test_throws ArgumentError(error_str) refinement_(min_spacing=0.0)
     end
 
+    @testset verbose=true "Show of ParticleRefinement" begin
+        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2,
+                                                       min_spacing=0.05, max_spacing=0.1,
+                                                       reference_density=1000.0)
+        @test repr(refinement) ==
+              "ParticleRefinement(spacing_ratio=1.2, min_spacing=0.05, max_spacing=0.1)"
+
+        show_box = """
+            ┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+            │ ParticleRefinement                                                                               │
+            │ ══════════════════                                                                               │
+            │ spacing ratio: ………………………………………… 1.2                                                              │
+            │ min spacing: ……………………………………………… 0.05                                                             │
+            │ max spacing: ……………………………………………… 0.1                                                              │
+            │ smoothing length factor: ……………… 1.2                                                              │
+            │ reference density: ……………………………… 1000.0                                                           │
+            │ refinement criteria: ………………………… SpatialRefinementCriterion                                       │
+            │ splitting pattern: ……………………………… HexagonalSplitting                                               │
+            │ max mass factor: …………………………………… 1.05                                                             │
+            │ min mass factor: …………………………………… 0.5                                                              │
+            │ shifting technique: …………………………… ShiftingHaftu{Float64}(100, 0.002, 0.5, 0.05)                    │
+            │ #startup rounds: …………………………………… 12                                                               │
+            └──────────────────────────────────────────────────────────────────────────────────────────────────┘"""
+        @test repr("text/plain", refinement) == show_box
+    end
+
     @testset verbose=true "Show" begin
         callback = TrixiParticles.ParticleRefinementCallback()
         @test repr(callback) == "ParticleRefinementCallback(interval=1)"

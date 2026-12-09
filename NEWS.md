@@ -14,18 +14,18 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     boundaries and structures use the smoothing lengths of both particles of a pair
     (#1372, #1373, #1374).
   - The EDAC pressure evolution and pressure acceleration support variable smoothing
-    lengths (#PR3).
-  - Fluid systems with a `SystemBuffer` can grow during the simulation (#PR4 #TODO).
+    lengths (#1383).
+  - Fluid systems with a `SystemBuffer` can grow during the simulation (#1384).
   - The refinement criteria `SpatialRefinementCriterion` and `SolutionRefinementCriterion`
-    set the target spacing of the particles, which is graded between `min_spacing` and
-    `max_spacing` of `ParticleRefinement` (#PR5 #TODO).
+    set the target spacing of the particles, which is graded up to `max_spacing` of
+    `ParticleRefinement` (#1385).
   - Particles are split with `HexagonalSplitting` or `TriangularSplitting` and merged
-    according to their target spacing (#PR6, #PR7 #TODO).
+    according to their target spacing (#1386, #1387).
   - After splitting and merging, the particles are shifted with `ShiftingHaftu`.
-    The `ParticleShiftingTechnique` supports variable smoothing lengths (#PR8 #TODO).
+    The `ParticleShiftingTechnique` supports variable smoothing lengths (#1388).
   - The `ParticleRefinementCallback` applies refinement during the simulation.
-    Neighborhood searches cover the largest smoothing length a particle can reach (#PR9 #TODO).
-  - Refinement works together with an `OpenBoundarySystem` (#PR10 #TODO).
+    Neighborhood searches cover the largest smoothing length a particle can reach (#1389).
+  - Refinement works together with an `OpenBoundarySystem` (#1390).
 
 ## Version 0.5.4
 
