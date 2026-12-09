@@ -934,4 +934,188 @@
             end
         end
     end
+
+    @testset verbose=true "SIMD-Vectorized Neighbor Loop" begin
+        # With a `FullGridCellList` that sorts the particles, the WCSPH fluid-fluid
+        # interaction uses the SIMD-vectorized neighbor loop of PointNeighbors.jl.
+        # Compare the results with the regular neighbor loop.
+        @testset "$(NDIMS)D" for NDIMS in (2, 3)
+            particle_spacing = 0.1
+            n_particles_per_dimension = NDIMS == 2 ? (20, 21) : (8, 9, 10)
+            fluid = rectangular_patch(particle_spacing, n_particles_per_dimension)
+
+            # Two particles at the same position, which must be skipped
+            fluid.coordinates[:, 2] .= fluid.coordinates[:, 1]
+
+            smoothing_length = 1.2 * particle_spacing
+            state_equation = StateEquationCole(; sound_speed=10.0, exponent=7,
+                                               reference_density=1000.0)
+            system = WeaklyCompressibleSPHSystem(fluid; smoothing_length, state_equation,
+                                                 density_calculator=ContinuityDensity(),
+                                                 smoothing_kernel=WendlandC2Kernel{NDIMS}(),
+                                                 viscosity=ArtificialViscosityMonaghan(alpha=0.02,
+                                                                                       beta=0.1),
+                                                 density_diffusion=DensityDiffusionMolteniColagrossi(delta=0.1))
+
+            function rhs(neighborhood_search)
+                semi = Semidiscretization(system; neighborhood_search)
+                ode = semidiscretize(semi, (0.0, 1.0))
+                v_ode, u_ode = ode.u0.x
+                dv_ode = zero(v_ode)
+                TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
+
+                return dv_ode, ode.p.semi
+            end
+
+            dv_expected, _ = rhs(GridNeighborhoodSearch{NDIMS}())
+
+            min_corner = minimum(fluid.coordinates, dims=2)
+            max_corner = maximum(fluid.coordinates, dims=2)
+            dv, semi = rhs(SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner))
+
+            # Make sure that the SIMD-vectorized loop is used
+            # With sorting, `semidiscretize` copies the systems
+            @test TrixiParticles.uses_particle_sorting(semi.neighborhood_search_handler)
+            nhs = TrixiParticles.get_neighborhood_search(semi.systems[1], semi.systems[1],
+                                                         semi)
+            @test nhs isa PointNeighbors.GridNHSPair{<:PointNeighbors.SortedGridNHS}
+
+            @test all(isfinite, dv)
+            @test isapprox(dv, dv_expected, rtol=1e-12)
+        end
+
+        # The particles of all systems are stored in the same grid by default, so the
+        # SIMD-vectorized loop is also used for the fluid-wall interaction.
+        @testset "$(NDIMS)D Fluid-Wall Interaction" for NDIMS in (2, 3)
+            particle_spacing = 0.1
+            fluid_size = NDIMS == 2 ? (2.0, 1.0) : (0.8, 0.9, 0.7)
+            tank_size = NDIMS == 2 ? (2.0, 1.5) : (0.8, 0.9, 1.0)
+            state_equation = StateEquationCole(; sound_speed=10.0, exponent=7,
+                                               reference_density=1000.0)
+            acceleration = NDIMS == 2 ? (0.0, -9.81) : (0.0, 0.0, -9.81)
+            tank = RectangularTank(particle_spacing, fluid_size, tank_size, 1000.0;
+                                   n_layers=3, acceleration, state_equation)
+
+            # Perturb the fluid particles to get a nontrivial setup.
+            fluid = tank.fluid
+            fluid.coordinates .+= 0.1 * particle_spacing .* sin.(37 .* fluid.coordinates)
+
+            smoothing_length = 1.2 * particle_spacing
+            smoothing_kernel = WendlandC2Kernel{NDIMS}()
+            fluid_system = WeaklyCompressibleSPHSystem(fluid; smoothing_length,
+                                                       state_equation, smoothing_kernel,
+                                                       acceleration,
+                                                       density_calculator=ContinuityDensity(),
+                                                       viscosity=ArtificialViscosityMonaghan(alpha=0.02,
+                                                                                             beta=0.1),
+                                                       density_diffusion=DensityDiffusionMolteniColagrossi(delta=0.1))
+            boundary_model = BoundaryModelDummyParticles(tank.boundary.density,
+                                                         tank.boundary.mass,
+                                                         AdamiPressureExtrapolation(),
+                                                         smoothing_kernel,
+                                                         smoothing_length; state_equation)
+            boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
+
+            function rhs(neighborhood_search, neighborhood_search_handler)
+                semi = Semidiscretization(fluid_system, boundary_system;
+                                          neighborhood_search, neighborhood_search_handler)
+                ode = semidiscretize(semi, (0.0, 1.0))
+                v_ode, u_ode = ode.u0.x
+                dv_ode = zero(v_ode)
+                TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
+
+                return dv_ode, ode.p.semi
+            end
+
+            # With the `SharedNHSHandler`, the regular loop is used.
+            dv_expected, _ = rhs(GridNeighborhoodSearch{NDIMS}(), SharedNHSHandler)
+
+            min_corner = minimum(tank.boundary.coordinates, dims=2) .- particle_spacing
+            max_corner = maximum(tank.boundary.coordinates, dims=2) .+ particle_spacing
+            dv, semi = rhs(SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner),
+                           nothing)
+
+            # Make sure that the SIMD-vectorized loop is used.
+            # With sorting, `semidiscretize` copies the systems
+            @test TrixiParticles.uses_particle_sorting(semi.neighborhood_search_handler)
+            nhs = TrixiParticles.get_neighborhood_search(semi.systems[1], semi.systems[2],
+                                                         semi)
+            @test nhs isa PointNeighbors.GridNHSPair{<:PointNeighbors.SortedGridNHS}
+
+            @test all(isfinite, dv)
+            @test isapprox(dv, dv_expected, rtol=1e-12)
+        end
+
+        # The SIMD-vectorized loop must also be used when some particles are inactive.
+        @testset "Inactive Particles" begin
+            particle_spacing = 0.1
+            tank = RectangularTank(particle_spacing, (0.8, 0.9, 0.7), (0.8, 0.9, 1.0),
+                                   1000.0; n_layers=3)
+            smoothing_length = 1.2 * particle_spacing
+            smoothing_kernel = WendlandC2Kernel{3}()
+            state_equation = StateEquationCole(; sound_speed=10.0, exponent=7,
+                                               reference_density=1000.0)
+            function rhs(neighborhood_search, neighborhood_search_handler)
+                # New systems for every run, since deactivating particles modifies the
+                # buffer of the system, which is not copied without sorting
+                fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_length,
+                                                           state_equation, smoothing_kernel,
+                                                           density_calculator=ContinuityDensity(),
+                                                           acceleration=(0.0, 0.0, -9.81),
+                                                           buffer_size=5)
+                boundary_model = BoundaryModelDummyParticles(tank.boundary.density,
+                                                             tank.boundary.mass,
+                                                             AdamiPressureExtrapolation(),
+                                                             smoothing_kernel,
+                                                             smoothing_length;
+                                                             state_equation)
+                boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
+
+                semi = Semidiscretization(fluid_system, boundary_system;
+                                          neighborhood_search, neighborhood_search_handler)
+                ode = semidiscretize(semi, (0.0, 1.0))
+                semi = ode.p.semi
+                fluid = semi.systems[1]
+                v_ode, u_ode = copy(ode.u0).x
+
+                # Deactivate a few particles in the middle of the fluid.
+                # These are the same particles in both runs, since they are selected in the
+                # order of the integration arrays. With sorting, `wrap_v` and `wrap_u`
+                # return views of the integration arrays in the sorted order of the system.
+                v = TrixiParticles.wrap_v(v_ode, fluid, semi)
+                u = TrixiParticles.wrap_u(u_ode, fluid, semi)
+                sorting = TrixiParticles.particle_sorting(semi)
+                for i in (1, 17, 100)
+                    particle = isnothing(sorting) ? i : sorting.sorted_index[1][i]
+                    TrixiParticles.deactivate_particle!(fluid, particle, v, u)
+                end
+                TrixiParticles.update_system_buffer!(fluid.buffer)
+
+                dv_ode = zero(v_ode)
+                TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
+
+                return dv_ode, semi
+            end
+
+            # Inactive particles require a `FullGridCellList`.
+            # With the `SharedNHSHandler`, the particles are not sorted and the regular
+            # loop is used.
+            min_corner = minimum(tank.boundary.coordinates, dims=2) .- particle_spacing
+            max_corner = maximum(tank.boundary.coordinates, dims=2) .+ particle_spacing
+            cell_list = FullGridCellList(; min_corner, max_corner)
+            dv_expected, _ = rhs(GridNeighborhoodSearch{3}(; cell_list), SharedNHSHandler)
+            dv, semi = rhs(SortingGridNeighborhoodSearch{3}(; min_corner, max_corner),
+                           nothing)
+
+            # Make sure that the SIMD-vectorized loop is used
+            nhs = TrixiParticles.get_neighborhood_search(semi.systems[1], semi.systems[1],
+                                                         semi)
+            @test nhs isa PointNeighbors.GridNHSPair{<:PointNeighbors.SortedGridNHS}
+
+            fluid = semi.systems[1]
+            @test count(fluid.buffer.active_particle) == nparticles(fluid) - 8
+            @test all(isfinite, dv)
+            @test isapprox(dv, dv_expected, rtol=1e-12)
+        end
+    end
 end

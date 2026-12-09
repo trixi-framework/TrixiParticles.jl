@@ -143,9 +143,27 @@ end
         @test count(semi.systems[1].buffer.active_particle) ==
               nparticles(semi.systems[1]) - 8
         @test all(isfinite, dv)
-        @test isapprox(dv, dv_expected, atol=1e-14)
+        # The SIMD-vectorized neighbor loop sums over the neighbors in a different order.
+        @test isapprox(dv, dv_expected, rtol=1e-14)
 
         # Only the cell list of the fluid has been updated because the wall is not moving.
         @test semi.neighborhood_search_handler.systems_moving == [true, false]
+    end
+end
+
+@testset verbose=true "`PtrArray`s Indexed with `LaneIndices`" begin
+    # The SIMD-vectorized neighbor loop indexes the wrapped integration arrays and views of
+    # their rows (like the density `view(v, size(v, 1), :)`) with the indices of several
+    # neighbors.
+    array = collect(1.0:(4 * 10))
+    neighbor = PointNeighbors.ContiguousLanes{4}(3)
+
+    GC.@preserve array begin
+        v = TrixiParticles.wrap_array(array, 1:length(array),
+                                      (TrixiParticles.StaticInt(4), 10))
+        @test v isa TrixiParticles.PtrArray
+
+        @test Tuple(v[2, neighbor].data) == Tuple(v[2, 3:6])
+        @test Tuple(view(v, 4, :)[neighbor].data) == Tuple(v[4, 3:6])
     end
 end
