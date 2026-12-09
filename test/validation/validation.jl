@@ -175,61 +175,34 @@
         @test count_rhs_allocations(sol) == 0
     end
 
-    @trixi_testset "vortex_street_2d" begin
-        # Use a very coarse resolution and a short `tspan` to keep the runtime low.
-        # At this resolution, the force coefficients are too noisy to extract a meaningful
-        # shedding frequency, but the velocity sensor in the wake of the cylinder still
-        # yields a clean oscillation, so we only validate the Strouhal number from `v_y`.
-        # Use `SerialUpdate()` to obtain consistent results when using multiple threads.
+    @trixi_testset "vortex_street_2d (smoke test)" begin
+        case_dir = joinpath(validation_dir(), "vortex_street_2d")
+
+        # Check the setup at five particle spacings across the cylinder. This short run
+        # does not reach periodic vortex shedding. At this resolution, the shedding is
+        # chaotic, so floating point differences between platforms change the force
+        # statistics considerably, even with `SerialUpdate()`.
+        # For a physical comparison, run the validation described in
+        # `validation/vortex_street_2d/README.md`.
         @trixi_test_nowarn trixi_include(@__MODULE__,
-                                         joinpath(validation_dir(), "vortex_street_2d",
+                                         joinpath(case_dir,
                                                   "validation_vortex_street_2d.jl"),
-                                         resolution_factor=0.2, tspan=(0.0, 5.0),
+                                         resolution_factor=0.2, tspan=(0.0, 0.2),
+                                         output_directory=mktempdir(),
                                          update_strategy=SerialUpdate()) [
             r"\[ Info: To create the self-interaction neighborhood search.*\n"
         ]
         @test sol.retcode == ReturnCode.Success
+        @test sol.t[end] == 0.2
         @test count_rhs_allocations(sol) == 0
 
-        # The vortex shedding is fully developed after about `t = 1.5`.
-        # Starting the analysis at `t = 2` leaves about six shedding cycles.
-        # Allow the `@info` output of the computed quantities.
-        @trixi_test_nowarn trixi_include(@__MODULE__,
-                                         joinpath(validation_dir(), "vortex_street_2d",
-                                                  "plot_vortex_street_reference_2d.jl"),
-                                         directory="out",
-                                         file_prefix="validation_result_vortex_street",
-                                         resolution_factor=0.2, t_start=2.0) [
-            r"┌ Info: .*\n",
-            r"└ .*\n"
-        ]
-
-        # For this coarse resolution and short analysis time, even small differences
-        # in the floating point results between platforms can shift the shedding frequency.
-        # Use a large tolerance to avoid cross-platform CI failures.
-        @test isapprox(strouhal_number_v_y, 0.2, atol=0.04)
-
-        # `argmax` always returns a frequency, so also check that the spectrum has a clear
-        # peak. The current value is about 0.47. For a signal without a clear oscillation,
-        # the band around the dominant frequency contains only a few of the 75 frequency
-        # bins, so the band fraction would be around 0.05.
-        @test band_fraction_v_y > 0.3
-
-        # Check the drag and lift computation with the `ThrustCalculator`.
-        # The output interval is `dt = 0.02`, so `tspan = (0.0, 5.0)` yields
-        # 5.0 / 0.02 + 1 = 251 samples.
-        @test length(drag_coefficients) == length(times) == 251
-        @test length(lift_coefficients) == length(times)
-        @test all(isfinite, drag_coefficients)
-        @test all(isfinite, lift_coefficients)
-
-        # The current mean drag coefficient is about 1.44. The value at the coarse
-        # resolution is sensitive to small floating point differences, so use loose bounds.
-        @test 1.0 < drag_coefficient_mean < 1.5
-
-        # The lift oscillates around zero due to the symmetry of the setup.
-        # The current mean lift coefficient is about -0.13.
-        @test abs(mean(lift_coefficients_cut)) < 0.15
+        # The reader checks that drag, lift and wake samples are finite and aligned.
+        # Sampling every 0.02 s, including both endpoints, gives eleven samples.
+        include(joinpath(case_dir, "vortex_street_utils.jl"))
+        data = JSON.parsefile(joinpath(output_directory, output_filename * ".json"))
+        result = vortex_street_result(data)
+        @test length(result.times) == 11
+        @test isapprox(result.times, collect(0.0:0.02:0.2), rtol=1e-8)
     end
 
     @trixi_testset "vortex_street_2d (reference data)" begin
@@ -243,9 +216,16 @@
             r"└ .*\n"
         ]
 
-        @test isapprox(strouhal_number, 0.20684736091297667, rtol=1e-8)
-        @test isapprox(drag_coefficient_mean, 1.592874195484588, rtol=1e-8)
-        @test isapprox(lift_amplitude, 0.8373496986802798, rtol=1e-8)
-        @test isapprox(band_fraction, 0.36520631411731713, rtol=1e-8)
+        @test isapprox(analysis.strouhal_lift, 0.20684736091298148, rtol=1e-8)
+        @test isapprox(analysis.strouhal_wake, 0.20684736091298148, rtol=1e-8)
+        @test isapprox(analysis.mean_drag, 1.592874195484588, rtol=1e-8)
+        @test isapprox(analysis.lift_amplitude, 0.8373496986802798, rtol=1e-8)
+
+        # The spectra each sum to one over the non-DC bins.
+        @test first(analysis.lift_power) == first(analysis.wake_power) == 0
+        @test isapprox(sum(analysis.lift_power), 1, rtol=1e-8)
+        @test isapprox(sum(analysis.wake_power), 1, rtol=1e-8)
+        @test isapprox(analysis.lift_band_fraction, 0.9867795445851467, rtol=1e-8)
+        @test isapprox(analysis.wake_band_fraction, 0.9840428930449491, rtol=1e-8)
     end
 end

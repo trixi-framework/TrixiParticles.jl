@@ -564,6 +564,20 @@
                                          sorting_callback=SortingCallback(interval=10))
         @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
+
+        # Check that the fluid volume is conserved.
+        # This check catches bugs in PST that cause void regions to form behind the cylinder.
+        # Until `t = 0.2`, the volume decreases by 0.5% without shifting.
+        # With shifting, it decreases by less than 0.06%.
+        system = semi.systems[1]
+        v = TrixiParticles.wrap_v(sol.u[end].x[1], system, semi)
+        volume = sum(particle -> TrixiParticles.hydrodynamic_mass(system, particle) /
+                                 TrixiParticles.current_density(v, system, particle),
+                     TrixiParticles.each_active_particle(system))
+
+        # Initially, each fluid particle occupies one lattice cell of area Δx^2.
+        initial_volume = nparticles(fluid) * particle_spacing^2
+        @test volume > 0.998 * initial_volume
     end
 
     @trixi_testset "fluid/lid_driven_cavity_2d.jl (EDAC)" begin

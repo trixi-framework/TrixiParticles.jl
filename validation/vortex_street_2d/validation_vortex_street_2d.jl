@@ -74,27 +74,22 @@ cylinder_system = semi.systems[end]
 
 # The force coefficients are computed from the total hydrodynamic force on the cylinder,
 # including pressure and viscous forces.
-let cylinder_system = cylinder_system, semi = semi
-    drag_calculator = ThrustCalculator(cylinder_system, semi,
-                                       direction=(1.0, 0.0))
-    lift_calculator = ThrustCalculator(cylinder_system, semi,
-                                       direction=(0.0, 1.0))
+function force_coefficient(direction)
+    calculator = ThrustCalculator(cylinder_system, semi; direction)
     force_scaling = 2 / (fluid_density * prescribed_velocity^2 * cylinder_diameter)
 
-    global function drag_coefficient(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
-        force = drag_calculator(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
-        isnothing(force) && return nothing
+    return function (system, dv_ode, du_ode, v_ode, u_ode, semi, t)
+        force = calculator(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
 
-        return force_scaling * force
-    end
-
-    global function lift_coefficient(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
-        force = lift_calculator(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
+        # The `PostprocessCallback` visits every system. Only the cylinder contributes.
         isnothing(force) && return nothing
 
         return force_scaling * force
     end
 end
+
+drag_coefficient = force_coefficient((1.0, 0.0))
+lift_coefficient = force_coefficient((0.0, 1.0))
 
 # The force coefficients are very noisy at low resolutions. A velocity sensor in the wake
 # of the cylinder yields a much cleaner signal of the vortex shedding, so we additionally
@@ -141,11 +136,12 @@ average_density(system, dv_ode, du_ode, v_ode, u_ode, semi, t) = nothing
 # for a particle spacing of `d/20`.
 particles_per_diameter = round(Int, 1 / resolution_factor)
 output_filename = "validation_result_vortex_street_$(particles_per_diameter)"
+output_directory = "out"
 
 pp_callback = PostprocessCallback(; dt=0.02,
                                   lift_coefficient, drag_coefficient, wake_velocity_y,
                                   n_fluid_particles, average_density,
-                                  filename=output_filename,
+                                  filename=output_filename, output_directory,
                                   write_csv=false, write_file_interval=10)
 
 # ==========================================================================================

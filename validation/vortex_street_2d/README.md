@@ -31,6 +31,8 @@ The following files are provided here:
    e.g. `trixi_include("plot_vortex_street_reference_2d.jl", t_start=2.0)`.
 3. `plot_vortex_street_result_2d.jl`: The same as `plot_vortex_street_reference_2d.jl`,
    but reading the current simulation results from the `out` directory.
+4. `vortex_street_utils.jl`: Helper functions shared by the plot scripts and the tests
+   to read the results and analyze the vortex shedding.
 
 The reference results produced with TrixiParticles.jl are provided in
 `validation_reference_<n>.json`, where `<n>` denotes the resolution `d / dx`.
