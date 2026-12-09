@@ -92,16 +92,17 @@
     end
 
     @testset verbose=true "Warning for Too Large Smoothing Length" begin
-        # The initial smoothing length is larger than the smoothing length of
-        # the initial particle spacing, which determines the search radius.
-        fluid_system,
-        boundary_system = create_systems(max_spacing;
-                                         smoothing_length=2 * max_spacing)
+        # The constructors only accept `smoothing_length = smoothing_length_factor *
+        # particle_spacing`, which the search radius always covers. A smoothing length
+        # that grows beyond it after the creation of the searches is not covered.
+        fluid_system, boundary_system = create_systems(max_spacing)
 
-        @test_logs (:warn, r"smaller than the compact support") match_mode=:any Semidiscretization(fluid_system,
-                                                                                                   boundary_system;
-                                                                                                   neighborhood_search=grid_nhs,
-                                                                                                   parallelization_backend=SerialBackend())
+        semi = @test_logs Semidiscretization(fluid_system, boundary_system;
+                                             neighborhood_search=grid_nhs,
+                                             parallelization_backend=SerialBackend())
+        TrixiParticles.smoothing_length(semi.systems[1])[1] = 2 * max_spacing
+
+        @test_logs (:warn, r"smaller than the compact support") match_mode=:any TrixiParticles.check_refinement_search_radii(semi)
     end
 
     @testset verbose=true "Second Fluid" begin

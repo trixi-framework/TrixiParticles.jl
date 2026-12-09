@@ -15,10 +15,10 @@ struct ParticleRefinement{ELTYPE, RC, SP, SC}
     splitting_pattern       :: SP     # How a particle is split (e.g., `HexagonalSplitting`)
     # Particles heavier than `max_mass_factor * m_ref` are split, where `m_ref` is the mass
     # that corresponds to the target spacing of the particle (see `reference_mass`)
-    max_mass_factor         :: ELTYPE
-    min_mass_factor         :: ELTYPE # Merge limit after splitting, see `merge_particles!`
-    shifting_technique      :: SC     # Shifting after splitting and merging, see `shift_particles!`
-    n_startup_rounds        :: Int    # Number of refinement rounds in `refinement_startup!`
+    max_mass_factor    :: ELTYPE
+    min_mass_factor    :: ELTYPE # Merge limit after splitting, see `merge_particles!`
+    shifting_technique :: SC     # Shifting after splitting and merging, see `shift_particles!`
+    n_startup_rounds   :: Int    # Number of refinement rounds in `refinement_startup!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
