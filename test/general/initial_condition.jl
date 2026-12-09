@@ -1,3 +1,5 @@
+using OrdinaryDiffEqLowStorageRK: RDPK3SpFSAL35, ReturnCode, solve
+
 @testset verbose=true "InitialCondition" begin
     disjoint_shapes_dict = Dict(
         "Rectangular Shapes" => (RectangularShape(0.1, (3, 4), (-1.0, 1.0),
@@ -40,6 +42,33 @@
     end
 
     @testset verbose=true "Constructors" begin
+        @testset "From solution" begin
+            ic = RectangularShape(0.1, (2, 2), (0.0, 0.0); density=1000.0)
+            acceleration = (1.0, -2.0)
+            system = WeaklyCompressibleSPHSystem(ic;
+                                                 smoothing_kernel=WendlandC2Kernel{2}(),
+                                                 smoothing_length=0.12,
+                                                 density_calculator=ContinuityDensity(),
+                                                 state_equation=StateEquationCole(sound_speed=10.0,
+                                                                                  reference_density=1000.0,
+                                                                                  exponent=7),
+                                                 acceleration)
+            dt = 0.125
+            ode = semidiscretize(Semidiscretization(system), (0.0, dt))
+            sol = solve(ode, RDPK3SpFSAL35(); dt, adaptive=false, save_everystep=false)
+            @test sol.retcode == ReturnCode.Success
+
+            semi = ode.p.semi
+            system = only(semi.systems)
+            initial_velocity = InitialCondition(sol, system, semi)
+            final_velocity = InitialCondition(sol, system, semi; use_final_velocity=true)
+            @test initial_velocity.coordinates ≈
+                  ic.coordinates .+ collect(acceleration) .* (dt^2 / 2)
+            @test final_velocity.coordinates == initial_velocity.coordinates
+            @test initial_velocity.velocity == ic.velocity
+            @test final_velocity.velocity ≈ ic.velocity .+ collect(acceleration) .* dt
+        end
+
         @testset "Illegal Inputs" begin
             error_str = "`coordinates` and `velocities` must be of the same size"
             @test_throws ArgumentError(error_str) InitialCondition(coordinates=zeros(2, 3),
