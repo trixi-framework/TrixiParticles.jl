@@ -125,14 +125,7 @@ function Semidiscretization(systems::Union{AbstractSystem, Nothing}...;
     # Other checks might be added here later.
     check_configuration(systems, neighborhood_search)
 
-    sizes_u = [u_nvariables(system) * n_integrated_particles(system)
-               for system in systems]
-    ranges_u = Tuple((sum(sizes_u[1:(i - 1)]) + 1):sum(sizes_u[1:i])
-                     for i in eachindex(sizes_u))
-    sizes_v = [v_nvariables(system) * n_integrated_particles(system)
-               for system in systems]
-    ranges_v = Tuple((sum(sizes_v[1:(i - 1)]) + 1):sum(sizes_v[1:i])
-                     for i in eachindex(sizes_v))
+    ranges_u, ranges_v = ranges_uv(systems)
 
     neighborhood_search_handler = create_neighborhood_search_handler(neighborhood_search_handler,
                                                                      neighborhood_search,
@@ -152,6 +145,34 @@ function Semidiscretization(systems::Union{AbstractSystem, Nothing}...;
                               interaction_matrix,
                               parallelization_backend, update_callback_used,
                               integrate_tlsph)
+end
+
+# Number of entries of each system in `u_ode` and `v_ode`. Returns `(sizes_u, sizes_v)`.
+function sizes_uv(systems)
+    sizes_u = [u_nvariables(system) * n_integrated_particles(system)
+               for system in systems]
+    sizes_v = [v_nvariables(system) * n_integrated_particles(system)
+               for system in systems]
+
+    return sizes_u, sizes_v
+end
+
+# Index range of each system in `u_ode` and `v_ode`. Returns `(ranges_u, ranges_v)`.
+# A system without integrated particles gets an empty range, e.g. `7:6`.
+# The ranges are vectors and not tuples because particle refinement changes the number of
+# particles and then updates the ranges in place (`resize_systems!`). The copies of `semi`
+# made with `@set` (e.g. in `semidiscretize`) share these vectors, so they see the update.
+function ranges_uv(systems)
+    sizes_u, sizes_v = sizes_uv(systems)
+
+    return consecutive_ranges(sizes_u), consecutive_ranges(sizes_v)
+end
+
+# Consecutive ranges with the given lengths, starting at 1
+function consecutive_ranges(sizes)
+    stops = cumsum(sizes)
+
+    return [(stop - size + 1):stop for (size, stop) in zip(sizes, stops)]
 end
 
 function create_interaction_matrix(::Nothing, systems)
