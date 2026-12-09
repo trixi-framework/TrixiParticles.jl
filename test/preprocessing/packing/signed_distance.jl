@@ -1,5 +1,33 @@
+function matches_signed_distance_normal(normal, reference, position, distance, geometry)
+    isapprox(normal, reference; rtol=1e-4) && return true
+
+    # Equidistant faces can give different normals at the same point.
+    # Accept a mismatch only if both normals come from closest faces.
+    closest_normals = typeof(reference)[]
+    for face in TrixiParticles.eachface(geometry)
+        negative, squared_distance,
+        face_normal = TrixiParticles.signed_point_face_distance(position,
+                                                                geometry,
+                                                                face)
+        if negative == signbit(distance) &&
+           isapprox(squared_distance, abs2(distance); atol=10 * eps())
+            push!(closest_normals, face_normal)
+        end
+    end
+    return any(n -> isapprox(n, normal; rtol=1e-4), closest_normals) &&
+           any(n -> isapprox(n, reference; rtol=1e-4), closest_normals)
+end
 
 @testset verbose=true "Signed Distance Field" begin
+    @testset "Equidistant faces" begin
+        square = TrixiParticles.Polygon([0.0 0.0 1.0 1.0 0.0; 0.0 1.0 1.0 0.0 0.0])
+        point = SVector(0.25, 0.25)
+        left, bottom, right = SVector(-1.0, 0.0), SVector(0.0, -1.0), SVector(1.0, 0.0)
+        @test matches_signed_distance_normal(left, bottom, point, -0.25, square)
+        @test !matches_signed_distance_normal(right, bottom, point, -0.25, square)
+        @test !matches_signed_distance_normal(left, right, point, -0.25, square)
+    end
+
     @testset verbose=true "`show`" begin
         data_dir = pkgdir(TrixiParticles, "examples", "preprocessing", "data")
 
@@ -130,8 +158,15 @@
                 distances = data.signed_distances
 
                 @test isapprox(signed_distance_field.positions, points; rtol=1e-4)
-                @test isapprox(signed_distance_field.normals, vertex_normals; rtol=1e-4)
                 @test isapprox(signed_distance_field.distances, distances; rtol=1e-4)
+
+                @test all(eachindex(vertex_normals)) do j
+                    matches_signed_distance_normal(signed_distance_field.normals[j],
+                                                   vertex_normals[j],
+                                                   signed_distance_field.positions[j],
+                                                   signed_distance_field.distances[j],
+                                                   geometry)
+                end
             end
         end
     end

@@ -188,16 +188,17 @@
 
                 Base.getindex(::Val{:mock_material_density}, ::Int64) = density
 
-                function TrixiParticles.smoothing_kernel_grad_unsafe(::MockSystem,
-                                                                     pos_diff, distance,
-                                                                     particle)
-                    return kernel_derivative * pos_diff / distance
+                function TrixiParticles.kernel_deriv_div_r_unsafe(::Val{:mock_kernel},
+                                                                  distance, h)
+                    return kernel_derivative / distance
                 end
                 semi = DummySemidiscretization()
 
                 # Compute deformation gradient
                 deformation_grad = ones(2, 2, 2)
-                TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi)
+                TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi,
+                                                      Val(:mock_kernel),
+                                                      system.smoothing_length)
 
                 #### Verification
                 @test deformation_grad[:, :, particle] == expected[i]
@@ -251,11 +252,48 @@
 
                 # Compute the deformation gradient for the particle in the middle
                 TrixiParticles.calc_deformation_grad!(system.deformation_grad,
-                                                      system, semi)
+                                                      system, semi, smoothing_kernel,
+                                                      smoothing_length)
                 J = TrixiParticles.deformation_gradient(system, 41)
 
                 #### Verification
                 @test J ≈ deformation_gradients[deformation_name]
+            end
+        end
+
+        @testset "Affine shear with Wendland C2 ($D-D, $T / $C)" for D in (2, 3),
+                                                                     (T, C) in
+                                                                     ((Float64, Float64),
+                                                                      (Float32, Float32),
+                                                                      (Float32, Float64))
+
+            spacing = T(0.125)
+            particles = RectangularShape(spacing, ntuple(_ -> 5, D),
+                                         ntuple(_ -> zero(C), D);
+                                         density=T(1000), coordinates_eltype=C)
+            # Vary the neighbor volumes and check the clamped particles as well.
+            particles.mass .*= range(T(0.8), T(1.2); length=nparticles(particles))
+            system = TotalLagrangianSPHSystem(particles;
+                                              smoothing_kernel=WendlandC2Kernel{D}(),
+                                              smoothing_length=T(1.4) * spacing,
+                                              young_modulus=T(1e6), poisson_ratio=T(0.3),
+                                              clamped_particles=[1, 2])
+            semi = Semidiscretization(system; neighborhood_search=nothing,
+                                      parallelization_backend=SerialBackend())
+            semi = semidiscretize(semi, (0.0, 1.0)).p.semi
+            system = only(semi.systems)
+            (; deformation_grad, smoothing_kernel, smoothing_length) = system
+
+            F = Matrix{T}(I, D, D)
+            F[1, 2] = T(0.375)
+            F[D, 1] = T(-0.25)
+            system.current_coordinates .= F * system.initial_coordinates
+            TrixiParticles.calc_deformation_grad!(deformation_grad, system, semi,
+                                                  smoothing_kernel, smoothing_length)
+
+            for particle in TrixiParticles.eachparticle(system)
+                J = TrixiParticles.deformation_gradient(system, particle)
+                @test isapprox(J, F; atol=64 * eps(T), rtol=64 * eps(T))
             end
         end
     end
@@ -310,9 +348,11 @@
             end
 
             #### Verification
-            @test TrixiParticles.pk2_stress_tensor(J, lame_lambda, lame_mu, 1) ≈
-                  expected_pk2[deformation]
-            @test TrixiParticles.pk1_stress_tensor(system, 1) ≈ expected_pk1[deformation]
+            # A pure rotation gives zero stress up to floating-point roundoff.
+            @test isapprox(TrixiParticles.pk2_stress_tensor(J, lame_lambda, lame_mu, 1),
+                           expected_pk2[deformation]; atol=10 * eps(), rtol=sqrt(eps()))
+            @test isapprox(TrixiParticles.pk1_stress_tensor(system, 1),
+                           expected_pk1[deformation]; atol=10 * eps(), rtol=sqrt(eps()))
         end
     end
 

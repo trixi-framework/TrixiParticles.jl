@@ -116,6 +116,7 @@
                       tspan=(0.0, 1.0), n_particles_y=5, info_callback=nothing)
 
         # Store the final solution for comparison
+        @test sol.retcode == ReturnCode.Success
         full_sol = sol
         positions_full = full_sol.u[end].x[2]
 
@@ -123,6 +124,7 @@
         trixi_include(@__MODULE__,
                       joinpath(examples_dir(), "structure", "oscillating_beam_2d.jl"),
                       tspan=(0.0, 0.5), n_particles_y=5)
+        @test sol.retcode == ReturnCode.Success
 
         # Get latest iteration and create restart
         iter = saving_callback.affect!.affect!.latest_saved_iter
@@ -131,9 +133,15 @@
         ode_restart = semidiscretize(semi, (0.5, 1.0);
                                      restart_with=restart_file)
 
-        sol_restart = solve(ode_restart, RDPK3SpFSAL49(), save_everystep=false, dt=1e-6)
+        # Restarting resets the adaptive step-size controller. Cap its proposals by the
+        # elastic-wave CFL limit so roundoff does not trigger an unstable step.
+        v, u = ode_restart.u0.x
+        dtmax = TrixiParticles.calculate_dt(v, u, 1.6, ode_restart.p.semi)
+        sol_restart = solve(ode_restart, RDPK3SpFSAL49(); save_everystep=false, dt=1e-6,
+                            dtmax)
 
-        # Compare the final particle velocities
+        @test sol_restart.retcode == ReturnCode.Success
+        # Compare the final particle positions.
         @test isapprox(sol_restart.u[end].x[2], positions_full, rtol=8e-5)
     end
 end

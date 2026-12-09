@@ -394,12 +394,13 @@ function InitialCondition(sol::ODESolution, system, semi; use_final_velocity=fal
     # Check if particles come too close especially when the surface exhibits large curvature
     too_close = find_too_close_particles(u, min_particle_distance)
 
-    velocity_ = use_final_velocity ? view(v, 1:ndims(system), :) : ic.velocity
-
     not_too_close = setdiff(eachparticle(system), too_close)
 
-    coordinates = u[:, not_too_close]
-    velocity = velocity_[:, not_too_close]
+    # Explicit row ranges avoid passing the wrapped arrays' static axes to `similar`.
+    rows = 1:ndims(system)
+    coordinates = u[rows, not_too_close]
+    velocity_ = use_final_velocity ? v : ic.velocity
+    velocity = velocity_[rows, not_too_close]
     mass = ic.mass[not_too_close]
     density = ic.density[not_too_close]
     pressure = ic.pressure[not_too_close]

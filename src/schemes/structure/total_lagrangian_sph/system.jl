@@ -520,9 +520,11 @@ function update_boundary_interpolation!(system::TotalLagrangianSPHSystem, v, u,
 end
 
 @inline function compute_pk1_corrected!(system, semi)
-    (; deformation_grad, pk1_rho2, material_density) = system
+    (; deformation_grad, pk1_rho2, material_density, smoothing_kernel,
+     smoothing_length) = system
 
-    calc_deformation_grad!(deformation_grad, system, semi)
+    calc_deformation_grad!(deformation_grad, system, semi, smoothing_kernel,
+                           smoothing_length)
 
     @threaded semi for particle in eachparticle(system)
         pk1_particle = @inbounds pk1_stress_tensor(system, particle)
@@ -537,10 +539,10 @@ end
     end
 end
 
-@inline function calc_deformation_grad!(deformation_grad, system, semi)
+# Pass the fixed smoothing length as a scalar argument. Keeping this loop separate
+# allows Julia 1.13 to move the kernel's smoothing-length factors outside the particle loop.
+@noinline function calc_deformation_grad!(deformation_grad, system, semi, kernel, h)
     (; mass, material_density) = system
-
-    h = initial_smoothing_length(system)
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     initial_coords = initial_coordinates(system)
@@ -571,8 +573,7 @@ end
 
             # Now that we know that `distance` is not zero, we can safely call the unsafe
             # version of the kernel gradient to avoid redundant zero checks.
-            grad_kernel = smoothing_kernel_grad_unsafe(system, initial_pos_diff,
-                                                       initial_distance, particle)
+            grad_kernel = kernel_grad_unsafe(kernel, initial_pos_diff, initial_distance, h)
 
             # Since this is one of the most performance critical functions, using fast
             # divisions here gives a significant speedup on GPUs.
@@ -585,15 +586,12 @@ end
             # to `eltype(system)` immediately after computing the difference.
             pos_diff = convert.(eltype(system), pos_diff_)
 
-            # The tensor product pos_diff ⊗ (L_{0a} * ∇W) is equivalent to multiplication
-            # by the transpose: pos_diff * (L_{0a} * ∇W)ᵀ = (L_{0a} * ∇W * pos_diffᵀ)ᵀ
-            # The original form is:
-            #   -volume * pos_diff * (L_a * grad_kernel)'
-            # Equivalent transposed form that is much faster in 3D:
-            F_T = -volume * L_a * grad_kernel * pos_diff'
-            return F_T'
+            return (-volume * grad_kernel) * pos_diff'
         end
 
+        # L_a is constant across the neighbors of a particle. Apply it once to the
+        # transposed sum: Σ(-V_b * pos_diff * (L_a * ∇W)') = (L_a * Σ(-V_b * ∇W * pos_diff'))'.
+        result = (L_a * result)'
         for j in 1:ndims(system), i in 1:ndims(system)
             # We overwrite every entry of `deformation_grad`, so no `set_zero!` is required.
             @inbounds deformation_grad[i, j, particle] = result[i, j]

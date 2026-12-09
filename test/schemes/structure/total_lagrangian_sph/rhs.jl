@@ -79,10 +79,9 @@
             TrixiParticles.each_integrated_particle(::MockSystem) = each_integrated_particle
             TrixiParticles.smoothing_length(::MockSystem, _) = eps()
 
-            function TrixiParticles.smoothing_kernel_grad_unsafe(::MockSystem,
-                                                                 pos_diff, distance,
-                                                                 particle)
-                return kernel_deriv * pos_diff / distance
+            function TrixiParticles.kernel_deriv_div_r_unsafe(::Val{:mock_kernel},
+                                                              distance, h)
+                return kernel_deriv / distance
             end
             TrixiParticles.compact_support(::MockSystem, ::MockSystem) = 1000.0
             function TrixiParticles.current_coords(system::MockSystem, particle)
@@ -104,7 +103,10 @@
                 dv_expected[:, particle[i]] = dv_particle_expected[i]
 
                 semi = DummySemidiscretization(parallelization_backend=backends[j])
-                TrixiParticles.interact_structure_structure!(dv, v_system, system, semi)
+                h = TrixiParticles.initial_smoothing_length(system)
+                TrixiParticles.interact_structure_structure!(dv, v_system, system, semi,
+                                                             Val(:mock_kernel), h,
+                                                             each_integrated_particle)
 
                 @test dv ≈ dv_expected
             end

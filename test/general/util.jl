@@ -66,6 +66,22 @@ end
     @test size(C) == (2, 2)
     @test typeof(similar(A)) == typeof(A)
 
+    @testset "Vector broadcasts" begin
+        a = TrixiParticles.ThreadedBroadcastArray(collect(1.0:5.0);
+                                                  parallelization_backend=PolyesterBackend())
+        ref = copy(parent(a))
+        x = range(2.0, 4.0; length=length(a))
+        a .= 2 .* a .+ x
+        ref .= 2 .* ref .+ x
+        @test parent(a) == ref
+
+        # The source overlaps the destination and must be copied before assignment.
+        a .= 2 .* view(parent(a), length(a):-1:1)
+        ref .= 2 .* view(ref, length(ref):-1:1)
+        @test parent(a) == ref
+        @test_throws DimensionMismatch a .= 2 .* ones(length(a) + 1)
+    end
+
     # Test that these operations all use the correct backend
     struct FailingBackend end
 

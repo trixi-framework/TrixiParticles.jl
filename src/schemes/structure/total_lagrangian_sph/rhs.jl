@@ -7,21 +7,21 @@ function interact!(dv, v_particle_system, u_particle_system,
     # Different structures do not interact with each other (yet)
     particle_system === neighbor_system || return dv
 
-    interact_structure_structure!(dv, v_particle_system, particle_system, semi;
-                                  eachparticle)
+    (; smoothing_kernel, smoothing_length) = particle_system
+    return interact_structure_structure!(dv, v_particle_system, particle_system, semi,
+                                         smoothing_kernel, smoothing_length, eachparticle)
 end
 
-# Function barrier without dispatch for unit testing
-@inline function interact_structure_structure!(dv, v_system, system, semi;
-                                               eachparticle=each_integrated_particle(system))
+# Pass the fixed smoothing length as a scalar argument so Julia 1.13 can hoist the
+# kernel factors out of the particle loop, as in `calc_deformation_grad!`.
+@noinline function interact_structure_structure!(dv, v_system, system, semi, kernel, h,
+                                                 eachparticle)
     (; penalty_force) = system
 
     # Everything here is done in the initial coordinates
     system_coords = initial_coordinates(system)
     neighborhood_search = get_neighborhood_search(system, semi)
     backend = semi.parallelization_backend
-
-    h = initial_smoothing_length(system)
 
     @threaded semi for particle in eachparticle
         # We are looping over the particles of `system`, so it is guaranteed
@@ -53,8 +53,7 @@ end
 
             # Now that we know that `distance` is not zero, we can safely call the unsafe
             # version of the kernel gradient to avoid redundant zero checks.
-            grad_kernel = smoothing_kernel_grad_unsafe(system, initial_pos_diff,
-                                                       initial_distance, particle)
+            grad_kernel = kernel_grad_unsafe(kernel, initial_pos_diff, initial_distance, h)
 
             rho_b = @inbounds system.material_density[neighbor]
             m_b = @inbounds system.mass[neighbor]
