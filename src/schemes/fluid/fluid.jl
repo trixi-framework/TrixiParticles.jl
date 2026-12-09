@@ -21,7 +21,9 @@ end
 end
 
 # Setters for particles that a callback activates or creates (e.g. particle refinement).
-# They are only defined for fluid systems.
+# They are only defined for fluid systems and have no general fallback for other systems
+# (calling them with another system type throws a `MethodError`).
+# The only exception is `set_particle_mass!`, which is also defined for `OpenBoundarySystem`.
 # WARNING!
 # Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
 # outside of callbacks.
@@ -49,7 +51,7 @@ end
 end
 
 # Unlike the setters above, this changes the system and not `v` or `u`.
-# Like them, it should only be used inside a callback.
+# Like them, it should only be used inside a callback and is defined for fluid systems only.
 @inline function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
     system.mass[particle] = mass
 
