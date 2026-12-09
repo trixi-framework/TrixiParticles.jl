@@ -45,22 +45,40 @@
         return ode.p.semi, v_ode, u_ode
     end
 
-    fluid_system = create_fluid_system()
-    semi, v_ode, u_ode = semidiscretize_systems(fluid_system)
+    # Each testset gets a fresh system, so that none depends on the state another left
+    function setup_system(; kwargs...)
+        fluid_system = create_fluid_system(; kwargs...)
+        semi, v_ode, u_ode = semidiscretize_systems(fluid_system)
 
-    (; target_spacing, is_fixed) = fluid_system.cache
+        return fluid_system, semi, v_ode, u_ode
+    end
+
     center = argmin(vec(sum(abs2, tank.fluid.coordinates .- [width / 2, height / 2],
                             dims=1)))
-    n_fluid = nparticles(fluid_system)
+    n_fluid = nparticles(tank.fluid)
 
     @testset "Initialization From Mass" begin
+        fluid_system, semi, v_ode, u_ode = setup_system()
+        (; target_spacing, is_fixed) = fluid_system.cache
         @test all(isapprox.(target_spacing, particle_spacing))
 
         # Without refinement, there is no refinement cache
         @test isempty(TrixiParticles.create_cache_refinement(tank.fluid, nothing))
+
+        # The initial target spacing keeps the element type
+        ic32 = InitialCondition(; coordinates=Float32.(tank.fluid.coordinates),
+                                density=1000.0f0, mass=fill(1.0f0, nparticles(tank.fluid)))
+        refinement32 = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05f0,
+                                                         min_spacing=0.01f0,
+                                                         max_spacing=0.1f0,
+                                                         reference_density=1000.0f0)
+        cache32 = TrixiParticles.create_cache_refinement(ic32, refinement32)
+        @test eltype(cache32.target_spacing) == Float32
     end
 
     @testset "Uniform Spacing" begin
+        fluid_system, semi, v_ode, u_ode = setup_system()
+        (; target_spacing, is_fixed) = fluid_system.cache
         fill!(is_fixed, false)
         target_spacing .= particle_spacing
 
@@ -71,6 +89,8 @@
     end
 
     @testset "Coarsening of an Unfixed Region" begin
+        fluid_system, semi, v_ode, u_ode = setup_system()
+        (; target_spacing, is_fixed) = fluid_system.cache
         fill!(is_fixed, false)
         target_spacing .= min_spacing
 
@@ -81,6 +101,8 @@
     end
 
     @testset "Persistent Graded Band" begin
+        fluid_system, semi, v_ode, u_ode = setup_system()
+        (; target_spacing, is_fixed) = fluid_system.cache
         # Fix a strip of fine particles at the left, like the particles next to a boundary
         fixed_strip = tank.fluid.coordinates[1, :] .< 0.3
         n_fixed = count(fixed_strip)
@@ -109,6 +131,8 @@
     end
 
     @testset "Geometric Mean" begin
+        fluid_system, semi, v_ode, u_ode = setup_system()
+        (; target_spacing, is_fixed) = fluid_system.cache
         # Neighbors with 0.1 and the center with 0.05: ratio 2 > C_r^3,
         # so the geometric mean of the neighborhood is used.
         fill!(is_fixed, false)
@@ -125,7 +149,7 @@
         @test min_spacing < spacing_avg < particle_spacing
 
         # With `n` neighbors (including the center), the geometric mean is
-        # `0.1 * 0.5^(1 / n)`, which is smaller than the arithmetic mean `0.1 - 0.05 / n`
+        # `0.1 * 0.5^(1 / n)`, which is smaller than the arithmetic mean `0.1 - 0.05 / n`.
         @test spacing_avg ≈ particle_spacing * (min_spacing / particle_spacing)^(1 / n)
         @test spacing_avg < particle_spacing - (particle_spacing - min_spacing) / n
 
@@ -138,8 +162,7 @@
     end
 
     @testset "Inactive Particles Are Skipped" begin
-        fluid_system = create_fluid_system(buffer_size=2)
-        semi, v_ode, u_ode = semidiscretize_systems(fluid_system)
+        fluid_system, semi, v_ode, u_ode = setup_system(buffer_size=2)
         (; target_spacing, is_fixed) = fluid_system.cache
         inactive = (n_fluid + 1):(n_fluid + 2)
 
@@ -163,8 +186,7 @@
     end
 
     @testset "Resizing Keeps the Target Spacing" begin
-        fluid_system = create_fluid_system(buffer_size=2)
-        semi, v_ode, u_ode = semidiscretize_systems(fluid_system)
+        fluid_system, semi, v_ode, u_ode = setup_system(buffer_size=2)
         (; target_spacing, target_spacing_tmp, is_fixed) = fluid_system.cache
         target_spacing .= min_spacing
         n_old = nparticles(fluid_system)
