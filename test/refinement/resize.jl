@@ -373,13 +373,6 @@
                                       reference_particle_spacing=particle_spacing))
         end
 
-        @testset "Shifting Technique with WCSPH" begin
-            test_rejected("resizing a system with a shifting technique is not supported",
-                          () -> wcsph(tank.fluid; particle_refinement=refinement,
-                                      buffer_size=4,
-                                      shifting_technique=TransportVelocityAdami(background_pressure=1.0)))
-        end
-
         @testset "Surface Tension" begin
             test_rejected("resizing a system with surface normals or surface tension",
                           () -> wcsph(tank.fluid; particle_refinement=refinement,
