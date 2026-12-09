@@ -65,7 +65,97 @@
                                                        max_spacing=particle_spacing,
                                                        reference_density=density)
 
-        @test refinement.criteria == (TrixiParticles.SpatialRefinementCriterion(),)
+        @test refinement.refinement_criteria ==
+              (TrixiParticles.SpatialRefinementCriterion(),)
+    end
+
+    @testset "Invalid Criteria" begin
+        kwargs = (; spacing_ratio=1.05, min_spacing=wall_spacing,
+                  max_spacing=particle_spacing, reference_density=density)
+
+        @test_throws ArgumentError TrixiParticles.ParticleRefinement(; kwargs...,
+                                                                     refinement_criteria=())
+        @test_throws ArgumentError TrixiParticles.ParticleRefinement(; kwargs...,
+                                                                     refinement_criteria=(1.0,))
+    end
+
+    @testset "Boundary Without Particle Spacing" begin
+        # An initial condition without a spacing stores `-1`
+        no_spacing = InitialCondition(; coordinates=tank.boundary.coordinates,
+                                      density=density, mass=tank.boundary.mass)
+        @test no_spacing.particle_spacing == -1
+
+        bad_boundary = WallBoundarySystem(no_spacing, boundary_model)
+        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                       min_spacing=wall_spacing,
+                                                       max_spacing=particle_spacing,
+                                                       reference_density=density,
+                                                       smoothing_length_factor=1.5)
+        fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, state_equation,
+                                                   density_calculator=SummationDensity(),
+                                                   particle_refinement=refinement)
+
+        @test_throws ArgumentError Semidiscretization(fluid_system, bad_boundary;
+                                                      neighborhood_search)
+    end
+
+    @testset "Two Walls With Different Spacings" begin
+        coarse_wall = InitialCondition(; coordinates=tank.boundary.coordinates,
+                                       density=density, mass=tank.boundary.mass,
+                                       particle_spacing=0.07)
+        coarse_system = WallBoundarySystem(coarse_wall, boundary_model)
+
+        # The result must not depend on the order of the systems
+        results = map(((coarse_system, boundary_system), (boundary_system, coarse_system))) do walls
+            refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                           min_spacing=wall_spacing,
+                                                           max_spacing=particle_spacing,
+                                                           reference_density=density,
+                                                           smoothing_length_factor=1.5)
+            fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                       smoothing_length, state_equation,
+                                                       density_calculator=SummationDensity(),
+                                                       particle_refinement=refinement)
+            semi = Semidiscretization(fluid_system, walls...; neighborhood_search)
+            ode = semidiscretize(semi, (0, 0))
+            v_ode, u_ode = ode.u0.x
+            TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode,
+                                                      ode.p.semi)
+            return copy(fluid_system.cache.target_spacing)
+        end
+
+        @test results[1] == results[2]
+        @test all(results[1][near_wall] .== wall_spacing)
+    end
+
+    @testset "Rigid Body Boundary" begin
+        # The spacing of a rigid body comes from its keyword, not from the initial
+        # condition, which stores `-1` here.
+        no_spacing = InitialCondition(; coordinates=tank.boundary.coordinates,
+                                      density=density, mass=tank.boundary.mass)
+        rigid_system = RigidBodySystem(no_spacing; boundary_model,
+                                       particle_spacing=wall_spacing)
+
+        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                       min_spacing=wall_spacing,
+                                                       max_spacing=particle_spacing,
+                                                       reference_density=density,
+                                                       smoothing_length_factor=1.5)
+        fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, state_equation,
+                                                   density_calculator=SummationDensity(),
+                                                   particle_refinement=refinement)
+        semi = Semidiscretization(fluid_system, rigid_system; neighborhood_search)
+        ode = semidiscretize(semi, (0, 0))
+        v_ode, u_ode = ode.u0.x
+        (; target_spacing, is_fixed) = fluid_system.cache
+
+        TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, ode.p.semi)
+
+        @test all(is_fixed[near_wall])
+        @test all(target_spacing[near_wall] .== wall_spacing)
+        @test !any(is_fixed[far_from_wall])
     end
 
     @testset "Spatial Criterion" begin
@@ -82,7 +172,7 @@
         @test all(target_spacing[far_from_wall] .== particle_spacing)
 
         # The spacing of the previous call is overwritten near boundaries
-        # and kept everywhere else
+        # and kept everywhere else.
         target_spacing .= 0.02
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
@@ -102,7 +192,7 @@
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
         # As in the code of Haftu et al., the solution criterion does not apply to
-        # particles near boundaries, so they keep the boundary spacing
+        # particles near boundaries, so they keep the boundary spacing.
         @test all(target_spacing[near_wall] .== wall_spacing)
 
         # All other particles take the target spacing and are fixed
@@ -110,7 +200,7 @@
         @test all(target_spacing[far_from_wall] .== target)
 
         # A finer spacing of the previous call is kept away from boundaries,
-        # but overwritten by the boundary spacing near boundaries
+        # but overwritten by the boundary spacing near boundaries.
         target_spacing .= 0.02
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
         @test all(target_spacing[far_from_wall] .== 0.02)
@@ -147,7 +237,7 @@
 
     @testset "Multiple Solution Criteria" begin
         # The criterion for the particles with `x < 0.5` requests `max_spacing`,
-        # so it is only active for the particles with `x >= 0.5`
+        # so it is only active for the particles with `x >= 0.5`.
         region_criterion = TrixiParticles.SolutionRefinementCriterion((system, particle,
                                                                        v, u,
                                                                        semi) -> u[1,

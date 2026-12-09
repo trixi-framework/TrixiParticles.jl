@@ -3,6 +3,9 @@
 # The target spacing persists between refinement calls, so the new spacing is computed from
 # the spacing of the previous call. This way, the refinement band around the fixed particles
 # grows by one neighborhood per call.
+# Coarsening up to `max_spacing` can exceed the initial spacing, which cuts the support of
+# a particle at the search radius. The search radius follows `max_smoothing_length` (#1389),
+# and `check_refinement_search_radii` warns otherwise.
 @inline update_target_spacing!(system, v_ode, u_ode, semi) = system
 
 @inline function update_target_spacing!(system::AbstractFluidSystem, v_ode, u_ode, semi)
@@ -45,9 +48,14 @@ end
     # Without neighbors, the spacing is not changed
     n_neighbors == 0 && return system.cache.target_spacing[particle]
 
-    # In a uniform neighborhood, the spacing increases by `spacing_ratio` up to the global
-    # `max_spacing`. Otherwise, a uniform region could never coarsen.
-    if spacing_max / spacing_min < spacing_ratio^3
+    # A neighborhood counts as uniform if its largest spacing is less than
+    # `spacing_ratio^3` times its smallest spacing. The cube is taken from the code of
+    # Haftu et al. (`UpdateSpacing` in `adapt.py` of `asph_motion`: `smax / smin < cr^3`).
+    # It is a heuristic of that code and not derived in the paper or from the smoothing
+    # length. In a uniform neighborhood, the spacing increases by `spacing_ratio` up to
+    # the global `max_spacing`. Otherwise, a uniform region could never coarsen.
+    uniformity_threshold = spacing_ratio^3
+    if spacing_max / spacing_min < uniformity_threshold
         return min(max_spacing, spacing_ratio * spacing_min)
     end
 
@@ -66,12 +74,17 @@ end
                              smoothing_length(system, particle))
     neighborhood_search = get_neighborhood_search(system, semi)
 
-    # Minimum, maximum, sum of the logarithms and number of neighbors
+    # The reduction tuple holds, by position:
+    # 1. the minimum spacing, 2. the maximum spacing,
+    # 3. the sum of the logarithms of the spacings, 4. the number of neighbors.
     init = (typemax(ELTYPE), zero(ELTYPE), zero(ELTYPE), 0)
-    op(a, b) = (min(a[1], b[1]), max(a[2], b[2]), a[3] + b[3], a[4] + b[4])
+    combine_neighborhood_spacings(a,
+                                  b) = (min(a[1], b[1]), max(a[2], b[2]),
+                                        a[3] + b[3], a[4] + b[4])
 
     spacing_min, spacing_max, log_spacing_sum,
-    n_neighbors = mapreduce_neighbor(op, system_coords, system_coords,
+    n_neighbors = mapreduce_neighbor(combine_neighborhood_spacings, system_coords,
+                                     system_coords,
                                      neighborhood_search, semi.parallelization_backend,
                                      particle; init) do particle, neighbor, _, distance
         distance > radius && return init
