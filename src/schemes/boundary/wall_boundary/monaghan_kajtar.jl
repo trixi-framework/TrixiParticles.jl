@@ -89,13 +89,14 @@ end
 @fastpow @inline function boundary_kernel(r, h)
     q = r / h
 
-    # TODO The neighborhood search fluid->boundary should use this search distance
-    if q >= 2
-        return zero(eltype(r))
-    end
+    # (Monaghan, Kajtar, 2009, Section 4): The kernel should be normalized to 1.77 for q=0.
+    kernel = (177 // 100) // 32 * (1 + 5 // 2 * q + 2 * q^2) * (2 - q)^5
 
-    # (Monaghan, Kajtar, 2009, Section 4): The kernel should be normalized to 1.77 for q=0
-    return (177 // 100) // 32 * (1 + 5 // 2 * q + 2 * q^2) * (2 - q)^5
+    # TODO The neighborhood search fluid->boundary should use this search distance.
+    #
+    # Instead of a branch, the kernel is set to zero outside of its support.
+    # This allows SIMD vectorization.
+    return ifelse(q < 2, kernel, zero(kernel))
 end
 
 @inline function current_density(v,

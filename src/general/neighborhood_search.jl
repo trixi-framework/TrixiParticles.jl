@@ -76,20 +76,46 @@ end
 # Loop over all particles in `points` and call `f(particle, neighbors)`, where `neighbors`
 # can be passed to `mapreduce_neighbor(f, op, neighbors; init)` to loop over all neighbors
 # of `particle` within the search radius.
+# With `simd=Val(true)`, the neighbor loop might be SIMD-vectorized on CPUs.
+# Then, the function passed to `mapreduce_neighbor` is called with the values of several
+# neighbors at once (`PointNeighbors.Lanes`), so it must be generic over `Real` and must
+# not contain branches. It is also evaluated for particles that are not neighbors, so it
+# must not have side effects (see `PointNeighbors.foreach_point`).
+# Therefore, the default is no SIMD unless manually activated for specific loops.
 @inline function foreach_point(f, system_coords, neighbor_coords, neighborhood_search,
-                               backend; points)
+                               backend; points, simd=Val(false))
     PointNeighbors.foreach_point(f, system_coords, neighbor_coords, neighborhood_search;
-                                 points, parallelization_backend=backend)
+                                 points, parallelization_backend=backend, simd)
 end
 
 @inline function foreach_point(f, system_coords, neighbor_coords, neighborhood_search,
-                               backend::KernelAbstractions.GPU; points)
+                               backend::KernelAbstractions.GPU; points, simd=Val(false))
     # On GPUs, remove all bounds checks for maximum performance.
     # Note that this is not safe if the neighborhood search was not initialized correctly.
     # For example, this is unsafe when benchmarking `interact!` with the wrong NHS.
+    # SIMD vectorization is only used on CPUs.
     PointNeighbors.foreach_point_unsafe(f, system_coords, neighbor_coords,
                                         neighborhood_search;
                                         points, parallelization_backend=backend)
+end
+
+# With `simd=Val(true)`, the neighbor loop of PointNeighbors.jl indexes the arrays of the
+# neighbor system with the indices of several neighbors (`PointNeighbors.LaneIndices`)
+# and expects `PointNeighbors.Lanes` with the values of all these neighbors.
+# The wrapped integration arrays are `PtrArray`s, which need a method for these indices.
+@inline function Base.getindex(A::PtrArray{<:Any, 2}, i::Int,
+                               neighbor::PointNeighbors.LaneIndices)
+    @boundscheck checkbounds(A, i, neighbor)
+    return PointNeighbors.unsafe_gather_lanes(pointer(A) + sizeof(eltype(A)) * (i - 1),
+                                              Int(stride(A, 2)), neighbor)
+end
+
+# Rows of the wrapped integration arrays, like the density `view(v, size(v, 1), :)`
+# of `current_density`, are one-dimensional `PtrArray`s with a stride.
+@inline function Base.getindex(A::PtrArray{<:Any, 1},
+                               neighbor::PointNeighbors.LaneIndices)
+    @boundscheck checkbounds(A, neighbor)
+    return PointNeighbors.unsafe_gather_lanes(pointer(A), Int(stride(A, 1)), neighbor)
 end
 
 @inline function mapreduce_neighbor(f, op, neighbors; init)

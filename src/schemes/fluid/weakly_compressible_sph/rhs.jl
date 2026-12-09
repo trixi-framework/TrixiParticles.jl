@@ -17,8 +17,10 @@ function interact!(dv, v_particle_system, u_particle_system,
     backend = semi.parallelization_backend
 
     # Loop over all particles. `neighbors` is used below to loop over all neighbors.
+    # The neighbor loop below is branch-free and has no side effects,
+    # so it can be SIMD-vectorized on CPUs.
     foreach_point(system_coords, neighbor_system_coords, neighborhood_search, backend;
-                  points=eachparticle) do particle, neighbors
+                  points=eachparticle, simd=Val(true)) do particle, neighbors
         # We are looping over the particles of `particle_system`, so it is guaranteed
         # that `particle` is in bounds of `particle_system`.
         m_a = @inbounds hydrodynamic_mass(particle_system, particle)
