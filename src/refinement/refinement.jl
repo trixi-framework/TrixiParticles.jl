@@ -19,8 +19,8 @@ struct ParticleRefinement{ELTYPE, RC, SP, SC}
     # that corresponds to the target spacing of the particle (see `reference_mass`)
     max_mass_factor::ELTYPE
     min_mass_factor::ELTYPE # Merge limit after splitting, see `merge_particles!`
-    refinement_shifting::SC # Shifting after splitting and merging, see `shift_particles!`
-    n_startup_rounds::Int   # Number of refinement rounds in `refinement_startup!`
+    refinement_shifting::SC     # Shifting after splitting and merging, see `shift_particles!`
+    n_startup_rounds::Int    # Number of refinement rounds in `refinement_startup!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
