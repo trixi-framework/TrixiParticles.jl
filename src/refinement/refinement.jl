@@ -30,7 +30,7 @@ Adaptive particle refinement for fluid systems following
 [Haftu et al. (2022)](@cite Haftu2022), to be passed as `particle_refinement` to an
 [`EntropicallyDampedSPHSystem`](@ref) or a [`WeaklyCompressibleSPHSystem`](@ref).
 
-Every particle has a target spacing between `min_spacing` and `max_spacing`.
+Every particle has a target spacing of at most `max_spacing`.
 The refinement criteria set the target spacing in some regions, and the target spacing of
 all other particles is graded from there (Alg. 1 and 4 in Haftu et al.).
 Particles that are too heavy for their target spacing are split, and light particles are
@@ -47,7 +47,10 @@ The fluid system needs a `buffer_size`, since splitting activates buffer particl
                              particles. The target spacing of a particle in a uniform
                              region grows by this factor per refinement call, up to
                              `max_spacing`.
-- `min_spacing`:             Smallest target spacing.
+- `min_spacing`:             Smallest spacing the simulation is meant to resolve. It is only
+                             used for the default `n_startup_rounds`; the target spacing is
+                             not limited by it, so a refinement criterion can request a
+                             smaller spacing.
 - `max_spacing`:             Largest target spacing.
 - `reference_density`:       Density that relates the mass of a particle to its spacing.
 - `smoothing_length_factor`: Ratio between smoothing length and particle spacing.
@@ -260,6 +263,39 @@ function refinement_startup!(semi, v_ode, u_ode, n_rounds)
     end
 
     return semi
+end
+
+function Base.show(io::IO, refinement::ParticleRefinement)
+    @nospecialize refinement # reduce precompilation time
+
+    (; spacing_ratio, min_spacing, max_spacing) = refinement
+    print(io, "ParticleRefinement(spacing_ratio=", spacing_ratio,
+          ", min_spacing=", min_spacing, ", max_spacing=", max_spacing, ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", refinement::ParticleRefinement)
+    @nospecialize refinement # reduce precompilation time
+
+    if get(io, :compact, false)
+        show(io, refinement)
+    else
+        setup = [
+            "spacing ratio" => refinement.spacing_ratio,
+            "min spacing" => refinement.min_spacing,
+            "max spacing" => refinement.max_spacing,
+            "smoothing length factor" => refinement.smoothing_length_factor,
+            "reference density" => refinement.reference_density,
+            "refinement criteria" => join(map(c -> nameof(typeof(c)),
+                                              refinement.refinement_criteria),
+                                          ", "),
+            "splitting pattern" => nameof(typeof(refinement.splitting_pattern)),
+            "max mass factor" => refinement.max_mass_factor,
+            "min mass factor" => refinement.min_mass_factor,
+            "shifting technique" => refinement.shifting_technique,
+            "#startup rounds" => refinement.n_startup_rounds
+        ]
+        summary_box(io, "ParticleRefinement", setup)
+    end
 end
 
 # Convert all values to the element type of the fluid system. Otherwise, a `Float64`
