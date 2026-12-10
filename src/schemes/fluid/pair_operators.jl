@@ -59,6 +59,38 @@
     return dv_particle
 end
 
+@inline function momentum_gradients(mode, system, neighbor_system, d, r, a, b, threshold)
+    return local_smoothing_kernel_grad_unsafe(mode, system, d, r, a, threshold), nothing
+end
+
+@inline function momentum_gradients(mode, system::AbstractFluidSystem,
+                                    neighbor_system::AbstractFluidSystem, d, r, a, b,
+                                    threshold)
+    corr = system_correction(system)
+    h = smoothing_length(system, a)
+    kernel = system_smoothing_kernel(system)
+    if corr isa Union{GradientCorrection, MixedKernelGradientCorrection} &&
+       typeof(corr) === typeof(system_correction(neighbor_system)) &&
+       kernel === system_smoothing_kernel(neighbor_system) &&
+       h == smoothing_length(neighbor_system, b) &&
+       r < compact_support(kernel, h)
+        # ∇_b W = -∇_a W for the shared *radial* kernel, not for the
+        # corrected gradients. Apply each endpoint's own correction to it.
+        g = r < almostzero(h) ? zero(d) : kernel_grad_unsafe(kernel, d, r, h)
+        if corr isa MixedKernelGradientCorrection
+            w = kernel_unsafe(kernel, r, h)
+            ga = (g - w * dw_gamma(system, a)) / kernel_correction_coefficient(system, a)
+            gb = (-g - w * dw_gamma(neighbor_system, b)) /
+                 kernel_correction_coefficient(neighbor_system, b)
+        else
+            ga, gb = g, -g
+        end
+        return correction_matrix(system, a) * ga, correction_matrix(neighbor_system, b) *
+                                                  gb
+    end
+    return local_smoothing_kernel_grad_unsafe(mode, system, d, r, a, threshold), nothing
+end
+
 @inline function average_pressure(system::Union{WeaklyCompressibleSPHSystem,
                                                 ImplicitIncompressibleSPHSystem}, particle)
     return zero(eltype(system))
