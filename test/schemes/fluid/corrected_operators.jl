@@ -151,9 +151,10 @@
     @testset "Viscous momentum with asymmetric gradients" begin
         for dim in (2, 3),
             correction in (nothing, KernelCorrection(), GradientCorrection(),
-            BlendedGradientCorrection(0.5), MixedKernelGradientCorrection()),
+             BlendedGradientCorrection(0.5), MixedKernelGradientCorrection()),
             viscosity in (ViscosityAdami(nu=0.01), ViscosityMorris(nu=0.01),
-            ArtificialViscosityMonaghan(alpha=0.1))
+             ArtificialViscosityMonaghan(alpha=0.1))
+
             shape = RectangularShape(0.1, ntuple(_ -> 4, dim), ntuple(_ -> 0.0, dim);
                                      density=1.0)
             coordinates = copy(shape.coordinates)
@@ -173,6 +174,31 @@
             @test norm(vec(sum(forces; dims=2))) < 5e-13scale
             @test all(isfinite, dv)
         end
+    end
+
+    @testset "Viscosity reuses the supplied neighbor gradient" begin
+        ic = RectangularShape(0.1, (3, 3), (0.0, 0.0); density=1.0, velocity=x -> x)
+        setup = discretize(edac(ic; correction=GradientCorrection(),
+                                viscosity=ViscosityMorris(nu=0.01)))
+        TP.update_systems_and_nhs(setup.v, setup.u, setup.semi, 0.0)
+        system = only(setup.semi.systems)
+        a, b = 1, 2
+        d = SVector{2}(ic.coordinates[:, a] - ic.coordinates[:, b])
+        r = norm(d)
+        ga = TP.smoothing_kernel_grad(system, d, r, a)
+        gb = TP.smoothing_kernel_grad(system, -d, r, b)
+        va, vb = SVector{2}(ic.velocity[:, a]), SVector{2}(ic.velocity[:, b])
+        pair(other) = TP.momentum_viscosity(zero(ga), other, system, system, ic.velocity,
+                                            ic.velocity, a, b, d, r, system.sound_speed,
+                                            ic.mass[a], ic.mass[b], ic.density[a],
+                                            ic.density[b], va, vb, ga, 1)
+
+        reference = pair(nothing)
+        @test !iszero(reference)
+        # Changing the neighbor's cache must affect only the recomputing path.
+        system.cache.correction_matrix[:, :, b] .= 0
+        @test pair(gb) ≈ reference
+        @test !isapprox(pair(nothing), reference)
     end
 
     @testset "Viscous pairs with only one corrected endpoint" begin
