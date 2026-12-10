@@ -52,9 +52,10 @@ moving the particles changes the density directly; the continuity-equation terms
 [`ConsistentShiftingSun2019`](@ref) only apply to [`ContinuityDensity`](@ref). In the
 Taylor–Green vortex, an aligned lattice produced a transient under strain; a relaxed
 start reduced it. Even on the relaxed cloud, the WCSPH pressure response made the
-physical velocity compensate the compressive part of the shift. Projecting the shift
-with `density_neutral_iterations` reduces its contribution to the rate of the raw
-density sum. The benchmark results below use the **physical** velocity for all methods.
+physical velocity compensate the compressive part of the shift. The study also tests an
+experimental projection that reduces the shift's contribution to the raw density rate.
+It is a validation control, not a `ConsistentShiftingSun2019` option. The results below
+use the **physical** velocity for all methods.
 
 ## Taylor–Green and shear-wave results compared
 

@@ -3,6 +3,9 @@ using LinearAlgebra: dot
 if !isdefined(@__MODULE__, :tgv_relax!)
     include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
 end
+if !isdefined(@__MODULE__, :ProjectedSunStudy)
+    include(joinpath(validation_dir(), "general", "projected_sun.jl"))
+end
 
 function tgv_initial_condition(n, distribution, seed, c)
     dx = 1.0 / n

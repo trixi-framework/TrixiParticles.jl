@@ -426,10 +426,10 @@ density's divergence is not gradient-corrected and has a zeroth-order error unde
 on such a cloud (see the shear test above). Whether this limits the smooth error on finer
 grids is untested.
 
-#### Fix: density-neutral shifting
+#### Experiment: density-neutral shifting
 
-`ParticleShiftingTechnique(; density_neutral_iterations=k)` (and `ConsistentShiftingSun2019`)
-approximates the smallest mass-weighted change of `δv` that leaves the **raw** summed
+The [validation-only projection](../general/projected_sun.jl) wraps standard Sun shifting
+to approximate the smallest mass-weighted change of `δv` that leaves the **raw** summed
 density unchanged to first order. The projection equations are
 
 ```math
@@ -438,9 +438,9 @@ density unchanged to first order. The projection equations are
 ```
 
 solved with `k` Jacobi-preconditioned conjugate-gradient iterations at every update of `δv`.
-It only acts on systems with `SummationDensity`. Unit tests check `R` against a finite
+It only acts on systems with `SummationDensity`. Validation tests check `R` against a finite
 difference of the summed density, with and without walls, and the converged projection.
-Set `density_neutral_iterations=k` in the runner to pass it to the shifting technique.
+Set `density_neutral_iterations=k` in the Taylor–Green runner (`0` selects standard Sun).
 
 With `k = 5` and the default fixed shifting speed and `c = 10`:
 

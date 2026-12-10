@@ -37,8 +37,7 @@ rate_prepared = false # prepare the initial velocity for the continuum pressure 
 reference_fit_order = nothing # validation-only replacement for the Shepard denominator
 reference_fit_direction = :inverse
 reference_fit_adaptive = false
-# Passed to `ConsistentShiftingSun2019`: remove the part of the shifting velocity that
-# changes a summed density with this many CG iterations (0 = standard shifting).
+# Validation control: project the Sun shift with this many CG iterations (0 = standard Sun).
 density_neutral_iterations = 0
 audit_pressure_force = false # compare exact and EOS pressure on the same states
 audit_shifting = false # relate the velocity error to the shifting velocity
@@ -277,8 +276,8 @@ for formulation in formulations, n in sort(collect(resolutions)), (method, dc, g
     elseif shift_model == :adami
         TransportVelocityAdami(background_pressure=transport_pressure_ratio * c^2)
     elseif !iszero(applied_shifting_speed)
-        ConsistentShiftingSun2019(; sound_speed_factor=applied_shifting_speed / c,
-                                  density_neutral_iterations)
+        sun = ConsistentShiftingSun2019(sound_speed_factor=applied_shifting_speed / c)
+        ProjectedSunStudy.projected_sun(sun, density_neutral_iterations)
     end
     sample_times = tgv_sample_times(t_end, c, n_intervals)
     dt_cap = dt_scale * min(h / (4 * (c + 1)), h^2 * reynolds_number / 8)

@@ -25,7 +25,8 @@ function rotating_core_run(n, method, ic, c, stop, step_factor)
     elseif method === :global_sun
         ConsistentShiftingSun2019(sound_speed_factor=(64 / n) / c)
     elseif method === :projected_sun
-        ConsistentShiftingSun2019(sound_speed_factor=1 / c, density_neutral_iterations=5)
+        ProjectedSunStudy.projected_sun(ConsistentShiftingSun2019(sound_speed_factor=1/c),
+                                        5)
     elseif method === :no_shift
         nothing
     else

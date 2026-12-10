@@ -6,6 +6,9 @@ using Statistics: quantile
 if !isdefined(@__MODULE__, :tgv_relax!)
     include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
 end
+if !isdefined(@__MODULE__, :ProjectedSunStudy)
+    include(joinpath(validation_dir(), "general", "projected_sun.jl"))
+end
 include(joinpath(validation_dir(), "general", "shepard_transport.jl"))
 if !isdefined(@__MODULE__, :shear_cases)
     include("methods.jl")
@@ -42,8 +45,8 @@ function shear_wave_problem(ic, method, nu, c, stop)
         ConsistentShiftingSun2019(strain_coefficient=shift === :strain_c36 ? 3.6 : :auto)
     else
         iterations = shift === :projection5 ? 5 : shift === :projection2 ? 2 : 0
-        ConsistentShiftingSun2019(sound_speed_factor=1/c,
-                                  density_neutral_iterations=iterations)
+        ProjectedSunStudy.projected_sun(ConsistentShiftingSun2019(sound_speed_factor=1/c),
+                                        iterations)
     end
     common = (; smoothing_kernel=WendlandC6Kernel{2}(),
               smoothing_length=2.5 * ic.particle_spacing,
@@ -158,10 +161,7 @@ function shear_wave_state(system, v_ode, u_ode, semi, t, nu, c, method, probe_co
                 for k in probe_counts
                     copyto!(system.cache.delta_v, original)
                     if k > 0
-                        model = ConsistentShiftingSun2019(sound_speed_factor=1/c,
-                                                          density_neutral_iterations=k)
-                        TP.project_summation_density_shift!(system, model, u, v_ode, u_ode,
-                                                            semi)
+                        ProjectedSunStudy.project!(system, k, u, v_ode, u_ode, semi)
                     end
                     candidate = shift()
                     audit = rates(candidate)

@@ -304,7 +304,8 @@ end
     @test summary.shifting_speed ≈ [1.0, 0.5]
     @test summary.density_neutral_iterations == [2, 2]
     @test summary.compressibility_estimate[2] < summary.compressibility_estimate[1]
-    @test fluid_system.shifting_technique.density_neutral_iterations == 2
+    @test fluid_system.shifting_technique isa ProjectedSunStudy.ProjectedSun
+    @test fluid_system.shifting_technique.iterations == 2
     # The solver uses the resolution's sound speed in the initial density and time step.
     @test fluid_system.state_equation.sound_speed ≈ 10sqrt(2)
     @test dt_max * (10sqrt(2) + 1) / smoothing_length <= 0.25 + eps()

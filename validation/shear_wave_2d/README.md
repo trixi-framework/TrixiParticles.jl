@@ -26,7 +26,7 @@ masses. All use one-pass Shepard summation density and gradient correction:
 |:--|:--|:--|
 | `:sun` | WCSPH | Standard Sun, speed 1 |
 | `:auto` | WCSPH | Local pair-separation speed (`strain_coefficient=:auto`) |
-| `:projected` | WCSPH | Sun, speed 1, five density-neutral projection iterations |
+| `:projected` | WCSPH | Sun, speed 1, five iterations of the [validation-only projection](../general/projected_sun.jl) |
 | `:edac` | EDAC, `α=0.5` | Standard Sun, speed 1 |
 
 ## Run and plot
