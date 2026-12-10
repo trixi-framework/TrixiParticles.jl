@@ -212,18 +212,15 @@ end
 
 # === Neighborhood search creation ===
 function create_neighborhood_search(neighborhood_search, system, neighbor)
-    # Pair-local lists also need capacity for the query particles.
-    n_points = PointNeighbors.requires_update(neighborhood_search)[1] ?
-               max(nparticles(system), nparticles(neighbor)) : nparticles(neighbor)
     return copy_neighborhood_search(neighborhood_search, compact_support(system, neighbor),
-                                    n_points)
+                                    nparticles(system), nparticles(neighbor))
 end
 
 function create_neighborhood_search(neighborhood_search, system::TotalLagrangianSPHSystem,
                                     neighbor::TotalLagrangianSPHSystem)
     # TLSPH self-interaction is using a specialized neighborhood search
     return copy_neighborhood_search(neighborhood_search, zero(eltype(system)),
-                                    nparticles(neighbor))
+                                    nparticles(system), nparticles(neighbor))
 end
 
 # === Neighborhood search handlers ===
@@ -329,9 +326,8 @@ function PairsNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, system
         radius = hydrodynamic_support(system)
         return map(systems) do neighbor
             uses_regular_hydrodynamic_search(neighbor) && return nothing
-            n_points = PointNeighbors.requires_update(neighborhood_search)[1] ?
-                       max(nparticles(system), nparticles(neighbor)) : nparticles(neighbor)
-            return copy_neighborhood_search(neighborhood_search, radius, n_points)
+            return copy_neighborhood_search(neighborhood_search, radius,
+                                            nparticles(system), nparticles(neighbor))
         end
     end
 
@@ -425,7 +421,8 @@ function SharedNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, syste
         end
     end
 
-    searches = [[copy_neighborhood_search(neighborhood_search, search_radius,
+    # Shared searches do not store query points.
+    searches = [[copy_neighborhood_search(neighborhood_search, search_radius, 0,
                                           nparticles(neighbor))
                  for search_radius in search_radii[neighbor_index]]
                 for (neighbor_index, neighbor) in pairs(systems)]

@@ -33,6 +33,36 @@
     @test all(isfinite, buffered.system.cache.density)
 end
 
+@testset "One-pass Shepard retains the summation bias on a stretched lattice" begin
+    n = 12
+    dx = 1 / n
+    stretch = 1.5
+    ic = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0)
+    ic.coordinates[2, :] .*= stretch
+    ic.mass .*= stretch # true density is still one
+    box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[1.0, stretch])
+    eos = StateEquationCole(sound_speed=10.0, reference_density=1.0, exponent=1)
+
+    function density_on_lattice(correction)
+        fluid = WeaklyCompressibleSPHSystem(ic; state_equation=eos,
+                                            density_calculator=SummationDensity(),
+                                            density_correction=correction,
+                                            smoothing_kernel=WendlandC6Kernel{2}(),
+                                            smoothing_length=1.25dx)
+        semi = Semidiscretization(fluid; parallelization_backend=SerialBackend(),
+                                  neighborhood_search=GridNeighborhoodSearch{2}(;
+                                                                                periodic_box=box))
+        problem = semidiscretize(semi, (0.0, 0.1); reset_threads=false)
+        v, u = problem.u0.x
+        TrixiParticles.kick!(similar(v), v, u, problem.p, 0.0)
+        return only(problem.p.semi.systems).cache.density
+    end
+
+    raw = density_on_lattice(nothing)
+    @test abs(first(raw) - 1) > 1e-3
+    @test density_on_lattice(ShepardKernelCorrection()) ≈ raw atol=1e-13
+end
+
 @testset "Shepard partition of unity" begin
     # Verify that the Shepard coefficient reproduces a constant density field exactly:
     # the uncorrected kernel sum (numerator) divided by the Shepard coefficient

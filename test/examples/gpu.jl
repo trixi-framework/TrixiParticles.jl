@@ -1263,17 +1263,26 @@ end
                                               resolution, semi_new, semi_new.systems[1],
                                               sol; cut_off_bnd=false)
 
+                # The grid includes both endpoints and has a spacing of 1/3.
+                # The final row (y = 1) has no fluid neighbors and is filtered out.
+                @test Array(result.point_coords) ==
+                      [repeat(Float32[0 1/3 2/3 1], 1, 3);
+                       repeat(Float32[0 1/3 2/3]; inner=(1, 4))]
+
                 @test isapprox(Array(result.computed_density),
-                               Float32[250.47523, 500.98248, 500.49924, 253.77109,
-                                       500.0491, 1000.0818, 999.6527, 503.08704])
+                               Float32[250.47525, 501.22223, 501.06735, 499.5823,
+                                       500.40146, 1001.55566, 1001.35675, 999.5877,
+                                       49.333206, 98.78523, 98.75102, 98.21257])
 
                 @test isapprox(Array(result.density),
-                               Float32[1002.2373, 1002.22516, 1001.4339, 999.3567,
-                                       1000.8318, 1000.80237, 1000.3408, 999.92017])
+                               Float32[1002.2373, 1002.2349, 1001.9582, 1000.22644,
+                                       1001.0947, 1001.0719, 1000.84204, 999.9016,
+                                       1000.2489, 1000.205, 1000.1427, 999.9372])
 
                 @test isapprox(Array(result.pressure),
-                               Float32[5267.867, 5239.2466, 3376.045, -1514.4237,
-                                       1958.2637, 1888.739, 802.3146, -187.81871])
+                               Float32[5267.8633, 5261.755, 4610.3394, 533.03345,
+                                       2577.3257, 2523.8118, 1982.352, -232.02155,
+                                       585.8802, 482.3406, 335.7341, -147.98566])
             end
         end
     end

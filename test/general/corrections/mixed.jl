@@ -58,4 +58,5 @@
                                            gradient_correction=MixedKernelGradientCorrection())
     @test eltype(boundary.cache.dw_gamma) == Float32
     @test eltype(boundary.cache.correction_matrix) == Float32
+    @test eltype(boundary.cache.weighted_displacement) == Float32
 end
