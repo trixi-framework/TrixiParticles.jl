@@ -748,7 +748,8 @@ end
     sum_pressures = pressure_offset + fluid_pressure + dynamic_pressure_ +
                     hydrostatic_pressure
 
-    kernel_weight = smoothing_kernel(boundary_model, distance, particle)
+    kernel_weight = boundary_kernel_weight(boundary_model, system, neighbor_system,
+                                           distance, particle, neighbor)
 
     pressure[particle] += sum_pressures * kernel_weight
     cache.volume[particle] += kernel_weight
@@ -766,11 +767,35 @@ end
                                                       v, v_neighbor_system, particle,
                                                       neighbor, pos_diff, distance,
                                                       viscosity, cache, pressure)
-    kernel_weight = smoothing_kernel(boundary_model, distance, particle)
+    kernel_weight = boundary_kernel_weight(boundary_model, system, neighbor_system,
+                                           distance, particle, neighbor)
 
     cache.volume[particle] += kernel_weight
     interpolate_fluid_velocity!(cache, viscosity, neighbor_system, v_neighbor_system,
                                 kernel_weight, particle, neighbor)
+end
+
+@propagate_inbounds function boundary_kernel_weight(boundary_model, system, neighbor_system,
+                                                    distance, particle, neighbor)
+    return boundary_kernel_weight(Val(has_variable_smoothing_length(neighbor_system)),
+                                  boundary_model, system, neighbor_system,
+                                  distance, particle, neighbor)
+end
+
+@inline function boundary_kernel_weight(::Val{false}, boundary_model, system,
+                                        neighbor_system, distance, particle, neighbor)
+    return smoothing_kernel(boundary_model, distance, particle)
+end
+
+@propagate_inbounds function boundary_kernel_weight(::Val{true}, boundary_model, system,
+                                                    neighbor_system, distance, particle,
+                                                    neighbor)
+    # Eq. 19 in Haftu et al. (2022). The kernel is zero outside of the compact support,
+    # so pairs that are too far apart don't contribute.
+    h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+    h_wall_fluid = (h_a + h_b) / 2
+
+    return kernel(boundary_model.smoothing_kernel, distance, h_wall_fluid)
 end
 
 @inline function dynamic_pressure(boundary_density_calculator, v,

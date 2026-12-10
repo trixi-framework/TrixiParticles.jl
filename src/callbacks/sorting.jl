@@ -125,7 +125,6 @@ function sort_particles!(system::RequiresSortingSystem, v, u, nhs, semi)
     throw(ArgumentError("`SortingCallback` can only be used with a `GridNeighborhoodSearch`"))
 end
 
-# TODO: Sort also masses and particle spacings for variable smoothing lengths.
 function sort_particles!(system::RequiresSortingSystem, v, u,
                          nhs::GridNeighborhoodSearch, semi)
     cell_coords = allocate(semi.parallelization_backend, SVector{ndims(system), Int},
@@ -153,6 +152,40 @@ function sort_system!(system, v, u, perm, buffer::Nothing)
     system_velocity .= system_velocity[:, perm]
     system_pressure .= system_pressure[perm]
     system_density .= system_density[perm]
+    sort_mass_and_smoothing_length!(system, perm)
+    sort_target_spacing!(system, perm)
+
+    return system
+end
+
+# Masses can differ between particles, e.g. in the initial condition or with refinement.
+# The smoothing length only needs sorting when each particle has its own.
+@inline function sort_mass_and_smoothing_length!(system, perm)
+    system.mass .= system.mass[perm]
+
+    return sort_smoothing_length!(system, Val(has_variable_smoothing_length(system)), perm)
+end
+
+@inline sort_smoothing_length!(system, ::Val{false}, perm) = system
+
+function sort_smoothing_length!(system, ::Val{true}, perm)
+    h = smoothing_length(system)
+    h .= h[perm]
+
+    return system
+end
+
+# The target spacing persists between refinement calls.
+# All other refinement data is recomputed in every refinement call.
+@inline function sort_target_spacing!(system, perm)
+    return sort_target_spacing!(system, get_refinement(system), perm)
+end
+
+@inline sort_target_spacing!(system, ::Nothing, perm) = system
+
+function sort_target_spacing!(system, refinement, perm)
+    (; target_spacing) = system.cache
+    target_spacing .= target_spacing[perm]
 
     return system
 end

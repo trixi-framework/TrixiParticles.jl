@@ -20,6 +20,45 @@ end
     return v
 end
 
+# Setters for particles that a callback activates or creates (e.g. particle refinement).
+# They are only defined for fluid systems and have no general fallback for other systems
+# (calling them with another system type throws a `MethodError`).
+# The only exception is `set_particle_mass!`, which is also defined for `OpenBoundarySystem`.
+# WARNING!
+# Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
+# outside of callbacks.
+@propagate_inbounds function set_particle_velocity!(v, system::AbstractFluidSystem,
+                                                    particle, particle_velocity)
+    # Use `current_velocity` instead of indexing `v` directly, since `v` can contain
+    # additional rows (e.g., the density with `ContinuityDensity`).
+    velocity = current_velocity(v, system)
+
+    for dim in 1:ndims(system)
+        velocity[dim, particle] = particle_velocity[dim]
+    end
+
+    return v
+end
+
+@propagate_inbounds function set_particle_position!(u, system::AbstractFluidSystem,
+                                                    particle, position)
+    coordinates = current_coordinates(u, system)
+
+    for dim in 1:ndims(system)
+        coordinates[dim, particle] = position[dim]
+    end
+
+    return u
+end
+
+# Unlike the setters above, this changes the system and not `v` or `u`.
+# Like them, it should only be used inside a callback and is defined for fluid systems only.
+@propagate_inbounds function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
+    system.mass[particle] = mass
+
+    return system
+end
+
 function create_cache_density(initial_condition, ::SummationDensity)
     density = similar(initial_condition.density)
 
@@ -31,49 +70,123 @@ function create_cache_density(ic, ::ContinuityDensity)
     return (;)
 end
 
-function create_cache_refinement(initial_condition, ::Nothing, smoothing_length)
-    smoothing_length_factor = smoothing_length / initial_condition.particle_spacing
-    return (; smoothing_length, smoothing_length_factor)
+function resize_cache_density!(cache, ::SummationDensity, n, density)
+    resize_and_fill!(cache.density, n, density)
+
+    return cache
 end
 
-# TODO
-function create_cache_refinement(initial_condition, refinement, smoothing_length)
-    # TODO: If refinement is not `Nothing` and `correction` is not `Nothing`, then throw an error
-end
+# The density is stored in `v` and resized together with `v`
+resize_cache_density!(cache, ::ContinuityDensity, n, density) = cache
 
 @propagate_inbounds function hydrodynamic_mass(system::AbstractFluidSystem, particle)
     return system.mass[particle]
 end
 
-function smoothing_length(system::AbstractFluidSystem, particle)
-    return smoothing_length(system, system.particle_refinement, particle)
+@inline get_refinement(system::AbstractFluidSystem) = system.particle_refinement
+
+@inline function has_variable_smoothing_length(system::AbstractFluidSystem)
+    return !isnothing(get_refinement(system))
 end
 
-function smoothing_length(system::AbstractFluidSystem, ::Nothing, particle)
-    return system.cache.smoothing_length
+@inline function spacing_to_smoothing_length(system::AbstractFluidSystem, particle_spacing)
+    return spacing_to_smoothing_length(get_refinement(system), particle_spacing)
 end
 
-function initial_smoothing_length(system::AbstractFluidSystem)
-    return initial_smoothing_length(system, system.particle_refinement)
+# Kernel gradient shared by both particles of a pair.
+# Callers must skip pairs with (almost) zero distance (see `skip_zero_distance`).
+@propagate_inbounds function symmetric_kernel_grad(particle_system, neighbor_system,
+                                                   pos_diff, distance, particle, neighbor)
+    return symmetric_kernel_grad(Val(has_variable_smoothing_length(particle_system,
+                                                                   neighbor_system)),
+                                 particle_system, neighbor_system,
+                                 pos_diff, distance, particle, neighbor)
 end
 
-initial_smoothing_length(system, ::Nothing) = system.cache.smoothing_length
-
-function initial_smoothing_length(system, refinement)
-    # TODO
-    return system.cache.initial_smoothing_length_factor *
-           system.initial_condition.particle_spacing
+@propagate_inbounds function symmetric_kernel_grad(::Val{false}, particle_system,
+                                                   neighbor_system, pos_diff, distance,
+                                                   particle, neighbor)
+    # Callers skip zero distances, so we can use the unsafe version of the kernel gradient
+    # to avoid redundant zero checks.
+    return smoothing_kernel_grad_unsafe(particle_system, pos_diff, distance, particle)
 end
 
-@inline function particle_spacing(system::AbstractFluidSystem, particle)
-    return particle_spacing(system, system.particle_refinement, particle)
+# With variable smoothing lengths, the average of the gradients of both particles keeps
+# the pair interaction antisymmetric.
+@propagate_inbounds function symmetric_kernel_grad(::Val{true}, particle_system,
+                                                   neighbor_system, pos_diff, distance,
+                                                   particle, neighbor)
+    grad_kernel_a,
+    grad_kernel_b = pair_kernel_grads(particle_system, neighbor_system,
+                                      pos_diff, distance, particle, neighbor)
+
+    return (grad_kernel_a + grad_kernel_b) / 2
 end
 
-@inline particle_spacing(system, ::Nothing, _) = system.initial_condition.particle_spacing
+# The kernel gradients with the smoothing lengths of both particles of a pair.
+# The neighborhood search can return pairs outside of the compact support of either
+# particle, so we need the safe version, which is zero there.
+@propagate_inbounds function pair_kernel_grads(particle_system, neighbor_system,
+                                               pos_diff, distance, particle, neighbor)
+    kernel = system_smoothing_kernel(particle_system)
+    h_a, h_b = pair_smoothing_lengths(particle_system, neighbor_system, particle, neighbor)
 
-@inline function particle_spacing(system, refinement, particle)
-    (; smoothing_length_factor) = system.cache
-    return smoothing_length(system, particle) / smoothing_length_factor
+    return kernel_grad(kernel, pos_diff, distance, h_a),
+           kernel_grad(kernel, pos_diff, distance, h_b)
+end
+
+# Pressure acceleration of `particle` due to `neighbor`. With variable smoothing lengths,
+# each pressure is multiplied by the kernel gradient of its own particle,
+# `p_a ∇W(h_a) + p_b ∇W(h_b)` (Eq. 8 in Haftu et al.), instead of using `grad_kernel`.
+@propagate_inbounds function pressure_acceleration_variable_h(particle_system,
+                                                              neighbor_system,
+                                                              particle, neighbor,
+                                                              m_a, m_b, p_a, p_b,
+                                                              rho_a, rho_b, pos_diff,
+                                                              distance, grad_kernel,
+                                                              correction,
+                                                              grad_kernel_neighbor=nothing)
+    return pressure_acceleration_variable_h(Val(has_variable_smoothing_length(particle_system,
+                                                                              neighbor_system)),
+                                            particle_system, neighbor_system,
+                                            particle, neighbor, m_a, m_b, p_a, p_b,
+                                            rho_a, rho_b, pos_diff, distance,
+                                            grad_kernel, correction, grad_kernel_neighbor)
+end
+
+@propagate_inbounds function pressure_acceleration_variable_h(::Val{false},
+                                                              particle_system,
+                                                              neighbor_system,
+                                                              particle, neighbor,
+                                                              m_a, m_b, p_a, p_b,
+                                                              rho_a, rho_b, pos_diff,
+                                                              distance, grad_kernel,
+                                                              correction,
+                                                              grad_kernel_neighbor)
+    return pressure_acceleration(particle_system, neighbor_system, particle, neighbor,
+                                 m_a, m_b, p_a, p_b, rho_a, rho_b, pos_diff, distance,
+                                 grad_kernel, correction, grad_kernel_neighbor)
+end
+
+# Corrections are rejected with variable smoothing lengths (see `check_configuration`),
+# so `correction` and `grad_kernel_neighbor` are not needed here. The asymmetric version
+# of the formulation expects `W_b` to be evaluated at `-pos_diff`.
+@propagate_inbounds function pressure_acceleration_variable_h(::Val{true},
+                                                              particle_system,
+                                                              neighbor_system,
+                                                              particle, neighbor,
+                                                              m_a, m_b, p_a, p_b,
+                                                              rho_a, rho_b, pos_diff,
+                                                              distance, grad_kernel,
+                                                              correction,
+                                                              grad_kernel_neighbor)
+    grad_kernel_a,
+    grad_kernel_b = pair_kernel_grads(particle_system, neighbor_system,
+                                      pos_diff, distance, particle, neighbor)
+
+    return pressure_acceleration_formulation(particle_system)(m_a, m_b, rho_a, rho_b,
+                                                              p_a, p_b, grad_kernel_a,
+                                                              -grad_kernel_b)
 end
 
 function write_u0!(u0, system::AbstractFluidSystem)
@@ -122,7 +235,7 @@ function update_positions!(system::AbstractFluidSystem, v, u, v_ode, u_ode, semi
     # This function deactivates particles that move outside the bounding box to prevent
     # simulation crashes.
     # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
-    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v_ode, u_ode, semi)
 end
 
 function compute_density!(system, u, u_ode, semi, ::ContinuityDensity)
@@ -315,6 +428,20 @@ function restart_v(system::AbstractFluidSystem, data)
 end
 
 function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
+    if !isnothing(get_refinement(fluid_system))
+        foreach_system(systems) do system
+            if !isnothing(system_correction(system))
+                throw(ArgumentError("corrections are not supported with particle " *
+                                    "refinement, but the system " *
+                                    "`$(nameof(typeof(system)))` uses " *
+                                    "`$(nameof(typeof(system_correction(system))))`"))
+            end
+        end
+
+        check_boundary_spacing(fluid_system, get_refinement(fluid_system), systems)
+        check_splitting_pattern(fluid_system, get_refinement(fluid_system))
+    end
+
     if !(fluid_system isa ParticlePackingSystem) && !isnothing(fluid_system.surface_tension)
         foreach_system(systems) do neighbor
             if neighbor isa AbstractFluidSystem &&

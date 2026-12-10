@@ -157,15 +157,26 @@ function interact_structure_fluid!(dv, v_particle_system, u_particle_system,
             return
         end
 
-        # Now we can safely call the unsafe version of the kernel gradient to avoid
-        # redundant zero checks.
+        # Skip pairs outside of the compact supports of both particles. Their kernel
+        # gradients are zero, so this only saves work. The fluid system comes first,
+        # because the smoothing lengths of the pair are those of the fluid interaction
+        # (see `pair_smoothing_lengths`).
+        # The neighborhood search makes sure that `particle` and `neighbor` are in bounds.
+        if !(@inbounds pair_in_support(neighbor_system, particle_system, neighbor, particle,
+                                       distance))
+            return
+        end
+
         # Evaluate the gradient exactly as in the fluid-structure interaction, i.e.,
-        # with the fluid particle's kernel and correction and the fluid-first displacement.
+        # with `symmetric_kernel_grad` in the fluid-first order and the fluid-first
+        # displacement.
         # Note that we cannot just flip the sign of the structure-first gradient, since
         # corrections like `KernelCorrection` add a term that keeps its sign
         # when the displacement is reversed.
-        grad_kernel_fluid = smoothing_kernel_grad_unsafe(neighbor_system, -pos_diff,
-                                                         distance, neighbor)
+        grad_kernel_fluid = @inbounds symmetric_kernel_grad(neighbor_system,
+                                                            particle_system,
+                                                            -pos_diff, distance, neighbor,
+                                                            particle)
 
         m_b = hydrodynamic_mass(neighbor_system, neighbor)
 
