@@ -630,6 +630,8 @@
     end
 
     @testset verbose=true "Preprocessing" begin
+        include("relax_periodic_particles.jl")
+
         @trixi_testset "preprocessing/packing_2d.jl" begin
             @trixi_test_nowarn trixi_include(@__MODULE__,
                                              joinpath(examples_dir(), "preprocessing",
