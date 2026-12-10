@@ -9,6 +9,7 @@ resolution_factor = 0.05
 
 reynolds_number = 200
 cylinder_diameter = 0.1
+prescribed_velocity = 1.0
 
 # Use the original domain size and boundary model from Tafuni et al. (2018)
 # instead of the smaller domain and the default boundary model of the example.
@@ -41,7 +42,8 @@ parallelization_backend = PolyesterBackend()
 outlet_reference_pressure = 0.0
 
 # Overrides that are shared by both `trixi_include` calls of the example below.
-example_overrides = (; reynolds_number, open_boundary_model, outlet_reference_pressure,
+example_overrides = (; reynolds_number, cylinder_diameter, prescribed_velocity,
+                     open_boundary_model, outlet_reference_pressure,
                      update_strategy, particle_spacing_factor=resolution_factor,
                      domain_size, tspan, saving_callback=nothing, sol=nothing)
 

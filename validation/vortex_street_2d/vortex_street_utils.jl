@@ -36,6 +36,7 @@ end
 # over all nonzero frequencies sums to one.
 # Return the frequency of the highest peak and the fraction of the power in the bins
 # around this peak. A low fraction indicates that the signal is not a clean oscillation.
+# Return `NaN` if there is no peak above the lowest nonzero frequency.
 function shedding_spectrum(signal, dt)
     n = length(signal)
     samples = 0:(n - 1)
@@ -60,8 +61,13 @@ function shedding_spectrum(signal, dt)
     end
     power ./= total_power
 
-    # Include the peak and its immediate neighbors.
+    # The lowest nonzero frequency corresponds to one cycle over the whole window.
+    # A peak there indicates a drift or (up to rounding errors) a constant signal,
+    # not vortex shedding.
     peak = argmax(power)
+    peak == 2 && return (; frequencies, power, peak_frequency=NaN, band_fraction=NaN)
+
+    # Include the peak and its immediate neighbors.
     band = max(2, peak - 1):min(length(power), peak + 1)
 
     return (; frequencies, power, peak_frequency=frequencies[peak],
@@ -95,7 +101,8 @@ function analyze_vortex_street(result; t_start=6.0, cylinder_diameter=0.1,
 
     # Estimate the lift amplitude from the variation about the mean rather than from a
     # single noisy maximum. The factor `sqrt(2)` is exact for a sinusoid.
-    return (; frequencies=lift_spectrum.frequencies,
+    return (; time_window=(times[start], last(times)),
+            frequencies=lift_spectrum.frequencies,
             lift_power=lift_spectrum.power, wake_power=wake_spectrum.power,
             lift_band_fraction=lift_spectrum.band_fraction,
             wake_band_fraction=wake_spectrum.band_fraction,

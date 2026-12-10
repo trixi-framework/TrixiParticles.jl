@@ -61,14 +61,15 @@ vline!(plot_velocity, [t_start]; color=:gray, linestyle=:dash)
 
 # The spectra are normalized over all nonzero frequencies, even when the plot is zoomed.
 function spectrum_label(name, strouhal, fraction)
-    isnan(strouhal) && return "$name: no oscillatory power"
+    isnan(strouhal) && return "$name: no shedding peak"
     st = round(strouhal, digits=3)
     percent = round(100 * fraction, digits=1)
     return "$name: St ≈ $st, $percent% in peak band"
 end
 
 bin_width = round(analysis.frequencies[2], sigdigits=2)
-spectrum_title = "Shedding spectra ($(t_start)–$(last(result.times)) s; Δf = $bin_width Hz)"
+analysis_start, analysis_stop = analysis.time_window
+spectrum_title = "Shedding spectra ($(analysis_start)–$analysis_stop s; Δf = $bin_width Hz)"
 lift_label = spectrum_label("Lift", analysis.strouhal_lift, analysis.lift_band_fraction)
 wake_label = spectrum_label("Wake", analysis.strouhal_wake, analysis.wake_band_fraction)
 plot_spectrum = plot(analysis.frequencies[2:end], analysis.lift_power[2:end],

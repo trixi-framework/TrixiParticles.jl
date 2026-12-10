@@ -203,6 +203,17 @@
         result = vortex_street_result(data)
         @test length(result.times) == 11
         @test isapprox(result.times, collect(0.0:0.02:0.2), rtol=1e-8)
+
+        # Compare the startup window with the reference at the same resolution.
+        # The shedding is chaotic, but perturbations of the order of the machine precision
+        # only grow to about 1e-9 until `t = 0.2`.
+        reference_file = joinpath(case_dir, "validation_reference_5.json")
+        reference = vortex_street_result(JSON.parsefile(reference_file))
+        startup = eachindex(result.times)
+        @test isapprox(result.times, reference.times[startup], rtol=1e-8)
+        @test isapprox(result.drag, reference.drag[startup], atol=1e-4)
+        @test isapprox(result.lift, reference.lift[startup], atol=1e-5)
+        @test isapprox(result.wake, reference.wake[startup], atol=1e-6)
     end
 
     @trixi_testset "vortex_street_2d (reference data)" begin
@@ -227,5 +238,35 @@
         @test isapprox(sum(analysis.wake_power), 1, rtol=1e-8)
         @test isapprox(analysis.lift_band_fraction, 0.9867795445851467, rtol=1e-8)
         @test isapprox(analysis.wake_band_fraction, 0.9840428930449491, rtol=1e-8)
+    end
+
+    @trixi_testset "vortex_street_2d (reference data convergence)" begin
+        # Catch errors when regenerating the reference files. The results at
+        # `d / Δx = 20, 50, 100` must approach the finest run at `d / Δx = 200`.
+        # The coarser runs do not converge monotonically, so they are not checked here.
+        case_dir = joinpath(validation_dir(), "vortex_street_2d")
+        include(joinpath(case_dir, "vortex_street_utils.jl"))
+
+        function read_analysis(n)
+            data = JSON.parsefile(joinpath(case_dir, "validation_reference_$n.json"))
+            return analyze_vortex_street(vortex_street_result(data))
+        end
+
+        reference = read_analysis(200)
+        analyses = read_analysis.((20, 50, 100))
+        relative_error(a, quantity) = abs(a[quantity] / reference[quantity] - 1)
+
+        for quantity in (:mean_drag, :lift_amplitude)
+            errors = relative_error.(analyses, quantity)
+            @test issorted(errors, rev=true)
+            @test errors[1] < 0.15
+        end
+
+        # The Strouhal numbers must agree up to one bin of the frequency spectrum.
+        # With `d = 0.1` and `U = 1`, the Strouhal number is `St = f * d / U = 0.1 * f`.
+        strouhal_bin = 0.1 * reference.frequencies[2]
+        for analysis in analyses, quantity in (:strouhal_lift, :strouhal_wake)
+            @test abs(analysis[quantity] - reference[quantity]) <= strouhal_bin
+        end
     end
 end
