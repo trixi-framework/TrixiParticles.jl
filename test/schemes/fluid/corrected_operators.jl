@@ -229,8 +229,10 @@
 
             setup = discretize(edac(ic; gradient_correction, viscosity, reduction=false))
             dv, _ = acceleration(setup)
-            # nu * Laplacian(v) = (4nu, 0); allow the model's epsilon regularization.
-            @test all(i -> norm(dv[:, i] - [0.04, 0.0]) < 0.03 * 0.04, interior)
+            # nu * Laplacian(v) = (4nu, 0). The regularization only acts on near-coincident
+            # pairs, so a corrected gradient reproduces this quadratic field to roundoff.
+            tolerance = isnothing(gradient_correction) ? 2e-3 : 1e-10
+            @test all(i -> norm(dv[:, i] - [0.04, 0.0]) < tolerance * 0.04, interior)
         end
     end
 end
