@@ -134,6 +134,7 @@ function ParticlePackingSystem(shape::InitialCondition;
         nhs = copy_neighborhood_search(nhs_,
                                        compact_support(smoothing_kernel,
                                                        smoothing_length_interpolation),
+                                       nparticles(shape),
                                        length(signed_distance_field.positions))
 
         # Initialize neighborhood search with signed distances
