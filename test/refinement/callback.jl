@@ -58,7 +58,6 @@
             │ max mass factor: …………………………………… 1.05                                                             │
             │ min mass factor: …………………………………… 0.5                                                              │
             │ shifting technique: …………………………… ShiftingHaftu{Float64}(100, 0.002, 0.5, 0.05)                    │
-            │ #startup rounds: …………………………………… 12                                                               │
             └──────────────────────────────────────────────────────────────────────────────────────────────────┘"""
         @test repr("text/plain", refinement) == show_box
     end

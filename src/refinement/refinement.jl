@@ -24,7 +24,7 @@ end
                        refinement_criteria=SpatialRefinementCriterion(),
                        splitting_pattern=HexagonalSplitting(),
                        max_mass_factor=1.05, min_mass_factor=0.5,
-                       shifting_technique=ShiftingHaftu(), n_startup_rounds)
+                       shifting_technique=ShiftingHaftu())
 
 Adaptive particle refinement for fluid systems following
 [Haftu et al. (2022)](@cite Haftu2022), to be passed as `particle_refinement` to an
@@ -40,6 +40,7 @@ The mass of a particle with spacing `Δs` is `reference_density * Δs^ndims`.
 
 Refinement is applied by the [`ParticleRefinementCallback`](@ref), which also builds the
 graded particle distribution before the time integration starts.
+Without this callback, the particles are not refined.
 The fluid system needs a `buffer_size`, since splitting activates buffer particles.
 
 # Keywords
@@ -48,7 +49,8 @@ The fluid system needs a `buffer_size`, since splitting activates buffer particl
                              region grows by this factor per refinement call, up to
                              `max_spacing`.
 - `min_spacing`:             Smallest spacing the simulation is meant to resolve. It is only
-                             used for the default `n_startup_rounds`; the target spacing is
+                             used for the default `n_startup_rounds` of the
+                             [`ParticleRefinementCallback`](@ref); the target spacing is
                              not limited by it, so a refinement criterion can request a
                              smaller spacing.
 - `max_spacing`:             Largest target spacing.
@@ -66,9 +68,6 @@ The fluid system needs a `buffer_size`, since splitting activates buffer particl
 - `shifting_technique`:      Shifting of the particles after splitting and merging, see
                              [`ShiftingHaftu`](@ref). With `nothing`, the particles are
                              not shifted, but their smoothing lengths are still updated.
-- `n_startup_rounds`:        Number of refinement rounds before the time integration
-                             starts. The default is three times the number of spacing
-                             levels between `min_spacing` and `max_spacing`, and at least 3.
 
 !!! warning "Experimental Implementation"
     This is an experimental feature and may change in any future releases.
@@ -291,8 +290,7 @@ function Base.show(io::IO, ::MIME"text/plain", refinement::ParticleRefinement)
             "splitting pattern" => nameof(typeof(refinement.splitting_pattern)),
             "max mass factor" => refinement.max_mass_factor,
             "min mass factor" => refinement.min_mass_factor,
-            "shifting technique" => refinement.shifting_technique,
-            "#startup rounds" => refinement.n_startup_rounds
+            "shifting technique" => refinement.shifting_technique
         ]
         summary_box(io, "ParticleRefinement", setup)
     end
