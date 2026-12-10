@@ -10,6 +10,10 @@ which is derived by [Clausen (2013)](@cite Clausen2013). This equation is simila
 see [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion)),
 which reduces acoustic pressure waves through an entropy-generation mechanism.
 
+When integrating Sun particle-shifting velocities, particles move at ``v+\delta v``.
+The pressure derivative along that trajectory includes ``\delta v_a\cdot\nabla p_a``;
+the gradient is evaluated from pressure differences so that a constant offset contributes zero.
+
 The pressure evolution is discretized with the SPH method by [Ramachandran (2019)](@cite Ramachandran2019) as follows:
 
 The first term is equivalent to the classical artificial compressible methods, which are commonly

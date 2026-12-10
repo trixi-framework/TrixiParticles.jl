@@ -20,4 +20,16 @@
         @test particle_layout === (perturb ? :perturbed : :lattice)
         @test dt_max ≈ smoothing_length^2 / (8nu)
     end
+
+    for scheme in (false, true)
+        trixi_include(@__MODULE__, example; wcsph=scheme, particle_spacing=dx,
+                      density_calculator=SummationDensity(),
+                      density_correction=ShepardKernelCorrection(),
+                      gradient_correction=GradientCorrection(), tspan=(0.0, 0.002),
+                      info_callback=nothing, saving_callback=nothing)
+        @test TrixiParticles.correction_density(fluid_system.correction) isa
+              ShepardKernelCorrection
+        @test TrixiParticles.system_correction(fluid_system) isa GradientCorrection
+        @test sol.retcode == ReturnCode.Success
+    end
 end
