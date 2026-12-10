@@ -22,8 +22,10 @@ fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_le
 
 # ...
 
-callbacks = CallbackSet(info_callback, saving_callback,
-                        ParticleRefinementCallback(interval=10))
+# The refinement callback builds the graded particle distribution when it is
+# initialized, so it comes before the saving callback
+callbacks = CallbackSet(ParticleRefinementCallback(interval=10), info_callback,
+                        saving_callback)
 ```
 
 See `examples/fluid/taylor_green_vortex_2d_refinement.jl` and
