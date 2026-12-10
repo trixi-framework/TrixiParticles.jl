@@ -117,12 +117,14 @@ boundary_model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid_s
                                              boundary_density_calculator,
                                              state_equation)
 boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
-boundary_model_structure = BoundaryModelDummyParticles(hydrodynamic_densities,
-                                                       hydrodynamic_masses,
+
+# The structure's boundary particles do not support the fluid's correction.
+boundary_model_structure = BoundaryModelDummyParticles(structure_geometry; fluid_system,
+                                                       initial_density=hydrodynamic_densities,
+                                                       hydrodynamic_mass=hydrodynamic_masses,
                                                        boundary_density_calculator,
-                                                       smoothing_kernel,
-                                                       smoothing_length_fluid;
-                                                       state_equation)
+                                                       state_equation,
+                                                       correction=nothing)
 structure_system = TotalLagrangianSPHSystem(structure_geometry;
                                             smoothing_kernel,
                                             smoothing_length=smoothing_length_structure,

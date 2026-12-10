@@ -137,14 +137,13 @@ structure_smoothing_length = sqrt(2) * structure_particle_spacing
 structure_smoothing_kernel = WendlandC2Kernel{2}()
 
 # For the FSI we need the hydrodynamic masses and densities in the structure boundary model
-hydrodynamic_densites = fluid_density * ones(size(structure.density))
-hydrodynamic_masses = hydrodynamic_densites * structure_particle_spacing^2
+hydrodynamic_densities = fluid_density * ones(size(structure.density))
+hydrodynamic_masses = hydrodynamic_densities * structure_particle_spacing^2
 
-boundary_model_structure = BoundaryModelDummyParticles(hydrodynamic_densites,
-                                                       hydrodynamic_masses,
-                                                       AdamiPressureExtrapolation(),
-                                                       smoothing_kernel, smoothing_length;
-                                                       state_equation,
+boundary_model_structure = BoundaryModelDummyParticles(structure; fluid_system,
+                                                       initial_density=hydrodynamic_densities,
+                                                       hydrodynamic_mass=hydrodynamic_masses,
+                                                       correction=nothing,
                                                        clip_negative_pressure=true)
 
 structure_system = TotalLagrangianSPHSystem(structure;

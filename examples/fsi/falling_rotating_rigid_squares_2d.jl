@@ -100,10 +100,11 @@ function structure_boundary_model(shape)
     hydrodynamic_masses = hydrodynamic_densities *
                           structure_particle_spacing^ndims(fluid_system)
 
-    return BoundaryModelDummyParticles(hydrodynamic_densities, hydrodynamic_masses,
-                                       boundary_density_calculator, fluid_smoothing_kernel,
-                                       fluid_smoothing_length;
-                                       state_equation, clip_negative_pressure=true)
+    return BoundaryModelDummyParticles(shape; fluid_system,
+                                       initial_density=hydrodynamic_densities,
+                                       hydrodynamic_mass=hydrodynamic_masses,
+                                       boundary_density_calculator, correction=nothing,
+                                       clip_negative_pressure=true)
 end
 
 boundary_model_structure_1 = structure_boundary_model(square1)

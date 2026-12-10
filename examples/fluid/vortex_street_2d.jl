@@ -117,25 +117,18 @@ outflow = BoundaryZone(; boundary_face=face_out, face_normal=(-flow_direction),
 
 open_boundary = OpenBoundarySystem(inflow, outflow; fluid_system,
                                    boundary_model=open_boundary_model,
-                                   pressure_acceleration=TrixiParticles.inter_particle_averaged_pressure,
-                                   buffer_size=n_buffer_particles)
+                                   pressure_acceleration=TrixiParticles.inter_particle_averaged_pressure)
 
 # ==========================================================================================
 # ==== Boundary
 wall = union(pipe.boundary, inlet.boundary, outlet.boundary)
 # Free-slip boundary condition for the wall.
-boundary_model_wall = BoundaryModelDummyParticles(wall.density, wall.mass,
-                                                  AdamiPressureExtrapolation(),
-                                                  smoothing_kernel, smoothing_length;
-                                                  state_equation)
+boundary_model_wall = BoundaryModelDummyParticles(wall; fluid_system)
 
 boundary_system_wall = WallBoundarySystem(wall, boundary_model_wall)
 
 # No-slip boundary condition for the cylinder.
-boundary_model_cylinder = BoundaryModelDummyParticles(cylinder.density, cylinder.mass,
-                                                      AdamiPressureExtrapolation(),
-                                                      smoothing_kernel, smoothing_length;
-                                                      state_equation, viscosity)
+boundary_model_cylinder = BoundaryModelDummyParticles(cylinder; fluid_system, viscosity)
 
 boundary_system_cylinder = WallBoundarySystem(cylinder, boundary_model_cylinder)
 

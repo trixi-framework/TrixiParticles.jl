@@ -83,23 +83,21 @@ hydrodynamic_densities_1 = fluid_density * ones(size(sphere1.density))
 hydrodynamic_masses_1 = hydrodynamic_densities_1 *
                         structure_particle_spacing^ndims(fluid_system)
 
-boundary_model_structure_1 = BoundaryModelDummyParticles(hydrodynamic_densities_1,
-                                                         hydrodynamic_masses_1,
+boundary_model_structure_1 = BoundaryModelDummyParticles(sphere1; fluid_system,
+                                                         initial_density=hydrodynamic_densities_1,
+                                                         hydrodynamic_mass=hydrodynamic_masses_1,
                                                          boundary_density_calculator,
-                                                         fluid_smoothing_kernel,
-                                                         fluid_smoothing_length;
-                                                         state_equation)
+                                                         correction=nothing)
 
 hydrodynamic_densities_2 = fluid_density * ones(size(sphere2.density))
 hydrodynamic_masses_2 = hydrodynamic_densities_2 *
                         structure_particle_spacing^ndims(fluid_system)
 
-boundary_model_structure_2 = BoundaryModelDummyParticles(hydrodynamic_densities_2,
-                                                         hydrodynamic_masses_2,
+boundary_model_structure_2 = BoundaryModelDummyParticles(sphere2; fluid_system,
+                                                         initial_density=hydrodynamic_densities_2,
+                                                         hydrodynamic_mass=hydrodynamic_masses_2,
                                                          boundary_density_calculator,
-                                                         fluid_smoothing_kernel,
-                                                         fluid_smoothing_length;
-                                                         state_equation)
+                                                         correction=nothing)
 
 # Basic rigid contact model used for both rigid bodies.
 contact_model = RigidContactModel(; normal_stiffness=2.0e5,
