@@ -70,12 +70,33 @@ end
 
 # Integration arrays in system order.
 # When particles are sorted, `wrap_v` and `wrap_u` only accept these arrays.
-struct SortedODEArray{T, A} <: AbstractVector{T}
+#
+# The integration arrays are stored in an array-of-structures layout,
+# [x1, y1, z1, x2, y2, z2, ...].
+# With `TRANSPOSED = true`, the data of each system is copied to a "structure of arrays"
+# layout, [x1, x2, x3, x4, ..., y1, y2, y3, y4, ...] in the sorting process.
+# `wrap_v` and `wrap_u` then return a `PermutedDimsArray` of an `n_particles × n_variables`
+# matrix, which can be indexed like the usual `n_variables × n_particles` matrix,
+# so that the rest of the code doesn't need to know about the different layouts.
+# This allows SIMD loads in the SIMD-vectorized neighbor loop on CPUs, whereas the
+# default AoS layout produces slower gathers. On GPUs, the default layout is faster.
+struct SortedODEArray{T, A, TRANSPOSED} <: AbstractVector{T}
     array::A
 
-    function SortedODEArray(array)
-        return new{eltype(array), typeof(array)}(array)
+    function SortedODEArray(array, ::Val{TRANSPOSED}) where {TRANSPOSED}
+        return new{eltype(array), typeof(array), TRANSPOSED}(array)
     end
+end
+
+# Whether the neighbor loops with `simd = Val(true)` are SIMD-vectorized.
+# Only then the structure-of-arrays layout is used (see `SortedODEArray`),
+# since the scalar loop is faster with the default layout.
+function uses_simd_loop(semi)
+    (; neighborhood_search) = semi.neighborhood_search_handler
+    nhs = PointNeighbors.grid_nhs_pair(neighborhood_search, 1, 1)
+    loop = PointNeighbors.select_simd_loop(Val(true), nhs, semi.parallelization_backend)
+
+    return !(loop isa PointNeighbors.NoSIMDLoop)
 end
 
 Base.parent(array::SortedODEArray) = array.array
@@ -87,6 +108,17 @@ end
 
 @inline function wrap_array(array::SortedODEArray, range, size)
     return wrap_array(parent(array), range, size)
+end
+
+@inline function wrap_array(array::SortedODEArray{<:Any, <:Any, true}, range, size)
+    n_variables, n_particles = size
+
+    # The parent is in SoA layout, so indexed as `n_particles × n_variables`.
+    transposed = wrap_array(parent(array), range, (n_particles, n_variables))
+
+    # Wrap the transposed array in a `PermutedDimsArray` to get the usual
+    # `n_variables × n_particles` access that is compatible with the rest of the code.
+    return PermutedDimsArray(transposed, (2, 1))
 end
 
 @inline set_zero!(array::SortedODEArray) = set_zero!(parent(array))
@@ -213,12 +245,13 @@ function create_particle_sorting(semi, v_ode, u_ode)
     arrays_to_sort = map(system -> unique_arrays(particle_arrays_to_sort(system)), systems)
     array_buffers = map(arrays -> map(similar, arrays), arrays_to_sort)
 
+    transposed = uses_simd_loop(semi)
     sorting = ParticleSorting(original_index, sorted_index, index_buffer,
                               arrays_to_sort,
                               array_buffers,
-                              SortedODEArray(similar(v_ode)),
-                              SortedODEArray(similar(u_ode)),
-                              SortedODEArray(similar(v_ode)))
+                              SortedODEArray(similar(v_ode), Val(transposed)),
+                              SortedODEArray(similar(u_ode), Val(transposed)),
+                              SortedODEArray(similar(v_ode), Val(transposed)))
     semi_new = @set semi.particle_sorting = sorting
 
     # Sort all systems once with their cell lists, which have been initialized
@@ -443,9 +476,15 @@ function apply_system_order!(v_ode, u_ode, semi)
     (; v_ode_sorted, u_ode_sorted) = sorting
 
     # Copy to the sorted arrays first and then back to the integration arrays.
+    # The sorted arrays might use a different layout (see `SortedODEArray`),
+    # so we cannot simply use `copyto!`.
     sorted_ode_arrays(v_ode, u_ode, semi, sorting)
-    copyto!(v_ode, parent(v_ode_sorted))
-    copyto!(u_ode, parent(u_ode_sorted))
+    foreach_system(semi) do system
+        copy_wrapped!(wrap_v_raw(v_ode, system, semi),
+                      wrap_v(v_ode_sorted, system, semi), semi)
+        copy_wrapped!(wrap_u_raw(u_ode, system, semi),
+                      wrap_u(u_ode_sorted, system, semi), semi)
+    end
 
     # Now, the integration order is the system order.
     foreach_noalloc_zip(sorting.original_index,
@@ -465,6 +504,19 @@ function copy_permuted!(dest, src, permutation, semi)
     @threaded semi for i in axes(dest, 2)
         for j in axes(dest, 1)
             @inbounds dest[j, i] = src[j, permutation[i]]
+        end
+    end
+
+    return dest
+end
+
+# `dest[:, i] .= src[:, i]`, but in parallel.
+function copy_wrapped!(dest, src, semi)
+    @boundscheck axes(dest) == axes(src) ||
+                 throw(DimensionMismatch("`dest` and `src` must have the same axes"))
+    @threaded semi for j in axes(dest, 2)
+        for i in axes(dest, 1)
+            @inbounds dest[i, j] = src[i, j]
         end
     end
 
