@@ -104,7 +104,6 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
-- Sun shifting supports local strain and pair-separation speeds.
 - The Taylor–Green example now uses a reproducible relaxed layout for summation
   density and an acoustic timestep bound of `h / (4 * (c + U))`.
 - Added the normalized one-dimensional `WendlandC6Kernel`.

@@ -52,58 +52,6 @@
         @test transport ≈ shift[1] * slope
     end
 
-    @trixi_testset "Local strain speed on disconnected 3D clouds" begin
-        # Both clouds have an irregular stencil and a nonzero geometric Sun shift.
-        # Within a single system the rotation must not shift, but the shear must.
-        dx = 0.1f0
-        h = 2dx
-        base = RectangularShape(dx, (5, 5, 5), (0.0f0, 0.0f0, 0.0f0); density=1.0f0).coordinates
-        base .+= dx .* (rand(Random.MersenneTwister(21), Float32, size(base)) .- 0.5f0) / 4
-        x = hcat(base, base .+ [1.0f0, 0.0f0, 0.0f0])
-        rotate = Float32[0 0 -2; 0 0 0; 2 0 0]
-        shear = Float32[0 0 -2; 0 0 0; 0 0 0]
-        ic = InitialCondition(; coordinates=x, velocity=hcat(rotate * base, shear * base),
-                              density=1.0f0, particle_spacing=dx)
-
-        function shift(technique)
-            eos = StateEquationCole(sound_speed=8.0f0, reference_density=1.0f0, exponent=1)
-            fluid = WeaklyCompressibleSPHSystem(ic; state_equation=eos,
-                                                smoothing_kernel=WendlandC6Kernel{3}(),
-                                                smoothing_length=h,
-                                                density_calculator=ContinuityDensity(),
-                                                gradient_correction=GradientCorrection(),
-                                                shifting_technique=technique)
-            semi = Semidiscretization(fluid; parallelization_backend=SerialBackend())
-            ode = semidiscretize(semi, (0.0f0, 0.01f0); reset_threads=false)
-            v, u = ode.u0.x
-            TrixiParticles.update_systems_and_nhs(v, u, ode.p.semi, 0.0f0)
-            return only(ode.p.semi.systems).cache.delta_v
-        end
-        unit = shift(ConsistentShiftingSun2019(sound_speed_factor=0.125f0))
-        measured = shift(ConsistentShiftingSun2019(strain_coefficient=3.6f0))
-        n = size(base, 2)
-        @test norm(unit[:, 1:n]) > 0.1f0
-        @test norm(measured[:, 1:n]) < 1.0f-5 * norm(unit[:, 1:n])
-        @test measured[:, (n + 1):end] ≈ (3.6f0 * dx * 2) .* unit[:, (n + 1):end]
-
-        # In the shear cloud v_x = -2z: d|r|/dt = -2 r_x r_z / |r|.
-        # Independently enumerate the actual supported pairs (no SPH gradient).
-        automatic = ConsistentShiftingSun2019(strain_coefficient=:auto)
-        pair_shift = shift(automatic)
-        @test eltype(pair_shift) == Float32
-        @test norm(pair_shift[:, 1:n]) < 1.0f-5 * norm(unit[:, 1:n])
-        speeds = map(eachcol(base)) do xa
-            maximum(eachcol(base)) do xb
-                d = xa - xb
-                r = norm(d)
-                0 < r < 2h ? abs(2 * d[1] * d[3]) / r : 0.0f0
-            end
-        end
-        @test pair_shift[:, (n + 1):end] ≈ unit[:, (n + 1):end] .* transpose(speeds)
-        ic.velocity .+= Float32[2, -1, 0.5]
-        @test shift(automatic) ≈ pair_shift
-    end
-
     @testset "Constructors" begin
         @test_nowarn TransportVelocityAdami(background_pressure=1.0)
         @test_nowarn ParticleShiftingTechniqueSun2017()
@@ -112,18 +60,6 @@
         @test_nowarn ConsistentShiftingSun2019()
         pst = @test_nowarn ConsistentShiftingSun2019(sound_speed_factor=0.2)
         @test pst.v_factor == 0.2
-        for ctor in (ParticleShiftingTechnique, ParticleShiftingTechniqueSun2017,
-             ConsistentShiftingSun2019)
-            @test ctor(strain_coefficient=3.6f0).v_factor === 3.6f0
-            @test_nowarn ctor(strain_coefficient=:auto)
-            @test_throws ArgumentError ctor(strain_coefficient=:auto, v_max_factor=1)
-            @test_throws ArgumentError ctor(strain_coefficient=:auto, sound_speed_factor=1)
-            @test_throws ArgumentError ctor(strain_coefficient=1, v_max_factor=1)
-            @test_throws ArgumentError ctor(strain_coefficient=1, sound_speed_factor=0.1)
-            for invalid in (0.0, -1.0, Inf, NaN, :unknown)
-                @test_throws ArgumentError ctor(strain_coefficient=invalid)
-            end
-        end
 
         # Can't use both `v_max_factor` and `sound_speed_factor`
         @test_throws ArgumentError ParticleShiftingTechnique(v_max_factor=1.0,

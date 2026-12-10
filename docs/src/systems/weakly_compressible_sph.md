@@ -166,42 +166,13 @@ with
     \sum_b \left( 1 + \frac{2}{10} \left( \frac{W_{ab}}{W(\Delta x)} \right)^4 \right)
     \frac{m_b}{\rho_a + \rho_b} \nabla_a W_{ab}.
 ```
-Here, ``v_*`` is the velocity scale configured by the shifting technique. The global choices are
+Here, ``v_*`` is the velocity scale configured by the shifting technique. It is either
 ``v_\text{factor}\max_a \Vert \bm{v}_a \Vert`` when `v_max_factor` is used, or
 ``v_\text{factor} c`` when `sound_speed_factor` is used.
 The constants are fixed to ``R = 0.2`` and ``n = 4``.
 The gradient in this geometric shift is the derivative of the radial kernel, even
 when corrected gradients are used in the fluid equations. This allows shifting to
 detect a local imbalance in particle concentration.
-
-To concentrate shifting in regions undergoing deformation, use a local strain speed
-instead of a global speed:
-```julia
-shifting_technique = ConsistentShiftingSun2019(strain_coefficient=3.6)
-```
-Each particle then uses ``v_{*,a} = C\,\Delta x_a \sqrt{2D_a:D_a}``, where
-``D_a = (\nabla v_a + \nabla v_a^T)/2`` is computed from the physical velocities of
-its own system using the configured SPH gradient. Use `GradientCorrection()` to reproduce
-affine velocities on irregular full-rank stencils. The scale vanishes in rigid rotation
-and equals ``C\,\Delta x_a |\dot\gamma|`` in simple shear. It costs one additional neighbor
-pass per shift update. The value 3.6 was tested with summation density in two periodic vortex
-benchmarks; it is not a default coefficient.
-
-To choose the local speed without supplying a coefficient:
-```julia
-shifting_technique = ConsistentShiftingSun2019(strain_coefficient=:auto)
-```
-The speed is the fastest observed change in separation between this particle and any
-same-system neighbor inside its existing support:
-```math
-v_{*,a} = \max_{b:\,0<r_{ab}<R_a}
-    \left| (\bm v_a-\bm v_b)\cdot\frac{\bm r_{ab}}{r_{ab}} \right|.
-```
-It is zero for an empty stencil, translation or rigid rotation. On a smooth flow with
-fixed ``h/\Delta x``, the relative velocity across the stencil is ``O(h)``. The rule
-uses physical pair velocities directly, so it does not require a fitted strain tensor.
-It measures the largest pair rate: noisy particle velocities can increase the scale.
-The usual Sun shift direction and free-surface restrictions still apply.
 
 With `ContinuityDensity()` and `ConsistentShiftingSun2019()`, the shifting contribution
 to the density rate is evaluated in difference form:
