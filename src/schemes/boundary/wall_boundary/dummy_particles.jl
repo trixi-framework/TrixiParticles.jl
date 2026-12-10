@@ -462,8 +462,7 @@ function compute_boundary_correction_values!(boundary_model, system,
 end
 
 function compute_boundary_correction_values!(boundary_model, system,
-                                             correction::Union{KernelCorrection,
-                                                               MixedKernelGradientCorrection},
+                                             correction::KernelCorrection,
                                              u, v_ode, u_ode, semi)
     return compute_correction_values!(system, correction, current_coordinates(u, system),
                                       v_ode, u_ode, semi,
