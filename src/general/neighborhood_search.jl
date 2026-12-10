@@ -118,6 +118,24 @@ end
     return PointNeighbors.unsafe_gather_lanes(pointer(A), Int(stride(A, 1)), neighbor)
 end
 
+# Columns of the `n_particles × n_variables` `PtrArray`s of the structure-of-arrays layout
+# (see `SortedODEArray`), which are contiguous in memory.
+# PointNeighbors.jl indexes the parents of the `PermutedDimsArray`s like this.
+@inline function Base.getindex(A::PtrArray{<:Any, 2}, neighbor::PointNeighbors.LaneIndices,
+                               j::Int)
+    @boundscheck begin
+        checkbounds(A, neighbor, j)
+        # Views of `PtrArray`s could have a stride.
+        if stride(A, 1) != 1
+            throw(ArgumentError("SIMD loads of columns require a `PtrArray` with " *
+                                "contiguous columns"))
+        end
+    end
+    ptr = pointer(A) + sizeof(eltype(A)) * Int(stride(A, 2)) * (j - 1)
+
+    return PointNeighbors.unsafe_load_lanes(ptr, neighbor)
+end
+
 @inline function mapreduce_neighbor(f, op, neighbors; init)
     PointNeighbors.mapreduce_neighbor(f, op, neighbors; init)
 end
