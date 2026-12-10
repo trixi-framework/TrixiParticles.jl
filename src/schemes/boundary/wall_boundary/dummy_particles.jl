@@ -2,7 +2,8 @@
     BoundaryModelDummyParticles(initial_density, hydrodynamic_mass,
                                 density_calculator, smoothing_kernel,
                                 smoothing_length; viscosity=nothing,
-                                state_equation=nothing, correction=nothing,
+                                 state_equation=nothing, density_correction=nothing,
+                                 gradient_correction=nothing, force_correction=nothing,
                                 clip_negative_pressure=false,
                                 reference_particle_spacing=0.0)
 
@@ -24,14 +25,12 @@ Boundary model for [`WallBoundarySystem`](@ref).
 # Keywords
 - `state_equation`:             This should be the same as for the adjacent fluid system
                                 (see e.g. [`StateEquationCole`](@ref)).
-- `correction`:                 Correction method at the boundary particles (default: `nothing`,
-                                see [Corrections](@ref corrections)).
+- `density_correction`:         Density correction of the adjacent fluid system.
+- `gradient_correction`:        Gradient correction of the adjacent fluid system.
                                 It determines the kernel gradient at the boundary particles when the fluid
                                 uses a correction with an asymmetric kernel gradient
                                 (see [Corrections](@ref boundary_corrections)).
-                                For a [`TotalLagrangianSPHSystem`](@ref) or a [`RigidBodySystem`](@ref),
-                                it must be `nothing`, since corrections at the boundary particles
-                                of structures are not supported yet.
+- `force_correction`:           Force correction of the adjacent fluid system.
 - `viscosity`:                  Slip (default) or no-slip condition. See description below for further
                                 information.
 - `clip_negative_pressure=false`: Clip negative boundary pressures to avoid sticking
@@ -87,10 +86,56 @@ struct BoundaryModelDummyParticles{DC, SE, CLIP, ELTYPE <: Real, VECTOR, K, V, C
     end
 end
 
+@doc raw"""
+    BoundaryModelDummyParticles(initial_condition;
+                                fluid_system::AbstractFluidSystem,
+                                initial_density=initial_condition.density,
+                                hydrodynamic_mass=initial_condition.mass,
+                                boundary_density_calculator=AdamiPressureExtrapolation(),
+                                smoothing_kernel=system_smoothing_kernel(fluid_system),
+                                smoothing_length=initial_smoothing_length(fluid_system),
+                                viscosity=nothing,
+                                state_equation=system_state_equation(fluid_system),
+                                density_correction=correction_density(fluid_correction_configuration(fluid_system)),
+                                gradient_correction=system_correction(fluid_system),
+                                force_correction=correction_force(fluid_correction_configuration(fluid_system)),
+                                clip_negative_pressure=false,
+                                reference_particle_spacing=default_reference_particle_spacing(fluid_system))
+
+High-level convenience constructor for dummy-particle wall models that infers the kernel,
+smoothing length, corrections, and equation-of-state-related settings from the adjacent
+`fluid_system`.
+"""
+function BoundaryModelDummyParticles(initial_condition;
+                                     fluid_system::AbstractFluidSystem,
+                                     initial_density=initial_condition.density,
+                                     hydrodynamic_mass=initial_condition.mass,
+                                     boundary_density_calculator=AdamiPressureExtrapolation(),
+                                     smoothing_kernel=system_smoothing_kernel(fluid_system),
+                                     smoothing_length=initial_smoothing_length(fluid_system),
+                                     viscosity=nothing,
+                                     state_equation=system_state_equation(fluid_system),
+                                     density_correction=correction_density(fluid_correction_configuration(fluid_system)),
+                                     gradient_correction=system_correction(fluid_system),
+                                     force_correction=correction_force(fluid_correction_configuration(fluid_system)),
+                                     clip_negative_pressure=false,
+                                     reference_particle_spacing=default_reference_particle_spacing(fluid_system))
+    return BoundaryModelDummyParticles(initial_density, hydrodynamic_mass,
+                                       boundary_density_calculator, smoothing_kernel,
+                                       smoothing_length;
+                                       viscosity, state_equation, density_correction,
+                                       gradient_correction, force_correction,
+                                       clip_negative_pressure,
+                                       reference_particle_spacing)
+end
+
 function BoundaryModelDummyParticles(initial_density, hydrodynamic_mass,
                                      density_calculator, smoothing_kernel,
                                      smoothing_length; viscosity=nothing,
-                                     state_equation=nothing, correction=nothing,
+                                     state_equation=nothing,
+                                     density_correction=nothing,
+                                     gradient_correction=nothing,
+                                     force_correction=nothing,
                                      clip_negative_pressure=false,
                                      reference_particle_spacing=0.0)
     pressure = initial_boundary_pressure(initial_density, density_calculator,
@@ -99,6 +144,8 @@ function BoundaryModelDummyParticles(initial_density, hydrodynamic_mass,
     ELTYPE = eltype(smoothing_length)
     @assert length(initial_density) == length(hydrodynamic_mass)
     n_particles = length(initial_density)
+    correction = resolve_correction_configuration(density_correction, gradient_correction,
+                                                  force_correction)
 
     # The correction values use the same element type as the fluid's correction values,
     # so that the kernel gradients at the boundary particles don't change the precision.
@@ -128,6 +175,20 @@ function BoundaryModelDummyParticles(initial_density, hydrodynamic_mass,
                                        clip_negative_pressure)
 end
 
+@inline function fluid_correction_configuration(fluid_system)
+    # Fluids without correction support (such as IISPH) have no `correction` field.
+    return hasproperty(fluid_system, :correction) ? fluid_system.correction : nothing
+end
+
+@inline function default_reference_particle_spacing(fluid_system)
+    if hasproperty(fluid_system, :cache) &&
+       hasproperty(fluid_system.cache, :reference_particle_spacing)
+        return fluid_system.cache.reference_particle_spacing
+    end
+
+    return zero(eltype(fluid_system))
+end
+
 @inline function Base.ndims(boundary_model::BoundaryModelDummyParticles)
     return ndims(boundary_model.smoothing_kernel)
 end
@@ -139,7 +200,7 @@ end
 # and `smoothing_kernel_grad_unsafe` then use the smoothing kernel, smoothing length and
 # correction of the boundary model together with the correction values below.
 # A `TotalLagrangianSPHSystem` has its own kernel and correction matrix for solid mechanics.
-@inline system_correction(model::BoundaryModelDummyParticles) = model.correction
+@inline system_correction(model::BoundaryModelDummyParticles) = correction_gradient(model.correction)
 
 @propagate_inbounds function kernel_correction_coefficient(model::BoundaryModelDummyParticles,
                                                            particle)
@@ -411,45 +472,70 @@ end
 
 @inline function update_pressure!(boundary_model::BoundaryModelDummyParticles,
                                   system, v, u, v_ode, u_ode, semi)
-    (; correction, density_calculator) = boundary_model
+    (; density_calculator) = boundary_model
 
     compute_pressure!(boundary_model, density_calculator, system, v, u, v_ode, u_ode, semi)
 
-    # These are only computed when using corrections
-    compute_correction_values!(boundary_model, system, correction, u, v_ode, u_ode, semi)
-    compute_gradient_correction_matrix!(correction, boundary_model, system, u, v_ode, u_ode,
-                                        semi)
-    # `kernel_correct_density!` only performed for `SummationDensity`
-    kernel_correct_density!(boundary_model, v, u, v_ode, u_ode, semi, correction,
+    return boundary_model
+end
+
+@inline function update_density_correction_values!(boundary_model::BoundaryModelDummyParticles,
+                                                   system, v, u, v_ode, u_ode, semi)
+    (; correction) = boundary_model
+    density_correction = correction_density(correction)
+
+    compute_boundary_correction_values!(boundary_model, system, density_correction, u,
+                                        v_ode, u_ode, semi)
+
+    return boundary_model
+end
+
+@inline function update_density_correction!(boundary_model::BoundaryModelDummyParticles,
+                                            system, v, u, v_ode, u_ode, semi)
+    (; correction, density_calculator) = boundary_model
+    density_correction = correction_density(correction)
+
+    kernel_correct_density!(boundary_model, v, u, v_ode, u_ode, semi,
+                            density_correction,
                             density_calculator)
 
     return boundary_model
 end
 
-# Use the system for the coordinates and the neighbor search, and the boundary model for
-# the kernel, the smoothing length and the correction values.
-function compute_correction_values!(boundary_model::BoundaryModelDummyParticles, system,
-                                    correction, u, v_ode, u_ode, semi)
-    return system
+@inline function update_gradient_correction!(boundary_model::BoundaryModelDummyParticles,
+                                             system, v, u, v_ode, u_ode, semi)
+    gradient_correction = correction_gradient(boundary_model.correction)
+
+    compute_boundary_correction_values!(boundary_model, system, gradient_correction, u,
+                                        v_ode, u_ode, semi)
+    compute_gradient_correction_matrix!(gradient_correction, boundary_model, system, u,
+                                        v_ode, u_ode, semi)
+
+    return boundary_model
 end
 
-function compute_correction_values!(boundary_model::BoundaryModelDummyParticles, system,
-                                    ::ShepardKernelCorrection, u, v_ode, u_ode, semi)
-    (; cache) = boundary_model
+@inline function compute_boundary_correction_values!(boundary_model, system, correction, u,
+                                                     v_ode, u_ode, semi)
+    return boundary_model
+end
+
+function compute_boundary_correction_values!(boundary_model, system,
+                                             ::ShepardKernelCorrection, u,
+                                             v_ode, u_ode, semi)
     return compute_shepard_coeff!(system, current_coordinates(u, system), v_ode, u_ode,
-                                  semi, cache.kernel_correction_coefficient;
+                                  semi,
+                                  boundary_model.cache.kernel_correction_coefficient;
                                   kernel_data=boundary_model)
 end
 
-function compute_correction_values!(boundary_model::BoundaryModelDummyParticles, system,
-                                    correction::Union{KernelCorrection,
-                                                      MixedKernelGradientCorrection}, u,
-                                    v_ode, u_ode, semi)
-    (; cache) = boundary_model
+function compute_boundary_correction_values!(boundary_model, system,
+                                             correction::KernelCorrection,
+                                             u, v_ode, u_ode, semi)
     return compute_correction_values!(system, correction, current_coordinates(u, system),
                                       v_ode, u_ode, semi,
-                                      cache.kernel_correction_coefficient,
-                                      cache.dw_gamma; kernel_data=boundary_model)
+                                      boundary_model.cache.kernel_correction_coefficient,
+                                      boundary_model.cache.dw_gamma;
+                                      kernel_data=boundary_model)
 end
 
 function kernel_correct_density!(boundary_model, v, u, v_ode, u_ode, semi,
@@ -472,13 +558,13 @@ function compute_gradient_correction_matrix!(corr::Union{GradientCorrection,
                                                          MixedKernelGradientCorrection},
                                              boundary_model,
                                              system, u, v_ode, u_ode, semi)
-    (; cache, correction) = boundary_model
+    (; cache) = boundary_model
     (; correction_matrix) = cache
 
     system_coords = current_coordinates(u, system)
 
     compute_gradient_correction_matrix!(correction_matrix, system, system_coords,
-                                        v_ode, u_ode, semi, correction;
+                                        v_ode, u_ode, semi, corr;
                                         kernel_data=boundary_model)
 end
 
@@ -487,7 +573,10 @@ function compute_density!(boundary_model, ::SummationDensity, system, v, u, v_od
     (; cache) = boundary_model
     (; density) = cache # Density is in the cache for SummationDensity
 
-    summation_density!(system, semi, u, u_ode, density; particles=eachparticle(system))
+    # Use the kernel and smoothing length of the boundary model. For structures, this also
+    # selects the hydrodynamic neighborhood (see `has_hydrodynamic_neighborhood`).
+    summation_density!(system, semi, u, u_ode, density; particles=eachparticle(system),
+                       kernel_data=boundary_model)
 end
 
 function compute_density!(boundary_model, ::PressureBoundaries, system, v, u, v_ode, u_ode,

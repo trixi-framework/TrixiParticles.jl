@@ -167,6 +167,18 @@ Here, ``v_*`` is the velocity scale configured by the shifting technique. It is 
 ``v_\text{factor} c`` when `sound_speed_factor` is used.
 The constants are fixed to ``R = 0.2`` and ``n = 4``.
 
+With `ContinuityDensity()` and `ConsistentShiftingSun2019()`, the shifting contribution
+to the density rate is evaluated in difference form:
+```math
+\left.\frac{\mathrm d\rho_a}{\mathrm dt}\right|_{\rm shift}
+= \sum_b \frac{m_b}{\rho_b}(\rho_b-\rho_a)\,\delta\bm v_b\cdot\nabla_a W_{ab}.
+```
+This removes the constant-field residual
+``2\rho_a\,\delta\bm v_a\cdot\sum_b (m_b/\rho_b)\nabla_a W_{ab}`` from the combined
+transport-divergence and density-flux terms. The two forms agree when the discrete
+kernel gradients sum to zero with particle-volume weights. The difference form also
+preserves uniform density on irregular particle sets where this cancellation fails.
+
 The ``\delta``-SPH method (WCSPH with density diffusion) together with this formulation
 of PST is commonly referred to as ``\delta^+``-SPH.
 

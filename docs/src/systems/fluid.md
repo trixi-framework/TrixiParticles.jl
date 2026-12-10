@@ -112,7 +112,7 @@ An additional force term ``\tilde{\bm{f}}_{ab}`` is introduced in the momentum e
 ```math
 \tilde{\bm{f}}_{ab} =
 m_a m_b \frac{(\mu_a + \mu_b)\, \bm{r}_{ab} \cdot \nabla_a W_{ab}}
-{\rho_a \rho_b (\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2)}\, \bm{v}_{ab},
+{\rho_a \rho_b \max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h^2)}\, \bm{v}_{ab},
 ```
 
 where:
@@ -122,7 +122,11 @@ where:
 - ``\bm{v}_{ab} = \bm{v}_a - \bm{v}_b`` represents the relative velocity between particles,
 - `` h `` is the smoothing length,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter to prevent singularities.
+- `` \epsilon `` is a small parameter to prevent singularities. It only affects pairs
+  closer than ``\sqrt{\epsilon}\, h``. The frequently used additive form
+  ``\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2`` weakens every pair by the relative amount
+  ``\epsilon h^2 / \Vert \bm{r}_{ab} \Vert^2``, which does not vanish under refinement
+  at a fixed ratio ``h/\Delta x``.
 
 #### ViscosityAdami
 
@@ -139,7 +143,7 @@ The viscous interaction is modeled through the following pairwise force:
 \left( V_a^2 + V_b^2 \right)\,
 \bar{\eta}_{ab}\,
 \frac{\nabla_a W_{ab} \cdot \bm{r}_{ab}}
-{\Vert \bm{r}_{ab} \Vert^2 + \epsilon h_{ab}^2}\,
+{\max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h_{ab}^2)}\,
 \bm{v}_{ab}.
 ```
 
@@ -150,7 +154,8 @@ where:
 - `` V_a = m_a / \rho_a`` and `` V_b = m_b / \rho_b`` are the particle volumes,
 - `` h_{ab} = \frac{1}{2}(h_a + h_b) `` is the arithmetic mean of the smoothing lengths,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter that prevents singularities (see [Ramachandran (2019)](@cite Ramachandran2019)).
+- `` \epsilon `` is a small parameter that prevents singularities for near-coincident
+  particles (see [Ramachandran (2019)](@cite Ramachandran2019) and `ViscosityMorris` above).
 
 The inter-particle-averaged shear stress is defined as:
 
@@ -211,10 +216,34 @@ Pages = [joinpath("schemes", "fluid", "viscosity.jl")]
 
 ## [Corrections](@id corrections)
 
+Gradient corrections generally make the two kernel gradients of a particle pair asymmetric.
+The corresponding eight-argument pressure formulations are therefore selected when either
+particle's hydrodynamic correction can produce an asymmetric gradient, even when a particular
+pair happens to satisfy
+``\nabla W_b = -\nabla W_a``. In that symmetric case, the asymmetric formulation reduces to
+the standard symmetric formulation.
+
+Both directed evaluations of a pair use the same two gradients with reversed roles. This
+antisymmetric combination preserves pairwise linear momentum.
+Since corrected gradients are generally not parallel to the particle separation, the resulting
+force is not necessarily central and does not in general preserve angular momentum. The usual
+linear- and angular-momentum guarantee applies to symmetric radial kernel gradients.
+
+When EDAC average-pressure reduction is enabled, two interacting EDAC particles use the
+arithmetic mean of their local pressure offsets. The shared pair offset ensures that both
+directed evaluations use identical reduced pair pressures, which is required for the
+antisymmetric corrected-gradient formulation to preserve linear momentum. Interactions between
+schemes using different pressure formulations do not gain a conservation guarantee from this
+construction.
+
+For fluid-structure interaction, a `TotalLagrangianSPHSystem` keeps its structural smoothing
+kernel independent from the hydrodynamic kernel stored in its boundary model. Hydrodynamic
+correction caches and fluid pressure interactions use the boundary-model kernel and smoothing
+length.
 For fluid-structure interaction with a [`TotalLagrangianSPHSystem`](@ref) or a
-[`RigidBodySystem`](@ref), the structure's [`BoundaryModelDummyParticles`](@ref) must use
-`correction=nothing`. See [Boundary Corrections](@ref boundary_corrections) for how
-the corrected fluid gradient and the boundary gradient enter the pressure acceleration.
+[`RigidBodySystem`](@ref), the structure's [`BoundaryModelDummyParticles`](@ref) has its own
+`correction`. See [Boundary Corrections](@ref boundary_corrections) for how the fluid and
+boundary gradients enter the pressure acceleration and for the supported combinations.
 
 ```@autodocs
 Modules = [TrixiParticles]
