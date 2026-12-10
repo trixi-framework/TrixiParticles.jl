@@ -99,25 +99,6 @@ end
                                         points, parallelization_backend=backend)
 end
 
-# With `simd=Val(true)`, the neighbor loop of PointNeighbors.jl indexes the arrays of the
-# neighbor system with the indices of several neighbors (`PointNeighbors.LaneIndices`)
-# and expects `PointNeighbors.Lanes` with the values of all these neighbors.
-# The wrapped integration arrays are `PtrArray`s, which need a method for these indices.
-@inline function Base.getindex(A::PtrArray{<:Any, 2}, i::Int,
-                               neighbor::PointNeighbors.LaneIndices)
-    @boundscheck checkbounds(A, i, neighbor)
-    return PointNeighbors.unsafe_gather_lanes(pointer(A) + sizeof(eltype(A)) * (i - 1),
-                                              Int(stride(A, 2)), neighbor)
-end
-
-# Rows of the wrapped integration arrays, like the density `view(v, size(v, 1), :)`
-# of `current_density`, are one-dimensional `PtrArray`s with a stride.
-@inline function Base.getindex(A::PtrArray{<:Any, 1},
-                               neighbor::PointNeighbors.LaneIndices)
-    @boundscheck checkbounds(A, neighbor)
-    return PointNeighbors.unsafe_gather_lanes(pointer(A), Int(stride(A, 1)), neighbor)
-end
-
 @inline function mapreduce_neighbor(f, op, neighbors; init)
     PointNeighbors.mapreduce_neighbor(f, op, neighbors; init)
 end
