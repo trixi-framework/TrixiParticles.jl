@@ -4,7 +4,8 @@ module ProjectedSunStudy
 # No projection is installed unless a runner explicitly selects this shifting type.
 import TrixiParticles as TP
 using LinearAlgebra: dot
-using TrixiParticles: @threaded, @trixi_timeit, timer, set_zero!, extract_svector,
+using TrixiParticles: PointNeighbors, @threaded, @trixi_timeit, timer, set_zero!,
+                      extract_svector,
                       current_coordinates, foreach_system_wrapped,
                       has_hydrodynamic_interaction,
                       foreach_point_neighbor, each_integrated_particle, smoothing_length,
