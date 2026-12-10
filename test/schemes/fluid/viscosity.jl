@@ -85,8 +85,27 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -1.0895602048035404e-5, atol=6e-15)
-        @test isapprox(dv[2], 3.631867349345135e-5, atol=6e-15)
+        @test isapprox(dv[1], -1.1432000918092537e-5, atol=6e-15)
+        @test isapprox(dv[2], 3.810666972697512e-5, atol=6e-15)
+
+        # Pairs farther apart than `sqrt(epsilon) * h` are not regularized.
+        mu = nu * rho_a
+        unregularized = m_b * 2mu * dot(pos_diff, grad_kernel) /
+                        (rho_a * rho_b * distance^2) * v_diff
+        @test dv ≈ unregularized
+
+        # A near-coincident pair uses the bounded denominator and stays finite.
+        close_diff = pos_diff / distance * 1e-3 * smoothing_length
+        close_distance = norm(close_diff)
+        close_grad = TrixiParticles.smoothing_kernel_grad(system_wcsph, close_diff,
+                                                          close_distance, 1)
+        dv_close = viscosity(zero(pos_diff), system_wcsph, system_wcsph,
+                             v, v, 1, 2, close_diff, close_distance,
+                             sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, close_grad)
+        @test all(isfinite, dv_close)
+        @test dv_close ≈
+              m_b * 2mu * dot(close_diff, close_grad) /
+              (rho_a * rho_b * viscosity.epsilon * smoothing_length^2) * v_diff
     end
     @testset verbose=true "`ViscosityAdami`" begin
         viscosity = ViscosityAdami(nu=7e-3)
@@ -114,8 +133,8 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -1.089560204803541e-5, atol=6e-15)
-        @test isapprox(dv[2], 3.6318673493451364e-5, atol=6e-15)
+        @test isapprox(dv[1], -1.143200091809254e-5, atol=6e-15)
+        @test isapprox(dv[2], 3.8106669726975135e-5, atol=6e-15)
     end
     @testset verbose=true "`ViscosityMorrisSGS`" begin
         nu = 7e-3
@@ -145,8 +164,8 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -2.032835697804103e-5, atol=6e-15)
-        @test isapprox(dv[2], 6.776118992680343e-5, atol=6e-15)
+        @test isapprox(dv[1], -2.0428435043163696e-5, atol=6e-15)
+        @test isapprox(dv[2], 6.809478347721232e-5, atol=6e-15)
     end
     @testset verbose=true "`ViscosityAdamiSGS`" begin
         viscosity = ViscosityAdamiSGS(nu=7e-3)
@@ -174,8 +193,8 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -2.0328356978041036e-5, atol=6e-15)
-        @test isapprox(dv[2], 6.776118992680346e-5, atol=6e-15)
+        @test isapprox(dv[1], -2.0428435043163696e-5, atol=6e-15)
+        @test isapprox(dv[2], 6.809478347721232e-5, atol=6e-15)
     end
 
     @testset verbose=true "`ViscosityCarreauYasuda`" begin
@@ -211,8 +230,8 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -1.0895602048035410e-5, atol=6e-15)
-        @test isapprox(dv[2], 3.6318673493451364e-5, atol=6e-15)
+        @test isapprox(dv[1], -1.143200091809254e-5, atol=6e-15)
+        @test isapprox(dv[2], 3.8106669726975135e-5, atol=6e-15)
 
         # ------------------------------------------------------------------
         # 2) Shear-thinning case: fixed (precomputed) values
@@ -237,7 +256,7 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -5.3174381515989315e-9, atol=6e-15)
-        @test isapprox(dv[2], 1.7724793838663105e-8, atol=6e-15)
+        @test isapprox(dv[1], -5.579219722139188e-9, atol=6e-15)
+        @test isapprox(dv[2], 1.859739907379729e-8, atol=6e-15)
     end
 end
