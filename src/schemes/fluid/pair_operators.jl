@@ -39,11 +39,11 @@
                                         grad_kernel_neighbor)
     dv_particle += dv_pressure * pressure_correction
 
-    dv_particle = add_dv_viscosity(dv_particle, particle_system, neighbor_system,
-                                   v_particle_system, v_neighbor_system,
-                                   particle, neighbor, pos_diff, distance, sound_speed,
-                                   m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
-                                   viscosity_correction)
+    dv_particle = momentum_viscosity(dv_particle, grad_kernel_neighbor, particle_system,
+                                     neighbor_system, v_particle_system, v_neighbor_system,
+                                     particle, neighbor, pos_diff, distance, sound_speed,
+                                     m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
+                                     viscosity_correction)
 
     dv_particle = add_dv_surface_tension(dv_particle, surface_tension_a, surface_tension_b,
                                          particle_system, neighbor_system, particle,
@@ -55,6 +55,21 @@
                                   pos_diff, distance)
 
     return dv_particle
+end
+
+@inline momentum_viscosity(dv, other_gradient, args...) = add_dv_viscosity(dv, args...)
+
+# For reciprocal fluid forces use the same second endpoint gradient for both
+# pressure and viscosity. FSI and boundary laws keep their original dispatch.
+@inline function momentum_viscosity(dv, other_gradient::SVector,
+                                    system::AbstractFluidSystem,
+                                    neighbor_system::AbstractFluidSystem, v, v_neighbor, a,
+                                    b,
+                                    d, r, c, ma, mb, ra, rb, va, vb, gradient, factor)
+    viscosity = viscosity_model(system, neighbor_system)
+    isnothing(viscosity) && return dv
+    return viscosity(dv, system, neighbor_system, v, v_neighbor, a, b, d, r, c, ma, mb,
+                     ra, rb, va, vb, (gradient - other_gradient) / 2, factor)
 end
 
 @inline function momentum_gradients(mode, system, neighbor_system, d, r, a, b, threshold)
