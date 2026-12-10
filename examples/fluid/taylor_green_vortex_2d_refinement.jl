@@ -133,10 +133,12 @@ saving_callback = SolutionSavingCallback(dt=0.02)
 
 pp_callback = nothing
 
+# The refinement callback builds the graded particle distribution when it is initialized,
+# so it comes before the saving callback and the `UpdateCallback`
 refinement_callback = TrixiParticles.ParticleRefinementCallback(interval=10)
 
-callbacks = CallbackSet(info_callback, saving_callback, pp_callback, UpdateCallback(),
-                        refinement_callback)
+callbacks = CallbackSet(refinement_callback, info_callback, saving_callback, pp_callback,
+                        UpdateCallback())
 
 dt_max = min(smoothing_length / 4 * (sound_speed + U), smoothing_length^2 / (8 * nu))
 
