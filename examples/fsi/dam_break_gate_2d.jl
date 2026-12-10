@@ -120,20 +120,15 @@ fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel, smoothi
 boundary_density_calculator = AdamiPressureExtrapolation()
 
 # Clip negative boundary pressure values to avoid sticking artifacts at the boundary.
-boundary_model_tank = BoundaryModelDummyParticles(tank.boundary.density, tank.boundary.mass,
+tank_boundary_model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid_system,
                                                   boundary_density_calculator,
-                                                  smoothing_kernel, smoothing_length;
-                                                  state_equation,
+                                                  clip_negative_pressure=true)
+gate_boundary_model = BoundaryModelDummyParticles(gate; fluid_system=fluid_system,
+                                                  boundary_density_calculator,
                                                   clip_negative_pressure=true)
 
-boundary_model_gate = BoundaryModelDummyParticles(gate.density, gate.mass,
-                                                  boundary_density_calculator,
-                                                  smoothing_kernel, smoothing_length;
-                                                  state_equation,
-                                                  clip_negative_pressure=true)
-
-boundary_system_tank = WallBoundarySystem(tank.boundary, boundary_model_tank)
-boundary_system_gate = WallBoundarySystem(gate, boundary_model_gate,
+boundary_system_tank = WallBoundarySystem(tank.boundary, tank_boundary_model)
+boundary_system_gate = WallBoundarySystem(gate, gate_boundary_model,
                                           prescribed_motion=gate_movement)
 
 # ==========================================================================================
@@ -142,14 +137,13 @@ structure_smoothing_length = sqrt(2) * structure_particle_spacing
 structure_smoothing_kernel = WendlandC2Kernel{2}()
 
 # For the FSI we need the hydrodynamic masses and densities in the structure boundary model
-hydrodynamic_densites = fluid_density * ones(size(structure.density))
-hydrodynamic_masses = hydrodynamic_densites * structure_particle_spacing^2
+hydrodynamic_densities = fluid_density * ones(size(structure.density))
+hydrodynamic_masses = hydrodynamic_densities * structure_particle_spacing^2
 
-boundary_model_structure = BoundaryModelDummyParticles(hydrodynamic_densites,
-                                                       hydrodynamic_masses,
-                                                       AdamiPressureExtrapolation(),
-                                                       smoothing_kernel, smoothing_length;
-                                                       state_equation,
+boundary_model_structure = BoundaryModelDummyParticles(structure; fluid_system,
+                                                       initial_density=hydrodynamic_densities,
+                                                       hydrodynamic_mass=hydrodynamic_masses,
+                                                       correction=nothing,
                                                        clip_negative_pressure=true)
 
 structure_system = TotalLagrangianSPHSystem(structure;

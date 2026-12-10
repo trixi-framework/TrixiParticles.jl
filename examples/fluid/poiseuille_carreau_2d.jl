@@ -205,11 +205,7 @@ fluid_system = WeaklyCompressibleSPHSystem(tank.fluid;
 
 # ==========================================================================================
 # ==== Boundary
-boundary_model = BoundaryModelDummyParticles(tank.boundary.density,
-                                             tank.boundary.mass,
-                                             AdamiPressureExtrapolation(),
-                                             smoothing_kernel, smoothing_length;
-                                             state_equation, viscosity)
+boundary_model = BoundaryModelDummyParticles(tank.boundary; fluid_system, viscosity)
 
 boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
 

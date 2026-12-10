@@ -74,10 +74,8 @@ fluid_system = WeaklyCompressibleSPHSystem(tank.fluid;
 boundary_density_calculator = BernoulliPressureExtrapolation()
 
 # Clip negative boundary pressure values to avoid sticking artifacts at the boundary.
-boundary_model = BoundaryModelDummyParticles(tank.boundary.density, tank.boundary.mass,
+boundary_model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid_system,
                                              boundary_density_calculator,
-                                             fluid_smoothing_kernel, fluid_smoothing_length;
-                                             state_equation,
                                              clip_negative_pressure=true)
 
 boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
@@ -88,28 +86,26 @@ structure_smoothing_length = sqrt(2) * structure_particle_spacing
 structure_smoothing_kernel = WendlandC2Kernel{2}()
 
 # For the FSI we need the hydrodynamic masses and densities in the structure boundary model
-hydrodynamic_densites_1 = fluid_density * ones(size(sphere1.density))
-hydrodynamic_masses_1 = hydrodynamic_densites_1 *
+hydrodynamic_densities_1 = fluid_density * ones(size(sphere1.density))
+hydrodynamic_masses_1 = hydrodynamic_densities_1 *
                         structure_particle_spacing^ndims(fluid_system)
 
-structure_boundary_model_1 = BoundaryModelDummyParticles(hydrodynamic_densites_1,
-                                                         hydrodynamic_masses_1,
+structure_boundary_model_1 = BoundaryModelDummyParticles(sphere1; fluid_system,
+                                                         initial_density=hydrodynamic_densities_1,
+                                                         hydrodynamic_mass=hydrodynamic_masses_1,
                                                          boundary_density_calculator,
-                                                         fluid_smoothing_kernel,
-                                                         fluid_smoothing_length;
-                                                         state_equation,
+                                                         correction=nothing,
                                                          clip_negative_pressure=true)
 
-hydrodynamic_densites_2 = fluid_density * ones(size(sphere2.density))
-hydrodynamic_masses_2 = hydrodynamic_densites_2 *
+hydrodynamic_densities_2 = fluid_density * ones(size(sphere2.density))
+hydrodynamic_masses_2 = hydrodynamic_densities_2 *
                         structure_particle_spacing^ndims(fluid_system)
 
-structure_boundary_model_2 = BoundaryModelDummyParticles(hydrodynamic_densites_2,
-                                                         hydrodynamic_masses_2,
+structure_boundary_model_2 = BoundaryModelDummyParticles(sphere2; fluid_system,
+                                                         initial_density=hydrodynamic_densities_2,
+                                                         hydrodynamic_mass=hydrodynamic_masses_2,
                                                          boundary_density_calculator,
-                                                         fluid_smoothing_kernel,
-                                                         fluid_smoothing_length;
-                                                         state_equation,
+                                                         correction=nothing,
                                                          clip_negative_pressure=true)
 
 structure_system_1 = TotalLagrangianSPHSystem(sphere1;

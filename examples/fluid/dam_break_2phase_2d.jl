@@ -88,11 +88,8 @@ air_system_system = WeaklyCompressibleSPHSystem(air_system;
 
 # Use two copies of the wall geometry with hydrodynamic properties matched to the adjacent
 # fluid phase. The interaction matrix below disables the cross-phase wall interactions.
-water_boundary_model = BoundaryModelDummyParticles(tank.boundary.density,
-                                                   tank.boundary.mass,
+water_boundary_model = BoundaryModelDummyParticles(tank.boundary; fluid_system,
                                                    boundary_density_calculator,
-                                                   smoothing_kernel, smoothing_length;
-                                                   state_equation=state_equation,
                                                    viscosity=viscosity_wall,
                                                    clip_negative_pressure=true)
 
@@ -102,10 +99,11 @@ water_boundary_system = WallBoundarySystem(tank.boundary, water_boundary_model;
 air_boundary_density = fill(air_density, length(tank.boundary.density))
 air_boundary_mass = tank.boundary.mass .* (air_density / fluid_density)
 
-air_boundary_model = BoundaryModelDummyParticles(air_boundary_density, air_boundary_mass,
+air_boundary_model = BoundaryModelDummyParticles(tank.boundary;
+                                                 fluid_system=air_system_system,
+                                                 initial_density=air_boundary_density,
+                                                 hydrodynamic_mass=air_boundary_mass,
                                                  boundary_density_calculator,
-                                                 smoothing_kernel, smoothing_length;
-                                                 state_equation=air_eos,
                                                  viscosity=viscosity_wall,
                                                  clip_negative_pressure=true)
 
