@@ -1,28 +1,53 @@
-struct ParticleRefinementCallback{I}
-    interval::I
+struct ParticleRefinementCallback{I, N}
+    interval         :: I
+    n_startup_rounds :: N # `nothing` means `default_n_startup_rounds`
 end
 
 """
-    ParticleRefinementCallback(; interval::Integer, dt=0.0)
+    ParticleRefinementCallback(; interval::Integer=1, dt=0.0, n_startup_rounds=nothing)
 
 Callback to apply particle refinement to all fluid systems with a `ParticleRefinement`
 either at the end of every `interval` time steps or in intervals of `dt` in terms of
 integration time by adding additional `tstops` (note that this may change the solution).
+Without this callback, the systems are not refined.
 
 Before the time integration starts, the callback builds the graded particle distribution
-by applying `n_startup_rounds` refinement rounds (see `ParticleRefinement`).
+by applying `n_startup_rounds` refinement rounds to all systems with refinement.
 Refinement can add particles to a system, in which case the integrator is resized.
-After refinement, all quantities that are stored in the systems are recomputed,
-so the order of this callback relative to other callbacks does not matter.
+Therefore, every fluid system with a `ParticleRefinement` needs a `buffer_size`.
+
+During the time integration, all quantities that are stored in the systems are recomputed
+after refinement, so the order of this callback relative to other callbacks does not matter
+there. The startup, however, runs when the callbacks are initialized, which happens in
+the order of the `CallbackSet`. So put this callback before the [`SolutionSavingCallback`](@ref)
+and the [`UpdateCallback`](@ref). Otherwise, the solution at the initial time is saved
+before the startup, and the `UpdateCallback` initializes the shifting velocities
+of the particles before the startup.
 
 # Keywords
-- `interval=1`: Apply refinement at the end of every `interval` time steps.
-- `dt`: Apply refinement in regular intervals of `dt` in terms of integration time
-        by adding additional `tstops` (note that this may change the solution).
+- `interval=1`:     Apply refinement at the end of every `interval` time steps.
+                    Refinement is not applied after the last time step.
+- `dt`:             Apply refinement in regular intervals of `dt` in terms of integration
+                    time by adding additional `tstops` (note that this may change
+                    the solution). Only one of `interval` and `dt` can be set.
+- `n_startup_rounds`: Number of refinement rounds before the time integration.
+                    By default, three times the number of spacing levels between
+                    `min_spacing` and `max_spacing` (with the ratio `spacing_ratio`)
+                    of the system with the most levels, at least three.
 """
-function ParticleRefinementCallback(; interval::Integer=-1, dt=0.0)
+function ParticleRefinementCallback(; interval::Integer=-1, dt=0.0,
+                                    n_startup_rounds=nothing)
     if dt > 0 && interval !== -1
         throw(ArgumentError("setting both `interval` and `dt` is not supported"))
+    end
+
+    if interval !== -1 && interval < 1
+        throw(ArgumentError("`interval` must be positive"))
+    end
+
+    if !isnothing(n_startup_rounds) &&
+       !(n_startup_rounds isa Integer && n_startup_rounds >= 0)
+        throw(ArgumentError("`n_startup_rounds` must be a non-negative integer"))
     end
 
     # Apply refinement in intervals in terms of simulation time
@@ -34,7 +59,7 @@ function ParticleRefinementCallback(; interval::Integer=-1, dt=0.0)
         interval = 1
     end
 
-    refinement_callback = ParticleRefinementCallback(interval)
+    refinement_callback = ParticleRefinementCallback(interval, n_startup_rounds)
 
     if dt > 0
         # Add a `tstop` every `dt`
@@ -58,10 +83,18 @@ function initial_refinement!(cb, u, t, integrator)
 end
 
 function initial_refinement!(cb::ParticleRefinementCallback, u, t, integrator)
-    check_refinement_buffers(integrator.p.semi)
+    semi = integrator.p.semi
+    check_refinement_buffers(semi)
+
+    n_rounds = cb.n_startup_rounds
+    if isnothing(n_rounds)
+        n_rounds = default_n_startup_rounds(semi.systems)
+    end
 
     @trixi_timeit timer() "refinement startup" begin
-        apply_refinement!(refinement_startup!, integrator)
+        apply_refinement!(integrator) do semi, v_ode, u_ode
+            refinement_startup!(semi, v_ode, u_ode, n_rounds)
+        end
     end
 
     return integrator
@@ -79,7 +112,8 @@ function check_refinement_buffers(semi)
         if !(system.buffer isa SystemBuffer)
             throw(ArgumentError("particle refinement requires a `SystemBuffer`. " *
                                 "Pass `buffer_size` to the " *
-                                "`$(nameof(typeof(system)))` with `particle_refinement`."))
+                                "`$(nameof(typeof(system)))` when using " *
+                                "`particle_refinement`."))
         end
     end
 
@@ -90,7 +124,8 @@ end
 function (refinement_callback::ParticleRefinementCallback)(u, t, integrator)
     (; interval) = refinement_callback
 
-    return condition_integrator_interval(integrator, interval)
+    # Refining after the last time step would change the final solution
+    return condition_integrator_interval(integrator, interval, save_final_solution=false)
 end
 
 # `affect!`
@@ -109,9 +144,10 @@ function apply_refinement!(refinement_function!, integrator)
     length_u = length(u_ode)
 
     # Refinement uses the density and pressure to merge particles and to correct
-    # the particle properties after shifting (Eq. 37). Before the first time step,
-    # the summation density is not computed yet. Afterwards, the quantities are from
-    # the last stage of the time step and not from the current positions.
+    # the particle properties after shifting (Haftu et al. (2022), Eq. 37).
+    # Before the first time step, the summation density is not computed yet.
+    # During the simulation, the stored quantities are from the last stage
+    # of the previous time step, not from the current positions.
     update_systems_and_nhs(v_ode, u_ode, semi, integrator.t)
 
     refinement_function!(semi, v_ode, u_ode)

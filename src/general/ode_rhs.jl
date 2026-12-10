@@ -1,26 +1,31 @@
 function drift!(du_ode, v_ode, u_ode, p, t)
     (; semi) = p
 
-    # OrdinaryDiffEq caches may contain uninitialized memory (e.g., NaNs) after
-    # resizing the integrator (e.g., during refinement). Even after informing
-    # OrdinaryDiffEq that the state changed and the cache needs to be recalculated,
-    # this calculation is only done for active particles. As a result, the
-    # uninitialized memory in the inactive particle slots persists. This causes
-    # crashes during the integration step. Zeroing the global array here ensures
-    # inactive particles safely evaluate to zero derivatives instead.
-    set_zero!(du_ode)
-
     @trixi_timeit timer() "drift!" begin
         foreach_system(semi) do system
             du = wrap_u(du_ode, system, semi)
             v = wrap_v(v_ode, system, semi)
             u = wrap_u(u_ode, system, semi)
 
+            reset_inactive_du!(du, system, buffer(system))
             set_velocity!(du, v, u, system, semi, t)
         end
     end
 
     return du_ode
+end
+
+# After the integrator is resized (see `ParticleRefinementCallback`), the new entries
+# of the OrdinaryDiffEq caches are uninitialized. `set_velocity!` only writes active
+# particles, so the entries of inactive particles in `du` would keep this garbage
+# (possibly NaN) and propagate it into `u_ode`.
+# Only systems with a `SystemBuffer` have inactive particles.
+@inline reset_inactive_du!(du, system, buffer) = du
+
+function reset_inactive_du!(du, system, ::SystemBuffer)
+    set_zero!(du)
+
+    return du
 end
 
 # Generic fallback for all systems that don't define this function

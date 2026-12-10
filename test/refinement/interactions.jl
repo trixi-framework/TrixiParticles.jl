@@ -2,7 +2,7 @@
     smoothing_kernel = WendlandC2Kernel{2}()
     state_equation = StateEquationCole(; sound_speed=10.0, reference_density=1000.0,
                                        exponent=7)
-    refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=0.5, min_spacing=0.05,
+    refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2, min_spacing=0.05,
                                                    max_spacing=0.1,
                                                    reference_density=1000.0)
 
