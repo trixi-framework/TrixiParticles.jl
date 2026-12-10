@@ -3,8 +3,8 @@
 using LinearAlgebra: dot, norm
 using Statistics: quantile
 
-if !isdefined(@__MODULE__, :tgv_relax!)
-    include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
+if !isdefined(@__MODULE__, :relax_periodic_particles!)
+    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
 end
 if !isdefined(@__MODULE__, :SunShiftingStudy)
     include(joinpath(validation_dir(), "general", "sun_shifting.jl"))
@@ -21,7 +21,8 @@ function shear_wave_initial_condition(n, seed, nu)
     n >= 16 || throw(ArgumentError("use at least 16 particles per axis"))
     dx = 1 / n
     coords = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0).coordinates
-    tgv_relax!(coords, dx, seed)
+    box = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
+    relax_periodic_particles!(coords, dx, box; seed)
     return InitialCondition(; coordinates=coords, density=1.0, pressure=0.0,
                             particle_spacing=dx,
                             velocity=x -> shear_velocity(x, 0.0, nu))

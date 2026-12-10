@@ -76,7 +76,8 @@ for n in resolutions, seed in seeds
         throw(ArgumentError("use at least 16 particles per axis for the periodic 5Δx stencil"))
     dx = 1 / n
     coords = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0).coordinates
-    tgv_relax!(coords, dx, seed)
+    box = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
+    relax_periodic_particles!(coords, dx, box; seed)
     ic = InitialCondition(; coordinates=coords, particle_spacing=dx,
                           density=x -> rotating_core_reference(x, sound_speed).density,
                           pressure=x -> rotating_core_reference(x, sound_speed).pressure,

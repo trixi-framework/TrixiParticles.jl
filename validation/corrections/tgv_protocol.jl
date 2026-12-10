@@ -1,7 +1,7 @@
 using LinearAlgebra: dot
 
-if !isdefined(@__MODULE__, :tgv_relax!)
-    include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
+if !isdefined(@__MODULE__, :relax_periodic_particles!)
+    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
 end
 if !isdefined(@__MODULE__, :SunShiftingStudy)
     include(joinpath(validation_dir(), "general", "sun_shifting.jl"))
@@ -11,7 +11,8 @@ function tgv_initial_condition(n, distribution, seed, c)
     dx = 1.0 / n
     coordinates = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0).coordinates
     if distribution === :relaxed
-        tgv_relax!(coordinates, dx, seed)
+        box = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
+        relax_periodic_particles!(coordinates, dx, box; seed)
     elseif distribution !== :lattice
         throw(ArgumentError("initial_distribution must be :relaxed or :lattice"))
     end
