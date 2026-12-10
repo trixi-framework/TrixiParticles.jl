@@ -1,6 +1,6 @@
 @trixi_testset "Taylor–Green initial conditions and timestep bounds" begin
     example = joinpath(examples_dir(), "fluid", "taylor_green_vortex_2d.jl")
-    dx = 1 / 16
+    dx = 1 / 12 # too few cells for a periodic grid during relaxation
     trixi_include(@__MODULE__, example; particle_spacing=dx, ode=nothing, sol=nothing)
     @test particle_layout === :relaxed
     x = copy(fluid.coordinates)
