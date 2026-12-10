@@ -43,10 +43,13 @@
                     fill!(getproperty(system.cache, field), NaN)
                 end
 
-                TrixiParticles.update!(density_diffusion,
-                                       TrixiParticles.wrap_v(v_ode, system, semi),
-                                       TrixiParticles.wrap_u(u_ode, system, semi),
-                                       system, semi)
+                # The CPU wrappers hold pointers without keeping the backing arrays alive.
+                GC.@preserve v_ode u_ode begin
+                    TrixiParticles.update!(density_diffusion,
+                                           TrixiParticles.wrap_v(v_ode, system, semi),
+                                           TrixiParticles.wrap_u(u_ode, system, semi),
+                                           system, semi)
+                end
 
                 return (copy(system.cache.density_diffusion_correction_matrix),
                         copy(system.cache.density_diffusion_normalized_density_gradient))
