@@ -18,7 +18,6 @@ struct ParticleRefinement{ELTYPE, RC, SP, SC}
     max_mass_factor    :: ELTYPE
     min_mass_factor    :: ELTYPE # Merge limit after splitting, see `merge_particles!`
     shifting_technique :: SC     # Shifting after splitting and merging, see `shift_particles!`
-    n_startup_rounds   :: Int    # Number of refinement rounds in `refinement_startup!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
@@ -26,16 +25,22 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             refinement_criteria=SpatialRefinementCriterion(),
                             splitting_pattern=HexagonalSplitting(),
                             max_mass_factor=21 // 20, min_mass_factor=1 // 2,
-                            shifting_technique=ShiftingHaftu(),
-                            n_startup_rounds=default_n_startup_rounds(spacing_ratio,
-                                                                      min_spacing,
-                                                                      max_spacing))
+                            shifting_technique=ShiftingHaftu())
     if !(refinement_criteria isa Tuple)
         refinement_criteria = (refinement_criteria,)
     end
 
     if !(max_mass_factor > 1)
         throw(ArgumentError("`max_mass_factor` must be larger than 1"))
+    end
+
+    if !(spacing_ratio > 1)
+        throw(ArgumentError("`spacing_ratio` must be larger than 1"))
+    end
+
+    if !(0 < min_spacing <= max_spacing)
+        throw(ArgumentError("`min_spacing` must be positive and not larger than " *
+                            "`max_spacing`"))
     end
 
     # An empty tuple or another type would fail inside the refinement kernel
@@ -58,16 +63,30 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     return ParticleRefinement(spacing_ratio, min_spacing, max_spacing,
                               smoothing_length_factor, reference_density,
                               refinement_criteria, splitting_pattern, max_mass_factor,
-                              min_mass_factor, shifting_technique, n_startup_rounds)
+                              min_mass_factor, shifting_technique)
 end
+
+# The default number of refinement rounds of the startup in the `ParticleRefinementCallback`.
+# Every round refines all systems, so use the number of the system that needs the most.
+function default_n_startup_rounds(systems::Tuple)
+    return maximum(system -> default_n_startup_rounds(get_refinement(system)), systems)
+end
+
+default_n_startup_rounds(::Nothing) = 0
 
 # The spacing changes by at most `spacing_ratio` per call of Alg. 1, so it takes
 # `log(max_spacing / min_spacing) / log(spacing_ratio)` calls to build the full band.
 # As in the reference code, use three times this number.
-function default_n_startup_rounds(spacing_ratio, min_spacing, max_spacing)
-    n_levels = ceil(Int, log(max_spacing / min_spacing) / log(spacing_ratio))
+function default_n_startup_rounds(refinement::ParticleRefinement)
+    (; spacing_ratio, min_spacing, max_spacing) = refinement
 
-    return 3 * max(n_levels, 1)
+    n_levels = log(max_spacing / min_spacing) / log(spacing_ratio)
+
+    # When `max_spacing / min_spacing` is a power of `spacing_ratio`, rounding errors
+    # can put `n_levels` just above the exact integer, which would add a level
+    n_levels_ = ceil(Int, n_levels - sqrt(eps(n_levels)))
+
+    return 3 * max(n_levels_, 1)
 end
 
 # The largest smoothing length a particle can have with this refinement.
@@ -77,8 +96,10 @@ end
 @inline function max_smoothing_length(system)
     (; max_spacing, max_mass_factor) = get_refinement(system)
 
-    return spacing_to_smoothing_length(system,
-                                       max_mass_factor^(1 / ndims(system)) * max_spacing)
+    # `root_ndims` keeps the element type, see below
+    max_spacing_ = root_ndims(max_mass_factor, Val(ndims(system))) * max_spacing
+
+    return spacing_to_smoothing_length(system, max_spacing_)
 end
 
 # The smoothing length that determines the search radius of the neighborhood searches
@@ -125,12 +146,16 @@ function check_refinement_search_radii(semi)
 
                 # A search radius of zero is used for neighborhood searches that are never used
                 if 0 < search_radius < required_radius
-                    @warn "the neighborhood search of the system " *
-                          "`$(nameof(typeof(system_)))` with the neighbor system " *
-                          "`$(nameof(typeof(neighbor_)))` has the search radius " *
-                          "$search_radius, which is smaller than the compact support " *
-                          "$required_radius of the largest smoothing length possible with " *
-                          "particle refinement. Neighbors of coarse particles will be missed."
+                    # The constructors only accept smoothing lengths that the search radius
+                    # covers, so this is a bug and not a problem of the setup
+                    @warn "the neighborhood search of system " *
+                          "$(system_indices(system_, semi)) " *
+                          "(`$(nameof(typeof(system_)))`) with neighbor system " *
+                          "$(system_indices(neighbor_, semi)) " *
+                          "(`$(nameof(typeof(neighbor_)))`) has the search radius " *
+                          "$search_radius, but particle refinement requires at least " *
+                          "$required_radius. Neighbors of the coarsest particles will be " *
+                          "missed. Please report this as a bug."
                 end
             end
         end
@@ -139,14 +164,8 @@ function check_refinement_search_radii(semi)
     return semi
 end
 
-"""
-    refinement!(semi, v_ode, u_ode)
-
-Apply one round of particle refinement to all fluid systems with particle refinement.
-
-!!! warning
-    This can change the length of `v_ode` and `u_ode` (see `resize_systems!`).
-"""
+# Apply one round of particle refinement to all fluid systems with particle refinement.
+# Note that this can change the length of `v_ode` and `u_ode` (see `resize_systems!`).
 function refinement!(semi, v_ode, u_ode)
     foreach_system(semi) do system
         isnothing(get_refinement(system)) && return
@@ -182,14 +201,7 @@ end
 
 # Build the graded spacing field and the matching particle distribution
 # before the time integration starts.
-function refinement_startup!(semi, v_ode, u_ode)
-    n_rounds = 0
-    foreach_system(semi) do system
-        refinement = get_refinement(system)
-        isnothing(refinement) && return
-        n_rounds = max(n_rounds, refinement.n_startup_rounds)
-    end
-
+function refinement_startup!(semi, v_ode, u_ode, n_rounds)
     for _ in 1:n_rounds
         refinement!(semi, v_ode, u_ode)
     end
@@ -205,7 +217,7 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
      reference_density, refinement_criteria, splitting_pattern, max_mass_factor,
-     min_mass_factor, shifting_technique, n_startup_rounds) = refinement
+     min_mass_factor, shifting_technique) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
@@ -213,8 +225,7 @@ function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
                               convert(ELTYPE, reference_density), refinement_criteria,
                               convert_splitting_eltype(splitting_pattern, ELTYPE),
                               convert(ELTYPE, max_mass_factor),
-                              convert(ELTYPE, min_mass_factor), shifting_technique,
-                              n_startup_rounds)
+                              convert(ELTYPE, min_mass_factor), shifting_technique)
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.

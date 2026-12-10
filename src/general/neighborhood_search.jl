@@ -94,38 +94,60 @@ end
 
 # === Compact support selection ===
 # -- Generic
-@inline function compact_support(system, neighbor)
+@inline compact_support(system, neighbor) = search_compact_support(system)
+
+# The compact support of a system without its neighbors
+@inline function search_compact_support(system)
     (; smoothing_kernel) = system
-    # TODO: Variable search radius for NHS?
+
     return compact_support(smoothing_kernel, initial_smoothing_length(system))
 end
 
-@inline compact_support(system::AbstractFluidSystem,
-                        neighbor) = search_compact_support(system)
-
-@inline function compact_support(system::AbstractFluidSystem,
-                                 neighbor::AbstractFluidSystem)
-    compact_support_ = search_compact_support(system)
-
-    # Fluid-fluid pairs with variable smoothing lengths interact within the compact support
-    # of the larger smoothing length (see `pair_in_support`). So a fluid must find all
-    # particles of a refined fluid within their largest compact support.
-    has_variable_smoothing_length(neighbor) || return compact_support_
-
-    # Don't call `compact_support(neighbor, system)` here, which would call this function
-    # again when both fluids have variable smoothing lengths.
-    return max(compact_support_, search_compact_support(neighbor))
-end
-
-# The compact support of a fluid without its neighbors.
-# With particle refinement, this is the compact support of the largest smoothing length
-# a particle can have, since the search radius is never changed after
-# the neighborhood search is created.
+# -- Fluid systems
+# With particle refinement, the compact support of a fluid without its neighbors is
+# the compact support of the largest smoothing length a particle can have, since
+# the search radius is never changed after the neighborhood search is created.
 @inline function search_compact_support(system::AbstractFluidSystem)
     (; smoothing_kernel) = system
 
     return compact_support(smoothing_kernel, search_smoothing_length(system))
 end
+
+@inline function compact_support(system::AbstractFluidSystem, neighbor)
+    compact_support_ = search_compact_support(system)
+
+    # Pairs with variable smoothing lengths interact within the compact support of
+    # the larger smoothing length (see `pair_in_support`). So when one of both systems
+    # has variable smoothing lengths, the search must find all neighbors within
+    # the larger of both compact supports, in both directions.
+    has_variable_smoothing_length(system, neighbor) || return compact_support_
+
+    return max(compact_support_, pair_compact_support(neighbor))
+end
+
+# The largest compact support of a neighbor of a fluid in a pair, from the smoothing length
+# that `pair_smoothing_lengths` uses for the neighbor.
+# Don't call `compact_support(neighbor, system)` here, which would call the function above
+# again when both fluids have variable smoothing lengths.
+@inline pair_compact_support(neighbor::AbstractFluidSystem) = search_compact_support(neighbor)
+
+@inline function pair_compact_support(neighbor::Union{TotalLagrangianSPHSystem,
+                                                      RigidBodySystem,
+                                                      WallBoundarySystem})
+    return pair_compact_support(neighbor, neighbor.boundary_model)
+end
+
+@inline function pair_compact_support(neighbor, model::BoundaryModelDummyParticles)
+    (; smoothing_kernel, smoothing_length) = model
+
+    return compact_support(smoothing_kernel, smoothing_length)
+end
+
+# Other neighbors don't have their own smoothing length in a pair with a fluid
+# (e.g., `BoundaryModelMonaghanKajtar`, see `pair_smoothing_length`), so the compact
+# support of the fluid is enough.
+@inline pair_compact_support(neighbor, model) = zero(eltype(neighbor))
+@inline pair_compact_support(neighbor) = zero(eltype(neighbor))
 
 # -- Open boundary systems
 @inline function compact_support(system::OpenBoundarySystem,
