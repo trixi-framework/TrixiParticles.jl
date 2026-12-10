@@ -33,8 +33,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
+### Features
+
+- Sun shifting supports local strain and pair-separation speeds and an optional
+  projection that reduces changes to the raw summed density.
 ### Important Bugfixes
 
+- Integrated Sun shifting now preserves uniform continuity density and transports EDAC
+  pressure along the shifted trajectory. Setting EDAC `alpha=0` disables pressure
+  diffusion without producing a non-finite pressure rate.
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed double-counted Monaghan-Kajtar repulsion in TVF momentum and
