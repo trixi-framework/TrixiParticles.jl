@@ -164,6 +164,14 @@ end
 
 @inline pressure_acceleration_formulation(system) = system.pressure_acceleration_formulation
 
+@inline function pressure_acceleration(system::AbstractFluidSystem,
+                                       neighbor_system::AbstractFluidSystem,
+                                       particle, neighbor, m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                       pos_diff, distance, W_a, correction, W_b::SVector)
+    return pressure_acceleration_formulation(system)(m_a, m_b, rho_a, rho_b, p_a, p_b, W_a,
+                                                     W_b)
+end
+
 @inline pressure_reference(system, particle) = zero(eltype(system))
 @inline pressure_reference_enabled(system) = false
 
