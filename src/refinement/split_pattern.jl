@@ -34,6 +34,7 @@ struct HexagonalSplitting{ELTYPE} <: AbstractSplittingPattern
     end
 end
 
+# The fluid system converts the values to its element type (see `convert_refinement_eltype`)
 function convert_splitting_eltype(pattern::HexagonalSplitting, ELTYPE)
     return HexagonalSplitting(epsilon=convert(ELTYPE, pattern.epsilon),
                               alpha=convert(ELTYPE, pattern.alpha))

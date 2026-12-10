@@ -124,7 +124,11 @@ end
                                                                            neighbor,
                                                                            pos_diff,
                                                                            distance
-            h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+            # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
+            # in bounds of the respective system
+            h_a,
+            h_b = @inbounds pair_smoothing_lengths(system, neighbor_system,
+                                                   particle, neighbor)
             h_ab = (h_a + h_b) / 2
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
 
@@ -148,24 +152,28 @@ end
 # divided by the smoothing length of its particle.
 function apply_shift!(system, u, semi, theta, max_shift_factor)
     (; shift, total_shift, relative_shift) = system.cache
-    NDIMS = ndims(system)
+
+    # The kernels in this file use `Val(ndims(system))`, which is a constant of the system
+    # type. A local variable `NDIMS = ndims(system)` captured by a kernel is a runtime value
+    # inside the kernel, so `Val(NDIMS)` would be a dynamic call, which fails on GPUs.
 
     set_zero!(relative_shift)
 
     @threaded semi for particle in each_integrated_particle(system)
-        shift_a = extract_svector_flat(shift, Val(NDIMS), particle)
+        # `each_integrated_particle` only returns particles that are in bounds
+        shift_a = @inbounds extract_svector_flat(shift, Val(ndims(system)), particle)
         shift_norm = norm(shift_a)
-        h_a = smoothing_length(system, particle)
+        h_a = @inbounds smoothing_length(system, particle)
 
         max_shift = max_shift_factor * h_a
         factor = theta * shift_norm > max_shift ? max_shift / shift_norm : theta
         applied_shift = factor * shift_a
 
-        position = current_coords(u, system, particle) + applied_shift
-        set_particle_position!(u, system, particle, position)
-        add_svector_flat!(total_shift, applied_shift, particle)
+        position = @inbounds current_coords(u, system, particle) + applied_shift
+        @inbounds set_particle_position!(u, system, particle, position)
+        @inbounds add_svector_flat!(total_shift, applied_shift, particle)
 
-        relative_shift[particle] = shift_norm / h_a
+        @inbounds relative_shift[particle] = shift_norm / h_a
     end
 
     # Only the self-interaction neighborhood search is used in the next iteration
@@ -183,7 +191,6 @@ function correct_properties!(system, v, u, v_ode, u_ode, semi)
     (; total_shift, velocity_correction, pressure_correction,
      density_correction) = system.cache
     smoothing_kernel = system_smoothing_kernel(system)
-    NDIMS = ndims(system)
 
     set_zero!(velocity_correction)
     set_zero!(pressure_correction)
@@ -204,7 +211,11 @@ function correct_properties!(system, v, u, v_ode, u_ode, semi)
                                                                            neighbor,
                                                                            pos_diff,
                                                                            distance
-            h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+            # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
+            # in bounds of the respective system
+            h_a,
+            h_b = @inbounds pair_smoothing_lengths(system, neighbor_system,
+                                                   particle, neighbor)
             grad_kernel = kernel_grad(smoothing_kernel, pos_diff, distance, (h_a + h_b) / 2)
 
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
@@ -215,7 +226,8 @@ function correct_properties!(system, v, u, v_ode, u_ode, semi)
             p_a = @inbounds current_pressure(v, system, particle)
             p_b = @inbounds current_pressure(v_neighbor, neighbor_system, neighbor)
 
-            shift_a = @inbounds extract_svector_flat(total_shift, Val(NDIMS), particle)
+            shift_a = @inbounds extract_svector_flat(total_shift, Val(ndims(system)),
+                                                     particle)
             weight = m_b / rho_b * dot(grad_kernel, shift_a)
 
             @inbounds add_svector_flat!(velocity_correction, weight * (v_b - v_a),
@@ -226,20 +238,24 @@ function correct_properties!(system, v, u, v_ode, u_ode, semi)
     end
 
     @threaded semi for particle in each_integrated_particle(system)
-        velocity = current_velocity(v, system, particle) +
-                   extract_svector_flat(velocity_correction, Val(NDIMS), particle)
-        pressure = current_pressure(v, system, particle) + pressure_correction[particle]
+        # `each_integrated_particle` only returns particles that are in bounds
+        velocity = @inbounds current_velocity(v, system, particle) +
+                             extract_svector_flat(velocity_correction, Val(ndims(system)),
+                                                  particle)
+        pressure = @inbounds current_pressure(v, system, particle) +
+                             pressure_correction[particle]
 
-        set_particle_velocity!(v, system, particle, velocity)
-        set_particle_pressure!(v, system, particle, pressure)
-        correct_density!(v, system, system.density_calculator, particle,
-                         density_correction[particle])
+        @inbounds set_particle_velocity!(v, system, particle, velocity)
+        @inbounds set_particle_pressure!(v, system, particle, pressure)
+        @inbounds correct_density!(v, system, system.density_calculator, particle,
+                                   density_correction[particle])
     end
 
     return system
 end
 
-@inline function correct_density!(v, system, ::ContinuityDensity, particle, correction)
+@propagate_inbounds function correct_density!(v, system, ::ContinuityDensity, particle,
+                                              correction)
     density = current_density(v, system, particle) + correction
     set_particle_density!(v, system, particle, density)
 
@@ -258,7 +274,10 @@ function update_smoothing_lengths!(system, u, semi)
     ELTYPE = eltype(system)
 
     system_coords = current_coordinates(u, system)
+
+    # Get these outside of the loop, since `semi` cannot be passed to a GPU kernel
     neighborhood_search = get_neighborhood_search(system, semi)
+    backend = semi.parallelization_backend
 
     # Sum of the masses and number of neighbors
     init = (zero(ELTYPE), 0)
@@ -266,23 +285,26 @@ function update_smoothing_lengths!(system, u, semi)
 
     # Each thread only reads and writes the smoothing length of its own particle
     @threaded semi for particle in each_integrated_particle(system)
-        radius = compact_support(smoothing_kernel, smoothing_length(system, particle))
+        # `each_integrated_particle` only returns particles that are in bounds
+        h_a = @inbounds smoothing_length(system, particle)
+        radius = compact_support(smoothing_kernel, h_a)
 
         mass_sum,
         n_neighbors = mapreduce_neighbor(op, system_coords, system_coords,
-                                         neighborhood_search,
-                                         semi.parallelization_backend,
+                                         neighborhood_search, backend,
                                          particle; init) do particle, neighbor, _, distance
             distance > radius && return init
 
-            return (hydrodynamic_mass(system, neighbor), 1)
+            # The neighborhood search makes sure that `neighbor` is in bounds
+            return (@inbounds(hydrodynamic_mass(system, neighbor)), 1)
         end
 
         # The particle itself is always a neighbor
         mass_avg = mass_sum / n_neighbors
-        spacing = (mass_avg / reference_density)^(1 / ndims(system))
-        set_particle_smoothing_length!(system, particle,
-                                       spacing_to_smoothing_length(system, spacing))
+        spacing = root_ndims(mass_avg / reference_density, Val(ndims(system)))
+        @inbounds set_particle_smoothing_length!(system, particle,
+                                                 spacing_to_smoothing_length(system,
+                                                                             spacing))
     end
 
     return system

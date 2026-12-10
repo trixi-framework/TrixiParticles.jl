@@ -315,12 +315,14 @@ function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
                               convert(ELTYPE, min_mass_factor), shifting_technique)
 end
 
-# `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
+# `x^(1 / NDIMS)` and `x^NDIMS`, e.g., to convert between particle volume and spacing.
 # With `Float32` arguments, `^` computes in `Float64` on the CPU, which some GPUs don't
-# support.
+# support, and `x^NDIMS` is only a multiplication for a literal exponent.
 @inline root_ndims(x, ::Val{1}) = x
 @inline root_ndims(x, ::Val{2}) = sqrt(x)
 @inline root_ndims(x, ::Val{3}) = cbrt(x)
+
+@inline power_ndims(x, ::Val{NDIMS}) where {NDIMS} = Base.literal_pow(^, x, Val(NDIMS))
 
 # With refinement, the particle spacing follows from the mass of the particle.
 # The particles of an `OpenBoundarySystem` carry a mass as well.
@@ -437,20 +439,23 @@ end
 @propagate_inbounds function reference_mass(system, particle)
     (; reference_density) = get_refinement(system)
 
-    return reference_density * system.cache.target_spacing[particle]^ndims(system)
+    spacing = system.cache.target_spacing[particle]
+
+    return reference_density * power_ndims(spacing, Val(ndims(system)))
 end
 
 # A particle that is activated in a fluid system, e.g. by an inflow, gets the target spacing
 # that corresponds to its mass. Otherwise, it would keep the values of the buffer slot.
 @inline initialize_refined_particle!(system, particle) = system
 
-@inline function initialize_refined_particle!(system::AbstractFluidSystem, particle)
+@propagate_inbounds function initialize_refined_particle!(system::AbstractFluidSystem,
+                                                          particle)
     return initialize_refined_particle!(system, get_refinement(system), particle)
 end
 
 @inline initialize_refined_particle!(system, ::Nothing, particle) = system
 
-@inline function initialize_refined_particle!(system, refinement, particle)
+@propagate_inbounds function initialize_refined_particle!(system, refinement, particle)
     (; target_spacing, is_fixed) = system.cache
 
     target_spacing[particle] = particle_spacing(system, refinement, particle)

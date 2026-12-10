@@ -27,8 +27,8 @@ end
 # WARNING!
 # Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
 # outside of callbacks.
-@inline function set_particle_velocity!(v, system::AbstractFluidSystem, particle,
-                                        particle_velocity)
+@propagate_inbounds function set_particle_velocity!(v, system::AbstractFluidSystem,
+                                                    particle, particle_velocity)
     # Use `current_velocity` instead of indexing `v` directly, since `v` can contain
     # additional rows (e.g., the density with `ContinuityDensity`).
     velocity = current_velocity(v, system)
@@ -40,7 +40,8 @@ end
     return v
 end
 
-@inline function set_particle_position!(u, system::AbstractFluidSystem, particle, position)
+@propagate_inbounds function set_particle_position!(u, system::AbstractFluidSystem,
+                                                    particle, position)
     coordinates = current_coordinates(u, system)
 
     for dim in 1:ndims(system)
@@ -52,7 +53,7 @@ end
 
 # Unlike the setters above, this changes the system and not `v` or `u`.
 # Like them, it should only be used inside a callback and is defined for fluid systems only.
-@inline function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
+@propagate_inbounds function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
     system.mass[particle] = mass
 
     return system
@@ -94,16 +95,17 @@ end
 
 # Kernel gradient shared by both particles of a pair.
 # Callers must skip pairs with (almost) zero distance (see `skip_zero_distance`).
-@inline function symmetric_kernel_grad(particle_system, neighbor_system,
-                                       pos_diff, distance, particle, neighbor)
+@propagate_inbounds function symmetric_kernel_grad(particle_system, neighbor_system,
+                                                   pos_diff, distance, particle, neighbor)
     return symmetric_kernel_grad(Val(has_variable_smoothing_length(particle_system,
                                                                    neighbor_system)),
                                  particle_system, neighbor_system,
                                  pos_diff, distance, particle, neighbor)
 end
 
-@inline function symmetric_kernel_grad(::Val{false}, particle_system, neighbor_system,
-                                       pos_diff, distance, particle, neighbor)
+@propagate_inbounds function symmetric_kernel_grad(::Val{false}, particle_system,
+                                                   neighbor_system, pos_diff, distance,
+                                                   particle, neighbor)
     # Callers skip zero distances, so we can use the unsafe version of the kernel gradient
     # to avoid redundant zero checks.
     return smoothing_kernel_grad_unsafe(particle_system, pos_diff, distance, particle)
@@ -111,8 +113,9 @@ end
 
 # With variable smoothing lengths, the average of the gradients of both particles keeps
 # the pair interaction antisymmetric.
-@inline function symmetric_kernel_grad(::Val{true}, particle_system, neighbor_system,
-                                       pos_diff, distance, particle, neighbor)
+@propagate_inbounds function symmetric_kernel_grad(::Val{true}, particle_system,
+                                                   neighbor_system, pos_diff, distance,
+                                                   particle, neighbor)
     grad_kernel_a,
     grad_kernel_b = pair_kernel_grads(particle_system, neighbor_system,
                                       pos_diff, distance, particle, neighbor)
@@ -123,8 +126,8 @@ end
 # The kernel gradients with the smoothing lengths of both particles of a pair.
 # The neighborhood search can return pairs outside of the compact support of either
 # particle, so we need the safe version, which is zero there.
-@inline function pair_kernel_grads(particle_system, neighbor_system,
-                                   pos_diff, distance, particle, neighbor)
+@propagate_inbounds function pair_kernel_grads(particle_system, neighbor_system,
+                                               pos_diff, distance, particle, neighbor)
     kernel = system_smoothing_kernel(particle_system)
     h_a, h_b = pair_smoothing_lengths(particle_system, neighbor_system, particle, neighbor)
 

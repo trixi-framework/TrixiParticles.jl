@@ -26,6 +26,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   - The `ParticleRefinementCallback` applies refinement during the simulation.
     Neighborhood searches cover the largest smoothing length a particle can reach (#1389).
   - Refinement works together with an `OpenBoundarySystem` (#1390).
+  - Refinement runs on GPUs. The function of a `SolutionRefinementCriterion` is called as
+    `target_spacing(system, particle, v, u)`, without `semi` (#TODO).
 
 ## Version 0.5.4
 

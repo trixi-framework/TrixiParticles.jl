@@ -17,16 +17,16 @@ struct SpatialRefinementCriterion <: AbstractRefinementCriterion end
     SolutionRefinementCriterion(target_spacing)
 
 Refinement criterion that sets the target spacing of fluid particles based on the solution.
-The function `target_spacing(system, particle, v, u, semi)` returns the requested target
-spacing of `particle` as a number of type `eltype(system)`, where `system` is the fluid
-system, `v` and `u` are its velocity and coordinate arrays (as returned by `wrap_v` and
-`wrap_u`), and `semi` is the [`Semidiscretization`](@ref). The criterion is only active where
-the requested spacing is smaller than `max_spacing` of the [`ParticleRefinement`](@ref).
+The function `target_spacing(system, particle, v, u)` returns the requested target
+spacing of `particle`, where `system` is the fluid system and `v` and `u` are its velocity
+and coordinate arrays (as returned by `wrap_v` and `wrap_u`). The spacing is converted to
+`eltype(system)`. The criterion is only active where the requested spacing is smaller than
+`max_spacing` of the [`ParticleRefinement`](@ref).
 
 # Example
 Request the spacing `0.01` in the region `x < 0.5`:
 ```julia
-function region_target_spacing(system, particle, v, u, semi)
+function region_target_spacing(system, particle, v, u)
     ELTYPE = eltype(system)
     return u[1, particle] < 0.5 ? convert(ELTYPE, 0.01) : typemax(ELTYPE)
 end
@@ -37,6 +37,18 @@ region_criterion = SolutionRefinementCriterion(region_target_spacing)
 A solution criterion can only decrease the target spacing,
 and it does not apply to particles near boundaries (see [`SpatialRefinementCriterion`](@ref)).
 With multiple solution criteria, the smallest requested spacing is used.
+
+!!! note "GPU"
+    The function is called for all particles in parallel, which is a GPU kernel when
+    running on a GPU. Then, it must not allocate or throw, and it should not compute
+    in `Float64` when the simulation uses `Float32`.
+    It must also not read non-constant global variables, which is easy to miss in
+    a script. Capture them in a `let` block instead:
+    ```julia
+    criterion_function = let refined_spacing = refined_spacing
+        (system, particle, v, u) -> refined_spacing
+    end
+    ```
 """
 struct SolutionRefinementCriterion{F} <: AbstractRefinementCriterion
     target_spacing::F
@@ -101,20 +113,26 @@ function apply_spatial_criterion!(system,
                                                                        _, distance
         # Only boundary particles within the compact support of the pair count.
         # The neighborhood search can also return pairs that are further apart.
-        pair_in_support(system, neighbor_system, particle, neighbor, distance) || return
+        # The neighborhood search makes sure that `particle` and `neighbor` are in bounds.
+        (@inbounds pair_in_support(system, neighbor_system, particle, neighbor,
+                                   distance)) || return
 
         # Not `initial_condition.particle_spacing`: a `RigidBodySystem` overrides it,
         # and it is `-1` for an initial condition without a spacing.
-        neighbor_spacing = boundary_particle_spacing(neighbor_system, neighbor)
+        # Convert it, so that a `Float64` boundary does not promote a `Float32` fluid.
+        neighbor_spacing = convert(eltype(system),
+                                   @inbounds boundary_particle_spacing(neighbor_system,
+                                                                       neighbor))
 
         # The first boundary in this call overwrites the target spacing of the previous
         # call, further boundaries can only decrease it (`MarkBoundary` in the code
         # of Haftu et al.). Note that each thread only writes to its own `particle`.
-        if is_fixed[particle]
-            target_spacing[particle] = min(target_spacing[particle], neighbor_spacing)
+        if @inbounds is_fixed[particle]
+            @inbounds target_spacing[particle] = min(target_spacing[particle],
+                                                     neighbor_spacing)
         else
-            target_spacing[particle] = neighbor_spacing
-            is_fixed[particle] = true
+            @inbounds target_spacing[particle] = neighbor_spacing
+            @inbounds is_fixed[particle] = true
         end
     end
 
@@ -130,22 +148,32 @@ function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
 
     @threaded semi for particle in each_integrated_particle(system)
         # Particles near boundaries keep the boundary spacing
-        # (`SolutionAdaptive` in the code of Haftu et al.)
-        is_fixed[particle] && return
+        # (`SolutionAdaptive` in the code of Haftu et al.).
+        # `each_integrated_particle` only returns particles that are in bounds.
+        (@inbounds is_fixed[particle]) && return
 
         requested_spacing = mapreduce(min, solution_criteria) do criterion
-            return criterion.target_spacing(system, particle, v, u, semi)
+            return requested_target_spacing(criterion, system, particle, v, u)
         end
 
         # The criteria are only active where they request a spacing below `max_spacing`
         requested_spacing < max_spacing || return
 
         # A solution criterion can only decrease the spacing of the previous call
-        target_spacing[particle] = min(target_spacing[particle], requested_spacing)
-        is_fixed[particle] = true
+        @inbounds target_spacing[particle] = min(target_spacing[particle],
+                                                 requested_spacing)
+        @inbounds is_fixed[particle] = true
     end
 
     return system
+end
+
+@inline function requested_target_spacing(criterion::SolutionRefinementCriterion, system,
+                                          particle, v, u)
+    # Convert the spacing, so that a `Float64` value does not promote a `Float32` simulation
+    spacing = criterion.target_spacing(system, particle, v, u)
+
+    return convert(eltype(system), spacing)
 end
 
 # The particle spacing of a boundary particle: `particle_spacing(system, particle)`.

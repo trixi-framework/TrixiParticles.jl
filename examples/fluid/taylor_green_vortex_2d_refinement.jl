@@ -77,18 +77,19 @@ fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.
                          density=fluid_density, pressure=initial_pressure_function,
                          velocity=initial_velocity_function)
 
-box_logic = (system, particle, v, u,
-             semi) -> begin
-    x_min = 0.35
-    x_max = 0.65
-    y_min = 0.35
-    y_max = 0.65
+box_logic = let min_spacing = min_spacing, max_spacing = max_spacing
+    (system, particle, v, u) -> begin
+        x_min = 0.35
+        x_max = 0.65
+        y_min = 0.35
+        y_max = 0.65
 
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
+        pos = TrixiParticles.current_coords(u, system, particle)
+        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+            return min_spacing
+        else
+            return max_spacing
+        end
     end
 end
 

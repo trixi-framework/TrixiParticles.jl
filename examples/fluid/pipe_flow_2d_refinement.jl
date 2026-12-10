@@ -86,33 +86,35 @@ state_equation = nothing
 # ==========================================================================================
 # ==== Refinement
 spatial_criterion = SpatialRefinementCriterion()
-inlet_logic = (system, particle, v, u,
-               semi) -> begin
-    x_min = 0.0
-    x_max = 0.15
-    y_min = 0.0
-    y_max = 0.4
+inlet_logic = let min_spacing = min_spacing, max_spacing = max_spacing
+    (system, particle, v, u) -> begin
+        x_min = 0.0
+        x_max = 0.15
+        y_min = 0.0
+        y_max = 0.4
 
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
+        pos = TrixiParticles.current_coords(u, system, particle)
+        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+            return min_spacing
+        else
+            return max_spacing
+        end
     end
 end
 
-outlet_logic = (system, particle, v, u,
-                semi) -> begin
-    x_min = 0.85
-    x_max = 1.0
-    y_min = 0.0
-    y_max = 0.4
+outlet_logic = let min_spacing = min_spacing, max_spacing = max_spacing
+    (system, particle, v, u) -> begin
+        x_min = 0.85
+        x_max = 1.0
+        y_min = 0.0
+        y_max = 0.4
 
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
+        pos = TrixiParticles.current_coords(u, system, particle)
+        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+            return min_spacing
+        else
+            return max_spacing
+        end
     end
 end
 
