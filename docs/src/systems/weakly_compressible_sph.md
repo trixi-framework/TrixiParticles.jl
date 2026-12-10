@@ -201,8 +201,7 @@ It is zero for an empty stencil, translation or rigid rotation. On a smooth flow
 fixed ``h/\Delta x``, the relative velocity across the stencil is ``O(h)``. The rule
 uses physical pair velocities directly, so it does not require a fitted strain tensor.
 It measures the largest pair rate: noisy particle velocities can increase the scale.
-The usual Sun shift direction, free-surface restrictions and optional density projection
-still apply.
+The usual Sun shift direction and free-surface restrictions still apply.
 
 With `ContinuityDensity()` and `ConsistentShiftingSun2019()`, the shifting contribution
 to the density rate is evaluated in difference form:
