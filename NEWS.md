@@ -72,8 +72,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Fixed viscous momentum conservation for asymmetric corrected fluid gradients and removed
   the dependence of mirrored ghost reconstruction on unrelated fluid correction caches
   (#1359).
-- Fixed particle shifting with normalized kernel gradients by excluding zero-distance
-  interactions that otherwise introduce spurious self-shifting and particle clustering (#1359).
+- Sun particle shifting uses the radial kernel gradient for particle regularization and
+  excludes zero-distance interactions to avoid spurious self-shifting and clustering (#1359).
 
 ## Version 0.5.6
 

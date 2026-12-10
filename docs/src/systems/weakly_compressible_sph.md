@@ -166,6 +166,9 @@ Here, ``v_*`` is the velocity scale configured by the shifting technique. It is 
 ``v_\text{factor}\max_a \Vert \bm{v}_a \Vert`` when `v_max_factor` is used, or
 ``v_\text{factor} c`` when `sound_speed_factor` is used.
 The constants are fixed to ``R = 0.2`` and ``n = 4``.
+The gradient in this geometric shift is the derivative of the radial kernel, even
+when corrected gradients are used in the fluid equations. This allows shifting to
+detect a local imbalance in particle concentration.
 
 The ``\delta``-SPH method (WCSPH with density diffusion) together with this formulation
 of PST is commonly referred to as ``\delta^+``-SPH.
