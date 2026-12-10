@@ -58,10 +58,12 @@
         triangle = [0.0 1.0 0.5 0.0;
                     0.0 0.0 0.7 0.0]
 
-        edge_only = TrixiParticles.delete_faces(TrixiParticles.Polygon(triangle), [1, 2])
+        polygon = TrixiParticles.Polygon(triangle)
+        edge_only = delete_faces(polygon, [1, 2])
 
         @test TrixiParticles.nfaces(edge_only) == 1
-        @test length(edge_only.vertices) == 2
+        @test edge_only.vertices == polygon.vertices
+        @test edge_only.edge_vertices_ids == [polygon.edge_vertices_ids[3]]
         @test length(edge_only.vertex_normals) == 1
         @test edge_only.min_corner == min.(edge_only.edge_vertices[1]...)
         @test edge_only.max_corner == max.(edge_only.edge_vertices[1]...)
@@ -82,9 +84,9 @@
         reference = ComplexShape(square; particle_spacing=0.1, density=1.0)
         @test sampled.coordinates == reference.coordinates
 
-        # A gap created by deleting an edge must not acquire a closing vertex.
+        # Connectivity, rather than the vertex list, records the gap.
         partial = delete_faces(square, 2)
-        @test first(partial.vertices) != last(partial.vertices)
+        @test partial.edge_vertices_ids == square.edge_vertices_ids[[1, 3, 4]]
         @test TrixiParticles.nfaces(partial) == 3
 
         A = SVector(0.0, 0.0, 0.0)
@@ -129,6 +131,10 @@
 
                 @testset "Normals $j" for j in eachindex(geometry.vertex_normals)
                     @test isapprox(geometry.vertex_normals[j][1], vertex_normals[:, j],
+                                   atol=1e-4)
+                end
+                if files[i] == "inverted_open_curve"
+                    @test isapprox(geometry.vertex_normals[end][2], vertex_normals[:, end],
                                    atol=1e-4)
                 end
                 @testset "Points $j" for j in eachindex(geometry.vertices)[1:(end - 1)]

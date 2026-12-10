@@ -63,34 +63,7 @@ struct Polygon{NDIMS, ELTYPE}
             push!(edge_normals, edge_normal)
         end
 
-        vertex_normals = Vector{NTuple{2, SVector{NDIMS, ELTYPE}}}()
-
-        # Calculate vertex pseudo-normals.
-        # An edge is defined by two vertices, for which we calculate the pseudo-normals
-        # by averaging the normals of the adjacent edges.
-        # We calculate the distances for a single edge in `calculate_signed_distances!`
-        # and don't look for adjacent edges. Thus, we store the pseudo-normals of the vertices
-        # per edge.
-        for i in 1:length(edge_vertices)
-            if i == 1
-                edge_normal_1 = edge_normals[end]
-            else
-                edge_normal_1 = edge_normals[i - 1]
-            end
-
-            edge_normal_2 = edge_normals[i]
-
-            if i == length(edge_vertices)
-                edge_normal_3 = edge_normals[1]
-            else
-                edge_normal_3 = edge_normals[i + 1]
-            end
-
-            vortex_normal_1 = normalize(edge_normal_1 + edge_normal_2)
-            vortex_normal_2 = normalize(edge_normal_2 + edge_normal_3)
-
-            push!(vertex_normals, (vortex_normal_1, vortex_normal_2))
-        end
+        vertex_normals = vertex_normals_from_edges(edge_vertices, edge_normals)
 
         return new{NDIMS, ELTYPE}(vertices, edge_vertices, vertex_normals, edge_normals,
                                   edge_vertices_ids, min_corner, max_corner)
@@ -105,7 +78,7 @@ struct Polygon{NDIMS, ELTYPE}
 end
 
 function vertex_normals_from_edges(edge_vertices, edge_normals)
-    VERTEX = typeof(first(first(edge_vertices)))
+    VERTEX = eltype(edge_normals)
     normal_sums = Dict{VERTEX, VERTEX}()
 
     for (edge, edge_normal) in zip(edge_vertices, edge_normals)
@@ -114,6 +87,7 @@ function vertex_normals_from_edges(edge_vertices, edge_normals)
         end
     end
 
+    # Store both endpoint pseudo-normals per edge for `calculate_signed_distances!`.
     return map(edge_vertices, edge_normals) do edge, edge_normal
         normals = map(edge) do vertex
             normal_sum = normal_sums[vertex]
@@ -124,43 +98,6 @@ function vertex_normals_from_edges(edge_vertices, edge_normals)
 
         return Tuple(normals)
     end
-end
-
-function rebuild_polygon_from_edges(edge_vertices, edge_normals)
-    NDIMS = length(first(edge_normals))
-    ELTYPE = eltype(first(edge_normals))
-    vertices = SVector{NDIMS, ELTYPE}[]
-    vertex_ids = Dict{SVector{NDIMS, ELTYPE}, Int}()
-
-    edge_vertices_ids = map(edge_vertices) do edge
-        v1, v2 = edge
-        id1 = get!(vertex_ids, v1) do
-            push!(vertices, v1)
-            return length(vertices)
-        end
-        id2 = get!(vertex_ids, v2) do
-            push!(vertices, v2)
-            return length(vertices)
-        end
-
-        return (id1, id2)
-    end
-
-    # Preserve the repeated closing vertex used by the polygon constructor, but only
-    # when the retained edges still form a continuous closed traversal.
-    if all(i -> isapprox(edge_vertices[i][2],
-                         edge_vertices[mod1(i + 1, length(edge_vertices))][1]),
-           eachindex(edge_vertices))
-        push!(vertices, first(vertices))
-        edge_vertices_ids[end] = (edge_vertices_ids[end][1], length(vertices))
-    end
-
-    min_corner = SVector([minimum(v[i] for v in vertices) for i in 1:NDIMS]...)
-    max_corner = SVector([maximum(v[i] for v in vertices) for i in 1:NDIMS]...)
-    vertex_normals = vertex_normals_from_edges(edge_vertices, edge_normals)
-
-    return Polygon{NDIMS, ELTYPE}(vertices, edge_vertices, vertex_normals, edge_normals,
-                                  edge_vertices_ids, min_corner, max_corner)
 end
 
 function Base.show(io::IO, geometry::Polygon)
@@ -190,18 +127,27 @@ end
 
 Return a geometry with the faces at `indices` removed and derived geometry data rebuilt.
 """
-@inline function delete_faces(polygon::Polygon, indices)
+@inline function delete_faces(polygon::Polygon{NDIMS, ELTYPE},
+                              indices) where {NDIMS, ELTYPE}
     edge_vertices = copy(polygon.edge_vertices)
     edge_normals = copy(polygon.edge_normals)
+    edge_vertices_ids = copy(polygon.edge_vertices_ids)
 
     deleteat!(edge_vertices, indices)
     deleteat!(edge_normals, indices)
+    deleteat!(edge_vertices_ids, indices)
 
     if isempty(edge_vertices)
         throw(ArgumentError("cannot delete all polygon edges"))
     end
 
-    return rebuild_polygon_from_edges(edge_vertices, edge_normals)
+    vertex_normals = vertex_normals_from_edges(edge_vertices, edge_normals)
+    endpoints = Iterators.flatten(edge_vertices)
+    min_corner = reduce((a, b) -> min.(a, b), endpoints)
+    max_corner = reduce((a, b) -> max.(a, b), endpoints)
+
+    return Polygon{NDIMS, ELTYPE}(polygon.vertices, edge_vertices, vertex_normals,
+                                  edge_normals, edge_vertices_ids, min_corner, max_corner)
 end
 
 @inline nfaces(mesh::Polygon) = length(mesh.edge_normals)
