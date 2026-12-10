@@ -581,6 +581,8 @@
         @test count_rhs_allocations(sol) == 0
     end
 
+    include("taylor_green_setup.jl")
+
     @trixi_testset "fluid/taylor_green_vortex_2d.jl (EDAC)" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(examples_dir(), "fluid",

@@ -9,6 +9,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 ### Features
 
 - Added the normalized one-dimensional `WendlandC6Kernel`.
+- The Taylor–Green example now uses a reproducible relaxed layout for summation
+  density and an acoustic timestep bound of `h / (4 * (c + U))`.
 
 ### Important Bugfixes
 
