@@ -24,10 +24,11 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Note that `return` only exits the closure, i.e., skips the current neighbor.
         skip_zero_distance(zero_distance_mode, distance, zero_distance_threshold) && return
 
-        grad_kernel, other_gradient = momentum_gradients(zero_distance_mode,
-                                                         particle_system, neighbor_system,
-                                                         pos_diff, distance, particle,
-                                                         neighbor, zero_distance_threshold)
+        grad_kernel,
+        other_gradient = momentum_gradients(zero_distance_mode,
+                                            particle_system, neighbor_system,
+                                            pos_diff, distance, particle,
+                                            neighbor, zero_distance_threshold)
 
         # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
         # in bounds of the respective system. For performance reasons, we use `@inbounds`
@@ -51,7 +52,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                       particle, neighbor,
                                                       pos_diff, distance, grad_kernel,
                                                       sound_speed, m_a, m_b, p_a, p_b,
-                                                      rho_a, rho_b, v_a, v_b, other_gradient)
+                                                      rho_a, rho_b, v_a, v_b,
+                                                      other_gradient)
 
         # Extra terms in the momentum equation when using a shifting technique.
         # These are not included in `add_momentum_equation` because they must not be

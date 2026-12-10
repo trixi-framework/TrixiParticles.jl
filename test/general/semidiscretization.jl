@@ -169,6 +169,7 @@
 
                 # Missing boundary model.
                 structure = create_structure_system(structure_type, nothing)
+                @test_nowarn Semidiscretization(structure; neighborhood_search=nothing)
                 error_str = "a boundary model for `$structure_type` must be specified " *
                             "when simulating a fluid-structure interaction."
                 @test_throws ArgumentError(error_str) Semidiscretization(fluid_system,
@@ -187,6 +188,27 @@
                 @test_throws ArgumentError(error_str) Semidiscretization(structure,
                                                                          fluid_system;
                                                                          neighborhood_search=nothing)
+
+                # The current hydrodynamic neighborhood supports summation density
+                # even when the structure is the only system.
+                boundary_model = BoundaryModelDummyParticles(ic.density, ic.mass,
+                                                             SummationDensity(),
+                                                             smoothing_kernel,
+                                                             smoothing_length;
+                                                             state_equation)
+                structure = create_structure_system(structure_type, boundary_model)
+                @test_nowarn Semidiscretization(structure; neighborhood_search=nothing)
+                for systems in ((structure, fluid_system), (fluid_system, structure))
+                    for interaction_matrix in ([true false; false true],
+                         [true true; false true],
+                         [true false; true true])
+                        @test_nowarn Semidiscretization(systems...;
+                                                        neighborhood_search=nothing,
+                                                        interaction_matrix)
+                    end
+                end
+                @test_nowarn Semidiscretization(structure, fluid_system;
+                                                neighborhood_search=nothing)
 
                 @testset "$name" for (name, boundary_kernel, boundary_length,
                                       compatible) in boundary_configurations
@@ -337,7 +359,7 @@
                                             particle_spacing=1.0)
             boundary_model = BoundaryModelDummyParticles(structure_ic.density,
                                                          structure_ic.mass,
-                                                         SummationDensity(), kernel,
+                                                         PressureZeroing(), kernel,
                                                          smoothing_length;
                                                          state_equation,
                                                          correction=nothing)

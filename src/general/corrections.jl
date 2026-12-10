@@ -62,9 +62,14 @@ c(x) = \sum_{b=1} V_b W_b(x),
 where ``V_b = m_b / \rho_b`` is the volume of particle ``b``.
 
 This correction is applied with [`SummationDensity`](@ref) to correct the density and leads
-to an improvement, especially at free surfaces. With summation density, the current one-pass
-implementation uses the densities available during coefficient assembly and therefore reduces
-the free-surface error without guaranteeing convergence for multiple interacting systems.
+to an improvement, especially at free surfaces. The one-pass implementation builds
+``V_b`` from *raw summed densities*. It therefore normalizes an
+interpolant of those estimates, not of the unknown physical densities. Even for a single
+periodic fluid, exact reproduction of a uniform physical density on irregular particles
+does not follow unless the raw densities (or independent particle volumes) are accurate.
+On a periodic lattice with identical stencils and uniform masses, the raw summed density
+is a constant ``S`` and ``c(x_a) = \sum_b m_b W_b(x_a) / S = 1``. Thus the correction
+leaves any summation bias unchanged, even on a uniformly stretched lattice.
 [`DensityReinitializationCallback`](@ref) computes all simultaneously requested corrections
 from the independently evolved continuity density before replacing any density.
 
@@ -234,8 +239,7 @@ function dw_gamma(system::AbstractBoundarySystem, particle)
 end
 
 function compute_correction_values!(system::AbstractFluidSystem,
-                                    correction::Union{KernelCorrection,
-                                                      MixedKernelGradientCorrection}, u,
+                                    correction::KernelCorrection, u,
                                     v_ode, u_ode, semi)
     compute_correction_values!(system, correction, current_coordinates(u, system), v_ode,
                                u_ode, semi,
@@ -244,8 +248,7 @@ function compute_correction_values!(system::AbstractFluidSystem,
 end
 
 function compute_correction_values!(system,
-                                    ::Union{KernelCorrection,
-                                            MixedKernelGradientCorrection}, system_coords,
+                                    ::KernelCorrection, system_coords,
                                     v_ode,
                                     u_ode, semi, kernel_correction_coefficient, dw_gamma;
                                     kernel_data=system)
@@ -438,11 +441,22 @@ function compute_gradient_correction_matrix!(corr_matrix::AbstractArray, system,
 
     set_zero!(corr_matrix)
 
-    # The matrix is assembled from kernel gradients without gradient correction, since the
-    # gradient-correction matrix is not available before the assembly is finished.
-    # `MixedKernelGradientCorrection` assembles it from the kernel-corrected gradients.
-    kernel_correction = correction isa MixedKernelGradientCorrection ? KernelCorrection() :
-                        nothing
+    # For mixed correction collect c = ΣVW, G = ΣV∇W, q = ΣVW d and
+    # B = -ΣV∇W dᵀ from the *same* stencil (d = x_a - x_b). The first-moment
+    # matrix of the kernel-corrected gradients is (B + (G/c) qᵀ)/c. This avoids
+    # traversing all the neighbors a second time after normalizing G.
+    mixed = correction isa MixedKernelGradientCorrection
+    if mixed
+        set_zero!(kernel_data.cache.kernel_correction_coefficient)
+        set_zero!(kernel_data.cache.dw_gamma)
+        set_zero!(kernel_data.cache.weighted_displacement)
+    end
+    backend = semi.parallelization_backend
+    D = ndims(system)
+    T = eltype(corr_matrix)
+    Z = zero(SMatrix{D, D, T})
+    z = zero(SVector{D, T})
+    init = mixed ? (Z, zero(T), z, z) : (Z,)
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     @trixi_timeit timer() "compute correction matrix" begin
@@ -458,41 +472,69 @@ function compute_gradient_correction_matrix!(corr_matrix::AbstractArray, system,
             neighborhood_search = get_summation_neighborhood_search(kernel_data, system,
                                                                     neighbor_system, semi)
 
-            foreach_point_neighbor(coordinates, neighbor_coords, neighborhood_search;
-                                   points=eachparticle(system),
-                                   parallelization_backend=semi.parallelization_backend) do particle,
-                                                                                            neighbor,
-                                                                                            pos_diff,
-                                                                                            distance
-                grad_kernel = corrected_kernel_grad(smoothing_kernel, pos_diff, distance,
-                                                    smoothing_length(kernel_data, particle),
-                                                    kernel_correction, kernel_data,
-                                                    particle)
-                iszero(grad_kernel) && return
-
-                volume = hydrodynamic_mass(neighbor_system, neighbor) /
-                         current_density(v_neighbor_system, neighbor_system, neighbor)
-
-                # This is the same as using `transpose`, but it's faster due to
-                # https://github.com/JuliaLang/LinearAlgebra.jl/issues/1102.
-                L = volume * grad_kernel * permutedims(pos_diff)
-
-                # pos_diff is always x_a - x_b hence * -1 to switch the order to x_b - x_a
-                @inbounds for j in 1:ndims(system), i in 1:ndims(system)
-                    corr_matrix[i, j, particle] -= L[i, j]
+            @threaded semi for a in eachparticle(system)
+                h = smoothing_length(kernel_data, a)
+                support = compact_support(smoothing_kernel, h)
+                # Reduce locally, writing once per target and neighbor system.
+                sums = @inbounds mapreduce_neighbor((x, y) -> map(+, x, y), coordinates,
+                                                    neighbor_coords, neighborhood_search,
+                                                    backend, a; init) do _, b, d, r
+                    r >= support && return init
+                    g = r < almostzero(h) ? z :
+                        kernel_grad_unsafe(smoothing_kernel, d, r, h)
+                    !mixed && iszero(g) && return init
+                    V = hydrodynamic_mass(neighbor_system, b) /
+                        current_density(v_neighbor_system, neighbor_system, b)
+                    # Preserve the raw matrix fallback even if the invalid
+                    # volume that disabled normalization is a self contribution.
+                    Vg = mixed && iszero(g) ? z : V * g
+                    if mixed
+                        VW = V * kernel_unsafe(smoothing_kernel, r, h)
+                        return (-Vg * permutedims(d), VW, Vg, VW * d)
+                    end
+                    return (-Vg * permutedims(d),)
+                end
+                @inbounds for j in 1:D, i in 1:D
+                    corr_matrix[i, j, a] += sums[1][i, j]
+                end
+                if mixed
+                    cache = kernel_data.cache
+                    @inbounds cache.kernel_correction_coefficient[a] += sums[2]
+                    @inbounds for i in 1:D
+                        cache.dw_gamma[i, a] += sums[3][i]
+                        cache.weighted_displacement[i, a] += sums[4][i]
+                    end
                 end
             end
         end
     end
 
-    correction_matrix_inversion_step!(corr_matrix, system, semi)
+    correction_matrix_inversion_step!(corr_matrix, system, semi, correction, kernel_data)
 
     return corr_matrix
 end
 
-function correction_matrix_inversion_step!(corr_matrix, system, semi)
+function correction_matrix_inversion_step!(corr_matrix, system, semi, correction=nothing,
+                                           kernel_data=system)
     @threaded semi for particle in eachparticle(system)
         L = extract_smatrix(corr_matrix, system, particle)
+        if correction isa MixedKernelGradientCorrection
+            (; kernel_correction_coefficient, dw_gamma,
+             weighted_displacement) = kernel_data.cache
+            c = @inbounds kernel_correction_coefficient[particle]
+            if isfinite(c) && c > sqrt(eps(typeof(c)))
+                gamma = extract_svector(dw_gamma, system, particle) / c
+                q = extract_svector(weighted_displacement, system, particle)
+                L = (L + gamma * permutedims(q)) / c
+            else
+                # Same fallback as KernelCorrection: c=1 and no gradient offset.
+                gamma = zero(SVector{ndims(system), eltype(L)})
+                @inbounds kernel_correction_coefficient[particle] = one(c)
+            end
+            @inbounds for i in eachindex(gamma)
+                dw_gamma[i, particle] = gamma[i]
+            end
+        end
 
         # The matrix `L` becomes singular when the particle and all neighbors are collinear
         # (in 2D) or lie all in the same plane (in 3D). Nearly singular matrices are also
@@ -572,5 +614,6 @@ function create_cache_correction(::MixedKernelGradientCorrection, density, NDIMS
     gradient_cache = create_cache_correction(GradientCorrection(), density, NDIMS,
                                              n_particles)
 
-    return (; kernel_cache..., gradient_cache...)
+    weighted_displacement = similar(kernel_cache.dw_gamma)
+    return (; kernel_cache..., gradient_cache..., weighted_displacement)
 end
