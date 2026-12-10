@@ -236,8 +236,10 @@ end
 @inline root_ndims(x, ::Val{2}) = sqrt(x)
 @inline root_ndims(x, ::Val{3}) = cbrt(x)
 
-# With refinement, the particle spacing follows from the mass of the particle
-@propagate_inbounds function particle_spacing(system::AbstractFluidSystem,
+# With refinement, the particle spacing follows from the mass of the particle.
+# The particles of an `OpenBoundarySystem` carry a mass as well.
+@propagate_inbounds function particle_spacing(system::Union{AbstractFluidSystem,
+                                                            OpenBoundarySystem},
                                               refinement::ParticleRefinement, particle)
     (; reference_density) = refinement
     volume = hydrodynamic_mass(system, particle) / reference_density

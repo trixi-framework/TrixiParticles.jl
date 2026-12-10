@@ -46,6 +46,18 @@
               1.2 * open_boundary_spacing
     end
 
+    @testset verbose=true "Particle Spacing" begin
+        # Without refinement, the spacing of the boundary zone
+        _, open_boundary = create_systems(particle_refinement=nothing)
+        @test TrixiParticles.particle_spacing(open_boundary, 1) == open_boundary_spacing
+
+        # With refinement, the spacing follows from the mass of the particle
+        _, open_boundary = create_systems()
+        @test TrixiParticles.particle_spacing(open_boundary, 1) ≈ open_boundary_spacing
+        open_boundary.mass[1] *= 4
+        @test TrixiParticles.particle_spacing(open_boundary, 1) ≈ 2 * open_boundary_spacing
+    end
+
     @testset verbose=true "Particle Transfer" begin
         semi = Semidiscretization(create_systems()...; neighborhood_search,
                                   parallelization_backend=SerialBackend())
