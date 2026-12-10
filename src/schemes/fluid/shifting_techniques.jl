@@ -479,12 +479,21 @@ end
                                                                            neighbor,
                                                                            pos_diff,
                                                                            distance
+            # Normalized kernel corrections can have a nonzero local gradient at
+            # zero separation. It is needed by physical consistency operators, but
+            # must not shift a particle against itself (or a coincident neighbor).
+            distance < almostzero(h) && return
+
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
             rho_a = @inbounds current_density(v, system, particle)
             rho_b = @inbounds current_density(v_neighbor, neighbor_system, neighbor)
 
             kernel = smoothing_kernel(system, distance, particle)
-            grad_kernel = smoothing_kernel_grad(system, pos_diff, distance, particle)
+            # PST differentiates the geometric particle concentration. Normalizing
+            # this gradient as for a physical field removes the very imbalance
+            # that the shift is meant to detect (notably with mixed correction).
+            grad_kernel = kernel_grad(system_smoothing_kernel(system), pos_diff, distance,
+                                      smoothing_length(system, particle))
 
             # Eq. 7 in Sun et al. (2017). R = 0.2 and n = 4 according to p. 29 below Eq. 9.
             # According to the paper, CFL * Ma can be rewritten as Δt * v_max / h
