@@ -62,9 +62,14 @@ c(x) = \sum_{b=1} V_b W_b(x),
 where ``V_b = m_b / \rho_b`` is the volume of particle ``b``.
 
 This correction is applied with [`SummationDensity`](@ref) to correct the density and leads
-to an improvement, especially at free surfaces. With summation density, the current one-pass
-implementation uses the densities available during coefficient assembly and therefore reduces
-the free-surface error without guaranteeing convergence for multiple interacting systems.
+to an improvement, especially at free surfaces. The one-pass implementation builds
+``V_b`` from *raw summed densities*. It therefore normalizes an
+interpolant of those estimates, not of the unknown physical densities. Even for a single
+periodic fluid, exact reproduction of a uniform physical density on irregular particles
+does not follow unless the raw densities (or independent particle volumes) are accurate.
+On a periodic lattice with identical stencils and uniform masses, the raw summed density
+is a constant ``S`` and ``c(x_a) = \sum_b m_b W_b(x_a) / S = 1``. Thus the correction
+leaves any summation bias unchanged, even on a uniformly stretched lattice.
 [`DensityReinitializationCallback`](@ref) computes all simultaneously requested corrections
 from the independently evolved continuity density before replacing any density.
 
