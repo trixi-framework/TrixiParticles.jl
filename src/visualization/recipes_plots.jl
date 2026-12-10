@@ -172,8 +172,7 @@ RecipesBase.@recipe function f(::Union{AbstractSystem, InitialCondition,
 end
 
 RecipesBase.@recipe function f(geometry::Polygon)
-    x = stack(geometry.vertices)[1, :]
-    y = stack(geometry.vertices)[2, :]
+    (; edge_vertices) = geometry
 
     aspect_ratio --> :equal
     grid --> false
@@ -181,7 +180,8 @@ RecipesBase.@recipe function f(geometry::Polygon)
     # First plot the vertices as a scatter plot
     @series begin
         seriestype --> :scatter
-        return (x, y)
+        vertices = unique(Iterators.flatten(edge_vertices))
+        return (getindex.(vertices, 1), getindex.(vertices, 2))
     end
 
     # Now plot the edges as a line plot
@@ -190,6 +190,8 @@ RecipesBase.@recipe function f(geometry::Polygon)
         # whereas `-->` would only set it if it is not already set.
         primary := false
 
-        return (x, y)
+        # A NaN between edges keeps the path from crossing gaps left by `delete_faces`.
+        coords(i) = [c for (a, b) in edge_vertices for c in (a[i], b[i], NaN)]
+        return (coords(1), coords(2))
     end
 end

@@ -63,37 +63,40 @@ struct Polygon{NDIMS, ELTYPE}
             push!(edge_normals, edge_normal)
         end
 
-        vertex_normals = Vector{NTuple{2, SVector{NDIMS, ELTYPE}}}()
-
-        # Calculate vertex pseudo-normals.
-        # An edge is defined by two vertices, for which we calculate the pseudo-normals
-        # by averaging the normals of the adjacent edges.
-        # We calculate the distances for a single edge in `calculate_signed_distances!`
-        # and don't look for adjacent edges. Thus, we store the pseudo-normals of the vertices
-        # per edge.
-        for i in 1:length(edge_vertices)
-            if i == 1
-                edge_normal_1 = edge_normals[end]
-            else
-                edge_normal_1 = edge_normals[i - 1]
-            end
-
-            edge_normal_2 = edge_normals[i]
-
-            if i == length(edge_vertices)
-                edge_normal_3 = edge_normals[1]
-            else
-                edge_normal_3 = edge_normals[i + 1]
-            end
-
-            vortex_normal_1 = normalize(edge_normal_1 + edge_normal_2)
-            vortex_normal_2 = normalize(edge_normal_2 + edge_normal_3)
-
-            push!(vertex_normals, (vortex_normal_1, vortex_normal_2))
-        end
+        vertex_normals = vertex_normals_from_edges(edge_vertices, edge_normals)
 
         return new{NDIMS, ELTYPE}(vertices, edge_vertices, vertex_normals, edge_normals,
                                   edge_vertices_ids, min_corner, max_corner)
+    end
+
+    function Polygon{NDIMS, ELTYPE}(vertices, edge_vertices, vertex_normals,
+                                    edge_normals, edge_vertices_ids,
+                                    min_corner, max_corner) where {NDIMS, ELTYPE}
+        return new{NDIMS, ELTYPE}(vertices, edge_vertices, vertex_normals, edge_normals,
+                                  edge_vertices_ids, min_corner, max_corner)
+    end
+end
+
+function vertex_normals_from_edges(edge_vertices, edge_normals)
+    VERTEX = eltype(edge_normals)
+    normal_sums = Dict{VERTEX, VERTEX}()
+
+    for (edge, edge_normal) in zip(edge_vertices, edge_normals)
+        for vertex in edge
+            normal_sums[vertex] = get(normal_sums, vertex, zero(edge_normal)) + edge_normal
+        end
+    end
+
+    # Store both endpoint pseudo-normals per edge for `calculate_signed_distances!`.
+    return map(edge_vertices, edge_normals) do edge, edge_normal
+        normals = map(edge) do vertex
+            normal_sum = normal_sums[vertex]
+            normal_norm = norm(normal_sum)
+
+            return iszero(normal_norm) ? edge_normal : normal_sum / normal_norm
+        end
+
+        return Tuple(normals)
     end
 end
 
@@ -119,14 +122,32 @@ end
 
 @inline Base.eltype(::Polygon{NDIMS, ELTYPE}) where {NDIMS, ELTYPE} = ELTYPE
 
-@inline function Base.deleteat!(polygon::Polygon, indices)
-    (; edge_vertices, edge_normals, edge_vertices_ids) = polygon
+"""
+    delete_faces(geometry, indices)
+
+Return a geometry with the faces at `indices` removed and derived geometry data rebuilt.
+"""
+@inline function delete_faces(polygon::Polygon{NDIMS, ELTYPE},
+                              indices) where {NDIMS, ELTYPE}
+    edge_vertices = copy(polygon.edge_vertices)
+    edge_normals = copy(polygon.edge_normals)
+    edge_vertices_ids = copy(polygon.edge_vertices_ids)
 
     deleteat!(edge_vertices, indices)
-    deleteat!(edge_vertices_ids, indices)
     deleteat!(edge_normals, indices)
+    deleteat!(edge_vertices_ids, indices)
 
-    return polygon
+    if isempty(edge_vertices)
+        throw(ArgumentError("cannot delete all polygon edges"))
+    end
+
+    vertex_normals = vertex_normals_from_edges(edge_vertices, edge_normals)
+    endpoints = Iterators.flatten(edge_vertices)
+    min_corner = reduce((a, b) -> min.(a, b), endpoints)
+    max_corner = reduce((a, b) -> max.(a, b), endpoints)
+
+    return Polygon{NDIMS, ELTYPE}(polygon.vertices, edge_vertices, vertex_normals,
+                                  edge_normals, edge_vertices_ids, min_corner, max_corner)
 end
 
 @inline nfaces(mesh::Polygon) = length(mesh.edge_normals)
