@@ -442,6 +442,9 @@ function compute_gradient_correction_matrix!(corr_matrix::AbstractArray, system,
     # `MixedKernelGradientCorrection` assembles it from the kernel-corrected gradients.
     kernel_correction = correction isa MixedKernelGradientCorrection ? KernelCorrection() :
                         nothing
+    backend = semi.parallelization_backend
+    D = ndims(system)
+    init = zero(SMatrix{D, D, eltype(corr_matrix)})
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     @trixi_timeit timer() "compute correction matrix" begin
@@ -457,28 +460,21 @@ function compute_gradient_correction_matrix!(corr_matrix::AbstractArray, system,
             neighborhood_search = get_summation_neighborhood_search(kernel_data, system,
                                                                     neighbor_system, semi)
 
-            foreach_point_neighbor(coordinates, neighbor_coords, neighborhood_search;
-                                   points=eachparticle(system),
-                                   parallelization_backend=semi.parallelization_backend) do particle,
-                                                                                            neighbor,
-                                                                                            pos_diff,
-                                                                                            distance
-                grad_kernel = corrected_kernel_grad(smoothing_kernel, pos_diff, distance,
-                                                    smoothing_length(kernel_data, particle),
-                                                    kernel_correction, kernel_data,
-                                                    particle)
-                iszero(grad_kernel) && return
-
-                volume = hydrodynamic_mass(neighbor_system, neighbor) /
-                         current_density(v_neighbor_system, neighbor_system, neighbor)
-
-                # This is the same as using `transpose`, but it's faster due to
-                # https://github.com/JuliaLang/LinearAlgebra.jl/issues/1102.
-                L = volume * grad_kernel * permutedims(pos_diff)
-
-                # pos_diff is always x_a - x_b hence * -1 to switch the order to x_b - x_a
-                @inbounds for j in 1:ndims(system), i in 1:ndims(system)
-                    corr_matrix[i, j, particle] -= L[i, j]
+            @threaded semi for a in eachparticle(system)
+                h = smoothing_length(kernel_data, a)
+                # Reduce locally, writing once per target and neighbor system.
+                moment = @inbounds mapreduce_neighbor(+, coordinates, neighbor_coords,
+                                                      neighborhood_search, backend, a;
+                                                      init) do _, b, d, r
+                    g = corrected_kernel_grad(smoothing_kernel, d, r, h, kernel_correction,
+                                              kernel_data, a)
+                    iszero(g) && return init
+                    V = hydrodynamic_mass(neighbor_system, b) /
+                        current_density(v_neighbor_system, neighbor_system, b)
+                    return -(V * g) * permutedims(d)
+                end
+                @inbounds for j in 1:D, i in 1:D
+                    corr_matrix[i, j, a] += moment[i, j]
                 end
             end
         end
