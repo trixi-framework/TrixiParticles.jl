@@ -244,14 +244,15 @@ end
 
 # Particle masses are only allowed to change when using refinement.
 # Otherwise, they are constant and don't need to be restored when restarting a simulation.
-@inline function set_variable_particle_mass!(system, particle, mass)
+@propagate_inbounds function set_variable_particle_mass!(system, particle, mass)
     set_variable_particle_mass!(system, Val(has_variable_smoothing_length(system)),
                                 particle, mass)
 end
 
 @inline set_variable_particle_mass!(system, ::Val{false}, particle, mass) = system
 
-@inline function set_variable_particle_mass!(system, ::Val{true}, particle, mass)
+@propagate_inbounds function set_variable_particle_mass!(system, ::Val{true}, particle,
+                                                         mass)
     set_particle_mass!(system, particle, mass)
 
     return system

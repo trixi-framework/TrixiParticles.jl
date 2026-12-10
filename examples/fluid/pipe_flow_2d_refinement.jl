@@ -97,8 +97,8 @@ spatial_criterion = SpatialRefinementCriterion()
 # Refine the band `x_min < x < x_max` over the full height of the pipe. The closure
 # captures the values, so it is type-stable (global variables are not).
 function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
-    return (system, particle, v, u,
-            semi) -> begin
+    return (system, particle, v,
+            u) -> begin
         x = u[1, particle]
         y = u[2, particle]
         if (x_min < x < x_max) && (y_min < y < y_max)

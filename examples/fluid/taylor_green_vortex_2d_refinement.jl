@@ -81,8 +81,8 @@ fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.
 # Refine the box `x_min < x < x_max`, `y_min < y < y_max`. The closure captures the
 # values, so it is type-stable (global variables are not).
 function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
-    return (system, particle, v, u,
-            semi) -> begin
+    return (system, particle, v,
+            u) -> begin
         x = u[1, particle]
         y = u[2, particle]
         if (x_min < x < x_max) && (y_min < y < y_max)

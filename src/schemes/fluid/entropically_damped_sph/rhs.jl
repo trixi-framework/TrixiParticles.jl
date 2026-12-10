@@ -25,10 +25,10 @@ function interact!(dv, v_particle_system, u_particle_system,
         # With variable smoothing lengths, the kernel gradients of both particles are
         # computed once here and passed on to all equations (`kernel_grads`).
         grad_kernel,
-        kernel_grads = symmetric_kernel_grad_and_pair_grads(particle_system,
-                                                            neighbor_system,
-                                                            pos_diff, distance,
-                                                            particle, neighbor)
+        kernel_grads = @inbounds symmetric_kernel_grad_and_pair_grads(particle_system,
+                                                                      neighbor_system,
+                                                                      pos_diff, distance,
+                                                                      particle, neighbor)
 
         # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
         # in bounds of the respective system. For performance reasons, we use `@inbounds`
@@ -73,10 +73,10 @@ function interact!(dv, v_particle_system, u_particle_system,
         v_b = current_velocity(v_neighbor_system, neighbor_system, neighbor)
         v_diff = v_a - v_b
 
-        pressure_evolution!(dv, particle_system, neighbor_system, v_diff, grad_kernel,
-                            particle, neighbor, pos_diff, distance,
-                            sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, nu_edac,
-                            kernel_grads)
+        @inbounds pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
+                                      grad_kernel, particle, neighbor, pos_diff, distance,
+                                      sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                      nu_edac, kernel_grads)
 
         drho_particle = zero(rho_a)
 
@@ -205,20 +205,21 @@ end
 end
 
 # Without the kernel gradients of the pair (`kernel_grads`), they are computed if needed
-@inline function pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
-                                     grad_kernel, particle, neighbor,
-                                     pos_diff, distance, sound_speed, m_a, m_b,
-                                     p_a, p_b, rho_a, rho_b, nu_edac)
+@propagate_inbounds function pressure_evolution!(dv, particle_system, neighbor_system,
+                                                 v_diff, grad_kernel, particle, neighbor,
+                                                 pos_diff, distance, sound_speed, m_a, m_b,
+                                                 p_a, p_b, rho_a, rho_b, nu_edac)
     return pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
                                grad_kernel, particle, neighbor,
                                pos_diff, distance, sound_speed, m_a, m_b,
                                p_a, p_b, rho_a, rho_b, nu_edac, nothing)
 end
 
-@inline function pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
-                                     grad_kernel, particle, neighbor,
-                                     pos_diff, distance, sound_speed, m_a, m_b,
-                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+@propagate_inbounds function pressure_evolution!(dv, particle_system, neighbor_system,
+                                                 v_diff, grad_kernel, particle, neighbor,
+                                                 pos_diff, distance, sound_speed, m_a, m_b,
+                                                 p_a, p_b, rho_a, rho_b, nu_edac,
+                                                 kernel_grads)
     return pressure_evolution!(Val(has_variable_smoothing_length(particle_system)),
                                dv, particle_system, neighbor_system, v_diff,
                                grad_kernel, particle, neighbor,
@@ -242,10 +243,12 @@ end
 # Removing it does not change the drag, lift and Strouhal number of the vortex street
 # beyond the noise of the refinement. A consistent `δv ⋅ ∇p` can be added to both
 # EDAC paths in a separate PR.
-@inline function pressure_evolution!(::Val{true}, dv, particle_system, neighbor_system,
-                                     v_diff, grad_kernel, particle, neighbor,
-                                     pos_diff, distance, sound_speed, m_a, m_b,
-                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+@propagate_inbounds function pressure_evolution!(::Val{true}, dv, particle_system,
+                                                 neighbor_system, v_diff, grad_kernel,
+                                                 particle, neighbor,
+                                                 pos_diff, distance, sound_speed, m_a, m_b,
+                                                 p_a, p_b, rho_a, rho_b, nu_edac,
+                                                 kernel_grads)
     (; reference_density) = get_refinement(particle_system)
     formulation = pressure_acceleration_formulation(particle_system)
 
@@ -291,9 +294,11 @@ end
 end
 
 # Damping term of Eq. 6 in Haftu et al.
-@inline function edac_damping_term(formulation, particle_system, neighbor_system,
-                                   particle, neighbor, grad_kernel, pos_diff, distance,
-                                   m_a, m_b, p_a, p_b, rho_a, rho_b, beta_a, nu_edac)
+@propagate_inbounds function edac_damping_term(formulation, particle_system,
+                                               neighbor_system, particle, neighbor,
+                                               grad_kernel, pos_diff, distance,
+                                               m_a, m_b, p_a, p_b, rho_a, rho_b, beta_a,
+                                               nu_edac)
     nu_a,
     nu_b,
     denominator = edac_damping_coefficients(particle_system, neighbor_system,
@@ -309,10 +314,11 @@ end
 
 # Damping term of `EDACEquation` in the code of Haftu et al. (`EDACEquationSolids` for
 # non-fluid neighbors). Unlike the damping term above, it has no `beta` for any neighbor.
-@inline function edac_damping_term(::typeof(inter_particle_averaged_pressure),
-                                   particle_system, neighbor_system,
-                                   particle, neighbor, grad_kernel, pos_diff, distance,
-                                   m_a, m_b, p_a, p_b, rho_a, rho_b, beta_a, nu_edac)
+@propagate_inbounds function edac_damping_term(::typeof(inter_particle_averaged_pressure),
+                                               particle_system, neighbor_system,
+                                               particle, neighbor, grad_kernel, pos_diff,
+                                               distance, m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                               beta_a, nu_edac)
     nu_a,
     nu_b,
     denominator = edac_damping_coefficients(particle_system, neighbor_system,
@@ -329,8 +335,9 @@ end
     return volume_term * eta_ab * (p_a - p_b) * dot(grad_kernel, pos_diff) / denominator
 end
 
-@inline function edac_damping_coefficients(particle_system, neighbor_system,
-                                           particle, neighbor, distance, nu_edac)
+@propagate_inbounds function edac_damping_coefficients(particle_system, neighbor_system,
+                                                       particle, neighbor, distance,
+                                                       nu_edac)
     h_a, h_b = pair_smoothing_lengths(particle_system, neighbor_system, particle, neighbor)
     h_reference = initial_smoothing_length(particle_system)
 
@@ -345,10 +352,12 @@ end
     return nu_a, nu_b, denominator
 end
 
-@inline function pressure_evolution!(::Val{false}, dv, particle_system, neighbor_system,
-                                     v_diff, grad_kernel, particle, neighbor,
-                                     pos_diff, distance, sound_speed, m_a, m_b,
-                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+@propagate_inbounds function pressure_evolution!(::Val{false}, dv, particle_system,
+                                                 neighbor_system, v_diff, grad_kernel,
+                                                 particle, neighbor,
+                                                 pos_diff, distance, sound_speed, m_a, m_b,
+                                                 p_a, p_b, rho_a, rho_b, nu_edac,
+                                                 kernel_grads)
     volume_a = m_a / rho_a
     volume_b = m_b / rho_b
     volume_term = (volume_a^2 + volume_b^2) / m_a

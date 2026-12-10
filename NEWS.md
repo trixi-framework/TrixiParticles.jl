@@ -32,6 +32,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     increased automatically, so the finest particles fit into the cells of the coarsest
     particles (#1389).
   - Refinement works together with an `OpenBoundarySystem` (#1390).
+  - Refinement runs on GPUs. The function of a `SolutionRefinementCriterion` is called as
+    `target_spacing(system, particle, v, u)`, without `semi` (#TODO).
 
 ## Version 0.5.4
 

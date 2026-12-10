@@ -158,7 +158,7 @@ end
 function add_system_data!(system_data, system::OpenBoundarySystem)
     system_data["system_type"] = type2string(system)
     system_data["fluid_system_index"] = system.fluid_system_index[]
-    system_data["smoothing_length"] = system.smoothing_length
+    system_data["smoothing_length"] = initial_smoothing_length(system)
     system_data["number_of_boundary_zones"] = length(system.boundary_zones)
     add_system_data!(system_data, system.boundary_model)
 end

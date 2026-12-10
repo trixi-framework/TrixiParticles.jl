@@ -437,17 +437,19 @@ function update_beta!(system, refinement, v, u, v_ode, u_ode, semi)
                                                                                neighbor,
                                                                                pos_diff,
                                                                                distance
-                m_b = hydrodynamic_mass(neighbor_system, neighbor)
-                h_a = smoothing_length(system, particle)
+                # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
+                # in bounds of the respective system
+                m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
+                h_a = @inbounds smoothing_length(system, particle)
 
-                beta[particle] += m_b * distance *
-                                  kernel_deriv(smoothing_kernel, distance, h_a)
+                @inbounds beta[particle] += m_b * distance *
+                                            kernel_deriv(smoothing_kernel, distance, h_a)
             end
         end
 
         @threaded semi for particle in each_integrated_particle(system)
-            rho_a = current_density(v, system, particle)
-            beta_particle = -beta[particle] / (rho_a * ndims(system))
+            rho_a = @inbounds current_density(v, system, particle)
+            beta_particle = -(@inbounds beta[particle]) / (rho_a * ndims(system))
 
             # `beta` is dimensionless and about one with full kernel support. It is close
             # to zero only when all neighbors are near the edge of the support.
@@ -461,8 +463,8 @@ function update_beta!(system, refinement, v, u, v_ode, u_ode, semi)
             # The exception is the damping term with a coarser fluid neighbor:
             # it divides the averaged gradient by `beta_a`, so the `∇W(h_b)` half
             # can grow (as in `EDACEquation2`).
-            beta[particle] = ifelse(beta_particle > eps(beta_particle), beta_particle,
-                                    one(beta_particle))
+            @inbounds beta[particle] = ifelse(beta_particle > eps(beta_particle),
+                                              beta_particle, one(beta_particle))
         end
     end
 
