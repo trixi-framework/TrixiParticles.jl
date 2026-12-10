@@ -214,10 +214,12 @@ saving_callback = SolutionSavingCallback(dt=0.02, prefix="")
 
 extra_callback = nothing
 
+# The refinement callback builds the graded particle distribution when it is initialized,
+# so it comes before the saving callback and the `UpdateCallback`
 refinement_callback = TrixiParticles.ParticleRefinementCallback(interval=10)
 
-callbacks = CallbackSet(info_callback, saving_callback, UpdateCallback(), extra_callback,
-                        refinement_callback)
+callbacks = CallbackSet(refinement_callback, info_callback, saving_callback,
+                        UpdateCallback(), extra_callback)
 
 sol = solve(ode, RDPK3SpFSAL35(),
             abstol=1e-5, # Default abstol is 1e-6 (may need to be tuned to prevent boundary penetration)
