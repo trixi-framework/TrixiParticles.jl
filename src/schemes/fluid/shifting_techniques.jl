@@ -64,7 +64,7 @@ end
                               modify_continuity_equation=true,
                               second_continuity_equation_term=ContinuityEquationTermSun2019(),
                               momentum_equation_term=MomentumEquationTermSun2019(),
-                              v_max_factor=1, sound_speed_factor=0, strain_coefficient=nothing)
+                              v_max_factor=1, sound_speed_factor=0)
 
 Particle Shifting Technique by [Sun et al. (2017)](@cite Sun2017)
 and [Sun et al. (2019)](@cite Sun2019).
@@ -135,18 +135,6 @@ We provide the following convenience constructors for common variants of the met
                                 `sound_speed_factor * c`, where `c` is the speed of sound.
                                 Only one of `v_max_factor` and `sound_speed_factor`
                                 can be non-zero.
-- `strain_coefficient`:         Select a local speed ``C\,\Delta x_a\sqrt{2 D_a:D_a}``,
-                                where ``C`` is a positive dimensionless coefficient and
-                                ``D_a`` is the symmetric gradient of the physical velocity.
-                                It replaces both global speed factors. The gradient uses
-                                neighbors of the same system and its configured kernel
-                                gradient correction. With [`GradientCorrection`](@ref),
-                                rigid rotation gives zero strain on a full-rank stencil.
-                                For example, use `ConsistentShiftingSun2019(strain_coefficient=3.6)`.
-                                Use `strain_coefficient=:auto` for a coefficient-free local
-                                speed: the largest absolute rate of change of a pair distance
-                                inside the particle's kernel support. This uses the physical
-                                velocities directly and does not need a gradient correction.
 
 !!! warning
     The Particle Shifting Technique needs to be disabled close to the free surface
@@ -156,7 +144,7 @@ We provide the following convenience constructors for common variants of the met
 struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                  update_everystage,
                                  modify_continuity_equation,
-                                 speed_scale,
+                                 compute_v_max,
                                  ELTYPE, S, M} <: AbstractShiftingTechnique
     v_factor                        :: ELTYPE
     second_continuity_equation_term :: S
@@ -167,9 +155,7 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                        modify_continuity_equation=true,
                                        second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                        momentum_equation_term=MomentumEquationTermSun2019(),
-                                       strain_coefficient=nothing,
-                                       v_max_factor=isnothing(strain_coefficient) ? 1 : 0,
-                                       sound_speed_factor=0)
+                                       v_max_factor=1, sound_speed_factor=0)
         if !integrate_shifting_velocity && update_everystage
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "integrate_shifting_velocity=false requires " *
@@ -194,39 +180,25 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                 "integrate_shifting_velocity=true"))
         end
 
-        if !isnothing(strain_coefficient)
-            if !(strain_coefficient === :auto ||
-                 (strain_coefficient isa Real && isfinite(strain_coefficient) &&
-                  strain_coefficient > 0))
-                throw(ArgumentError("strain_coefficient must be :auto or a finite positive number"))
-            end
-            if !iszero(v_max_factor) || !iszero(sound_speed_factor)
-                throw(ArgumentError("strain_coefficient replaces both v_max_factor and sound_speed_factor"))
-            end
-        elseif v_max_factor > 0 && sound_speed_factor > 0
+        if v_max_factor > 0 && sound_speed_factor > 0
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "Only one of v_max_factor and sound_speed_factor " *
                                 "can be non-zero"))
-        elseif v_max_factor <= 0 && sound_speed_factor <= 0
+        end
+
+        if v_max_factor <= 0 && sound_speed_factor <= 0
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "One of v_max_factor and sound_speed_factor " *
                                 "must be positive"))
         end
 
-        v_factor, speed_scale = if strain_coefficient === :auto
-            nothing, :separation
-        elseif !isnothing(strain_coefficient)
-            strain_coefficient, :strain
-        elseif v_max_factor > 0
-            v_max_factor, :maximum
-        else
-            sound_speed_factor, :sound
-        end
+        v_factor = max(v_max_factor, sound_speed_factor)
+        compute_v_max = v_max_factor > 0
 
         new{integrate_shifting_velocity,
             update_everystage,
             modify_continuity_equation,
-            speed_scale, typeof(v_factor),
+            compute_v_max, typeof(v_factor),
             typeof(second_continuity_equation_term),
             typeof(momentum_equation_term)}(v_factor,
                                             second_continuity_equation_term,
@@ -251,7 +223,7 @@ ParticleShiftingTechnique(integrate_shifting_velocity=false,
                           v_max_factor=1, sound_speed_factor=0)
 
 # output
-ParticleShiftingTechnique{false, false, false, :maximum, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -264,7 +236,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ParticleShiftingTechniqueSun2017()
 
 # output
-ParticleShiftingTechnique{false, false, false, :maximum, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
 ```
 
 !!! warning
@@ -278,6 +250,7 @@ function ParticleShiftingTechniqueSun2017(; kwargs...)
                                      modify_continuity_equation=false,
                                      second_continuity_equation_term=nothing,
                                      momentum_equation_term=nothing,
+                                     v_max_factor=1, sound_speed_factor=0,
                                      kwargs...)
 end
 
@@ -296,7 +269,7 @@ ParticleShiftingTechnique(integrate_shifting_velocity=true,
                           v_max_factor=0, sound_speed_factor=0.1f0)
 
 # output
-ParticleShiftingTechnique{true, true, true, :sound, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -316,7 +289,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ConsistentShiftingSun2019()
 
 # output
-ParticleShiftingTechnique{true, true, true, :sound, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
 ```
 
 !!! warning
@@ -324,16 +297,13 @@ ParticleShiftingTechnique{true, true, true, :sound, Float32, ContinuityEquationT
     and therefore requires a free surface detection method. This is not yet implemented.
     **This technique cannot be used in a free surface simulation.**
 """
-function ConsistentShiftingSun2019(; strain_coefficient=nothing,
-                                   sound_speed_factor=isnothing(strain_coefficient) ?
-                                                      0.1f0 : 0,
-                                   kwargs...)
+function ConsistentShiftingSun2019(; kwargs...)
     return ParticleShiftingTechnique(; integrate_shifting_velocity=true,
                                      update_everystage=true,
                                      modify_continuity_equation=true,
                                      second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                      momentum_equation_term=MomentumEquationTermSun2019(),
-                                     v_max_factor=0, sound_speed_factor, strain_coefficient,
+                                     v_max_factor=0, sound_speed_factor=0.1f0,
                                      kwargs...)
 end
 
@@ -458,7 +428,9 @@ function update_shifting_from_callback!(system,
     end
 end
 
-function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, :maximum},
+# `ParticleShiftingTechnique{<:Any, <:Any, <:Any, true}`
+# means `compute_v_max=true`
+function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, true},
                v, system)
     # This has similar performance as `maximum(..., eachparticle(system))`,
     # but is GPU-compatible.
@@ -471,69 +443,13 @@ function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, :maximum
     return shifting.v_factor * v_max
 end
 
-function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, :sound},
+# `ParticleShiftingTechnique{<:Any, <:Any, <:Any, false}`
+# means `compute_v_max=false`
+function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, false},
                v, system)
     sound_speed = system_sound_speed(system)
 
     return shifting.v_factor * sound_speed
-end
-
-# First assemble Sun's geometric shift at unit speed, then scale each particle
-# using its local speed before applying free-surface handling.
-const LocalSunShifting = Union{ParticleShiftingTechnique{<:Any, <:Any, <:Any, :strain},
-                               ParticleShiftingTechnique{<:Any, <:Any, <:Any, :separation}}
-
-@inline v_max(::LocalSunShifting, v, system) = one(eltype(system))
-
-@inline scale_shift_by_strain!(delta_v, shifting, v, u, system, semi) = nothing
-
-function scale_shift_by_strain!(delta_v, shifting::LocalSunShifting, v, u, system, semi)
-    coords = current_coordinates(u, system)
-    search = get_neighborhood_search(system, system, semi)
-    backend = semi.parallelization_backend
-    @threaded semi for a in each_integrated_particle(system)
-        speed = local_sun_speed(shifting, system, v, coords, search, backend, a)
-        for i in 1:ndims(system)
-            @inbounds delta_v[i, a] *= speed
-        end
-    end
-
-    return nothing
-end
-
-@inline function local_sun_speed(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any,
-                                                                     :strain},
-                                 system, v, coords, search, backend, a)
-    init = zero(SMatrix{ndims(system), ndims(system), eltype(system)})
-    v_a = @inbounds current_velocity(v, system, a)
-    gradient = mapreduce_neighbor(+, coords, coords, search, backend, a;
-                                  init) do particle,
-                                           b, d, r
-        iszero(r) && return init
-        v_b = @inbounds current_velocity(v, system, b)
-        volume = @inbounds hydrodynamic_mass(system, b) / current_density(v, system, b)
-        grad = smoothing_kernel_grad(system, d, r, particle)
-        return volume * ((v_b - v_a) * grad')
-    end
-    strain_rate = sqrt(sum(abs2, gradient + transpose(gradient)) / 2)
-    return shifting.v_factor * particle_spacing(system, a) * strain_rate
-end
-
-@inline function local_sun_speed(::ParticleShiftingTechnique{<:Any, <:Any, <:Any,
-                                                             :separation},
-                                 system, v, coords, search, backend, a)
-    init = zero(eltype(system))
-    radius = compact_support(system_smoothing_kernel(system), smoothing_length(system, a))
-    v_a = @inbounds current_velocity(v, system, a)
-    # d|x_a-x_b|/dt = (v_a-v_b)⋅(x_a-x_b)/r. A rigid motion leaves every
-    # distance unchanged, even on a distorted stencil. Empty stencils give zero.
-    return mapreduce_neighbor(max, coords, coords, search, backend, a; init) do _, b, d, r
-        if iszero(r) || r >= radius
-            return init
-        end
-        v_b = @inbounds current_velocity(v, system, b)
-        return abs(dot(v_a - v_b, d / r))
-    end
 end
 
 @fastpow function update_shifting_inner!(system, shifting::ParticleShiftingTechnique,
@@ -595,7 +511,6 @@ end
         end
     end
 
-    scale_shift_by_strain!(delta_v, shifting, v, u, system, semi)
     modify_shifting_at_free_surfaces!(system, u, semi)
 
     return system

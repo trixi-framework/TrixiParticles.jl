@@ -6,10 +6,6 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
-### Features
-
-- Sun shifting supports local strain and pair-separation speeds.
-
 ### Important Bugfixes
 
 - Integrated Sun shifting now preserves uniform continuity density and transports EDAC
