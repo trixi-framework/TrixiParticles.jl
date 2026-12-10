@@ -153,6 +153,10 @@
             @test buffer.active_particle_count[] == length(active)
             @test buffer.eachparticle == 1:n_new
             @test length(TrixiParticles.smoothing_length(fluid_system)) == n_new
+
+            # The vorticity is a scalar in 2D
+            @test length(fluid_system.cache.vorticity) == n_new
+            @test length(fluid_system.cache.smoothed_vorticity) == n_new
         end
 
         @testset "`show`" begin
