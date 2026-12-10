@@ -14,8 +14,8 @@
 using TrixiParticles
 using OrdinaryDiffEqLowStorageRK
 
-if !isdefined(@__MODULE__, :tgv_relax!)
-    include(joinpath(examples_dir(), "preprocessing", "tgv_relaxation.jl"))
+if !isdefined(@__MODULE__, :relax_periodic_particles!)
+    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
 end
 
 # ==========================================================================================
@@ -28,6 +28,7 @@ tspan = (0.0, 5.0)
 reynolds_number = 100.0
 
 box_length = 1.0
+periodic_box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[box_length, box_length])
 
 U = 1.0 # m/s
 fluid_density = 1.0
@@ -91,7 +92,7 @@ fluid = if particle_layout === :relaxed
     coords = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy),
                               (0.0, 0.0);
                               density=fluid_density).coordinates
-    tgv_relax!(coords, particle_spacing, layout_seed; box_length)
+    relax_periodic_particles!(coords, particle_spacing, periodic_box; seed=layout_seed)
     InitialCondition(; particle_spacing, coordinates=coords, density=initial_density,
                      pressure=initial_pressure_function, velocity=initial_velocity_function)
 elseif particle_layout in (:lattice, :perturbed)
@@ -120,7 +121,6 @@ end
 
 # ==========================================================================================
 # ==== Simulation
-periodic_box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[box_length, box_length])
 semi = Semidiscretization(fluid_system,
                           neighborhood_search=GridNeighborhoodSearch{2}(; periodic_box))
 
