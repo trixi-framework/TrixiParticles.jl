@@ -9,82 +9,68 @@ function interact!(dv, v_particle_system, u_particle_system,
     neighbor_coords = current_coordinates(u_neighbor_system, neighbor_system)
 
     h = initial_smoothing_length(particle_system)
+    zero_distance_threshold = almostzero(h)
 
-    # Loop over all pairs of particles and neighbors within the kernel cutoff
-    foreach_point_neighbor(particle_system, neighbor_system,
-                           system_coords, neighbor_coords, semi;
-                           points=each_integrated_particle(particle_system)) do particle,
-                                                                                neighbor,
-                                                                                pos_diff,
-                                                                                distance
-        # Skip neighbors with (almost) the same position because the kernel gradient
-        # is zero, but computing it would divide by zero (see `almostzero`).
-        # Note that `return` only exits the closure, i.e., skips the current neighbor.
-        skip_zero_distance(particle_system) && distance < almostzero(h) && return
-
-        # Now that we know that `distance` is not zero, we can safely call the unsafe
-        # version of the kernel gradient to avoid redundant zero checks.
-        grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff,
-                                                   distance, particle)
-
-        # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
-        # in bounds of the respective system. For performance reasons, we use `@inbounds`
-        # in this hot loop to avoid bounds checking when extracting particle quantities.
+    search = get_neighborhood_search(particle_system, neighbor_system, semi)
+    backend = semi.parallelization_backend
+    @threaded semi for particle in each_integrated_particle(particle_system)
         rho_a = @inbounds current_density(v_particle_system, particle_system, particle)
-        rho_b = @inbounds current_density(v_neighbor_system, neighbor_system, neighbor)
-
         v_a = @inbounds current_velocity(v_particle_system, particle_system, particle)
-        v_b = @inbounds current_velocity(v_neighbor_system, neighbor_system, neighbor)
-
         p_a = @inbounds current_pressure(v_particle_system, particle_system, particle)
-        p_b = @inbounds neighbor_pressure(v_neighbor_system, neighbor_system, neighbor, p_a)
-
         m_a = @inbounds hydrodynamic_mass(particle_system, particle)
-        m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
 
-        # Propagate `@inbounds` to the momentum equation, which accesses particle data
-        dv_particle = @inbounds add_momentum_equation(zero(v_a), particle_system,
-                                                      neighbor_system,
-                                                      v_particle_system, v_neighbor_system,
-                                                      particle, neighbor,
-                                                      pos_diff, distance, grad_kernel,
-                                                      sound_speed, m_a, m_b, p_a, p_b,
-                                                      rho_a, rho_b, v_a, v_b)
+        # Reduce all three equations locally before adding them to the shared RHS.
+        init = (zero(v_a), zero(p_a), zero(rho_a))
+        acceleration, dp,
+        drho = @inbounds mapreduce_neighbor((x, y) -> map(+, x, y), system_coords,
+                                            neighbor_coords, search, backend,
+                                            particle;
+                                            init) do a, neighbor, pos_diff, distance
+            skip_zero_distance(particle_system) && distance < zero_distance_threshold &&
+                return init
+            grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff, distance,
+                                                       a)
+            rho_b = @inbounds current_density(v_neighbor_system, neighbor_system, neighbor)
+            v_b = @inbounds current_velocity(v_neighbor_system, neighbor_system, neighbor)
+            p_b = @inbounds neighbor_pressure(v_neighbor_system, neighbor_system, neighbor,
+                                              p_a)
+            m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
+            dv_particle = @inbounds add_momentum_equation(zero(v_a), particle_system,
+                                                          neighbor_system,
+                                                          v_particle_system,
+                                                          v_neighbor_system,
+                                                          a, neighbor,
+                                                          pos_diff, distance, grad_kernel,
+                                                          sound_speed, m_a, m_b, p_a, p_b,
+                                                          rho_a, rho_b, v_a, v_b)
 
-        # Extra terms in the momentum equation when using a shifting technique.
-        # These are not included in `add_momentum_equation` because they must not be
-        # applied to structures (see `interact_structure_fluid!`).
-        dv_particle = @inbounds add_dv_shifting(dv_particle,
-                                                shifting_technique(particle_system),
-                                                particle_system, neighbor_system,
-                                                v_particle_system, v_neighbor_system,
-                                                particle, neighbor, m_a, m_b, rho_a, rho_b,
-                                                v_a, v_b,
-                                                pos_diff, distance, grad_kernel, correction)
+            dv_particle = @inbounds add_dv_shifting(dv_particle,
+                                                    shifting_technique(particle_system),
+                                                    particle_system, neighbor_system,
+                                                    v_particle_system, v_neighbor_system,
+                                                    a, neighbor, m_a, m_b, rho_a, rho_b,
+                                                    v_a, v_b,
+                                                    pos_diff, distance, grad_kernel,
+                                                    correction)
 
-        for i in 1:ndims(particle_system)
-            @inbounds dv[i, particle] += dv_particle[i]
-        end
-
-        v_a = current_velocity(v_particle_system, particle_system, particle)
-        v_b = current_velocity(v_neighbor_system, neighbor_system, neighbor)
-        v_diff = v_a - v_b
-
-        pressure_evolution!(dv, particle_system, neighbor_system, v_diff, grad_kernel,
-                            particle, neighbor, pos_diff, distance,
-                            sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, nu_edac)
-
-        drho_particle = zero(rho_a)
-
-        # TODO If variable smoothing_length is used, this should use the neighbor smoothing length
-        # Propagate `@inbounds` to the continuity equation, which accesses particle data
-        drho_particle = @inbounds add_continuity_equation(drho_particle, density_calculator,
+            dp_pair = @inbounds edac_pressure_rate(particle_system, neighbor_system,
+                                                   v_a - v_b,
+                                                   grad_kernel, a, neighbor, pos_diff,
+                                                   distance,
+                                                   sound_speed, m_a, m_b, p_a, p_b, rho_a,
+                                                   rho_b, nu_edac)
+            drho_pair = @inbounds add_continuity_equation(zero(rho_a), density_calculator,
                                                           particle_system, neighbor_system,
-                                                          particle, neighbor, pos_diff,
-                                                          distance, m_b, rho_a, rho_b,
-                                                          v_a, v_b, grad_kernel)
-
-        @inbounds write_drho_particle!(dv, density_calculator, drho_particle, particle)
+                                                          a, neighbor,
+                                                          pos_diff, distance, m_b, rho_a,
+                                                          rho_b, v_a, v_b, grad_kernel)
+            return dv_particle, dp_pair, drho_pair
+        end
+        for i in eachindex(acceleration)
+            @inbounds dv[i, particle] += acceleration[i]
+        end
+        @inbounds dv[ndims(particle_system) + 1, particle] += dp
+        @inbounds write_drho_particle!(dv, density_calculator, drho, particle)
     end
 
     return dv
