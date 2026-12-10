@@ -10,8 +10,16 @@ function tgv_relax!(coordinates, dx, seed; iterations=400, box_length=1.0)
     h = 2.5dx
     kernel = WendlandC6Kernel{2}()
     box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[box_length, box_length])
-    search = GridNeighborhoodSearch{2}(; search_radius=2h, periodic_box=box,
-                                       n_points=size(coordinates, 2))
+    # A periodic grid search needs at least three cells per dimension. Coarse
+    # examples can still relax the same cloud with a direct neighbor search.
+    search_radius = 2h
+    search = if 3search_radius > box_length
+        TrixiParticles.TrivialNeighborhoodSearch{2}(; search_radius, periodic_box=box,
+                                                    eachpoint=axes(coordinates, 2))
+    else
+        GridNeighborhoodSearch{2}(; search_radius, periodic_box=box,
+                                  n_points=size(coordinates, 2))
+    end
     TrixiParticles.PointNeighbors.initialize!(search, coordinates, coordinates)
     shift = similar(coordinates)
     Wdx = TrixiParticles.kernel(kernel, dx, h)

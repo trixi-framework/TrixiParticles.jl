@@ -3,6 +3,10 @@
     return v_particle
 end
 
+# Bound the viscous denominator only for near-coincident particles. An additive
+# epsilon*h^2 weakens even well-separated pairs at fixed h/Δx.
+@inline regularized_distance2(distance, epsilon, h) = max(distance^2, epsilon * h^2)
+
 # Unpack the neighboring systems viscosity to dispatch on the viscosity type.
 # This function is only necessary to allow `nothing` as viscosity.
 # Otherwise, we could just apply the viscosity as a function directly.
@@ -25,13 +29,6 @@ end
 
 @inline viscosity_kernel_gradient(system, neighbor_system, particle, neighbor,
                                   pos_diff, distance, grad_kernel) = grad_kernel
-
-# Squared distance in the denominator of the physical viscous operators, which
-# approximate the Laplacian through `r_ab ⋅ ∇W_ab / ‖r_ab‖²`. Only near-coincident pairs
-# (`‖r_ab‖ < √ε h`) are regularized. An additive `‖r_ab‖² + ε h²` would weaken every pair
-# by a relative `ε h² / ‖r_ab‖²`, which does not vanish under refinement at a fixed
-# ratio `h/Δx` (about -2.4% of the viscous force for `h = 2.5Δx` and `ε = 0.01`).
-@inline regularized_distance2(distance, epsilon, h) = max(distance^2, epsilon * h^2)
 
 # External boundary/structure forces keep their existing gradient: structure
 # reactions already use the exact opposite fluid force. Reciprocal fluid pairs

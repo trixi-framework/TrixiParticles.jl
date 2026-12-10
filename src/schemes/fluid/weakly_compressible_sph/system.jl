@@ -44,7 +44,7 @@ See [Weakly Compressible SPH](@ref wcsph) for more details on the method.
                                 This is needed when simulating with [`OpenBoundarySystem`](@ref).
 - `density_correction`:         Density correction method. Currently supports
                                  [`ShepardKernelCorrection`](@ref) with [`SummationDensity`](@ref).
-- `gradient_correction`:        Gradient correction method. See [SPH corrections](@ref sph_corrections).
+- `gradient_correction`:        Gradient correction method. See [Corrections](@ref corrections).
 - `force_correction`:           Force correction method. Currently supports
                                  [`AkinciFreeSurfaceCorrection`](@ref).
 - `source_terms`:               Additional source terms for this system. Has to be either `nothing`
