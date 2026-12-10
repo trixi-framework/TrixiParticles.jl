@@ -1,4 +1,5 @@
 @trixi_testset "Local strain scale and Shepard transport rate" begin
+    include(joinpath(validation_dir(), "general", "sun_shifting.jl"))
     include(joinpath(validation_dir(), "corrections", "tgv_transport_comparison.jl"))
     TP = TrixiParticles
     n = 16
@@ -27,7 +28,7 @@
         TP.update_systems_and_nhs(v, u, ode.p.semi, 0.0)
         return only(ode.p.semi.systems).cache.delta_v
     end
-    local_shift = ConsistentShiftingSun2019(strain_coefficient=3.6)
+    local_shift = SunShiftingStudy.local_sun(3.6, 10.0)
     @test maximum(abs, affine_shift([0 -1; 1 0], local_shift)) < 1e-12
     unit = affine_shift([0 3; 0 0], ConsistentShiftingSun2019(sound_speed_factor=0.1))
     @test norm(unit) > 1e-3

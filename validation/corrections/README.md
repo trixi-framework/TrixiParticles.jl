@@ -17,8 +17,8 @@ The moving-particle comparisons below use fixed `h/Δx = 2.5` unless otherwise n
   pressure supplied spurious cross-stream kinetic energy and viscosity dissipated it.
   With standard Sun at `192²`, 76% of the net transverse pressure work came from
   pressure variations within `4Δx` cells. Projection reduced that contribution by 56×.
-- **Practical baseline:** Use pair separation (`strain_coefficient=:auto`) as the
-  lower-cost, coefficient-free comparison and projected Sun as the Taylor–Green
+- **WCSPH summation-density controls:** Use pair separation (`strain_coefficient=:auto`
+  in the runner) as the lower-cost, coefficient-free comparison and projected Sun as the Taylor–Green
   accuracy comparison. Their ranking depends on the flow, as the
   [rotating-core test](#transfer-to-a-rotating-core) shows.
 
@@ -428,7 +428,7 @@ grids is untested.
 
 #### Experiment: density-neutral shifting
 
-The [validation-only projection](../general/projected_sun.jl) wraps standard Sun shifting
+The [validation-only projection](../general/sun_shifting.jl) wraps standard Sun shifting
 to approximate the smallest mass-weighted change of `δv` that leaves the **raw** summed
 density unchanged to first order. The projection equations are
 
@@ -754,8 +754,9 @@ or prove which feature of the neighbor configuration caused the pressure perturb
 
 #### Alternative shifts and transport of Shepard density
 
-`shift_model=:strain` uses `ConsistentShiftingSun2019(strain_coefficient=C)` to
-replace Sun's global speed by `C Δx sqrt(2 D:D)`, where `D` is
+`shift_model=:strain` and `strain_coefficient=C` select a [validation-only speed
+control](../general/local_sun_speed.jl) that replaces Sun's global speed by
+`C Δx sqrt(2 D:D)`, where `D` is
 the symmetric part of the corrected SPH gradient of the **computed physical velocity**.
 The same transport velocity is used in Sun's momentum term. This requires one extra
 neighbor pass per stage. For the primary comparison `C=10` is fixed across grids:

@@ -272,12 +272,12 @@ for formulation in formulations, n in sort(collect(resolutions)), (method, dc, g
     end
     applied_shifting_speed = resolution_shifting_speed(n)
     shifting = if shift_model == :strain
-        ConsistentShiftingSun2019(; strain_coefficient)
+        SunShiftingStudy.local_sun(strain_coefficient, c)
     elseif shift_model == :adami
         TransportVelocityAdami(background_pressure=transport_pressure_ratio * c^2)
     elseif !iszero(applied_shifting_speed)
         sun = ConsistentShiftingSun2019(sound_speed_factor=applied_shifting_speed / c)
-        ProjectedSunStudy.projected_sun(sun, density_neutral_iterations)
+        SunShiftingStudy.projected_sun(sun, density_neutral_iterations)
     end
     sample_times = tgv_sample_times(t_end, c, n_intervals)
     dt_cap = dt_scale * min(h / (4 * (c + 1)), h^2 * reynolds_number / 8)

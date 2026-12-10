@@ -1,7 +1,6 @@
-module ProjectedSunStudy
+module SunShiftingStudy
 
-# Validation control for experiments with the raw summation-density derivative.
-# No projection is installed unless a runner explicitly selects this shifting type.
+# Experimental Sun variants for the fixed-h summation-density validation cases.
 import TrixiParticles as TP
 using LinearAlgebra: dot
 using TrixiParticles: PointNeighbors, @threaded, @trixi_timeit, timer, set_zero!,
@@ -11,8 +10,9 @@ using TrixiParticles: PointNeighbors, @threaded, @trixi_timeit, timer, set_zero!
                       foreach_point_neighbor, each_integrated_particle, smoothing_length,
                       almostzero, kernel_grad, system_smoothing_kernel, hydrodynamic_mass
 
-struct ProjectedSun{S <: TP.ParticleShiftingTechnique{true, true}} <:
-       TP.AbstractShiftingTechnique
+abstract type StudySun <: TP.AbstractShiftingTechnique end
+
+struct ProjectedSun{S <: TP.ParticleShiftingTechnique{true, true}} <: StudySun
     sun        :: S
     iterations :: Int
 end
@@ -41,9 +41,8 @@ function TP.update_shifting!(system, shifting::ProjectedSun, v, u, v_ode, u_ode,
     return system
 end
 
-# The projected velocity advects the particles and enters the same Sun momentum,
-# density and EDAC pressure terms as in the unprojected control.
-Base.@propagate_inbounds function TP.add_dv_shifting(dv, shifting::ProjectedSun, system,
+# Each variant modifies only the shift velocity. The transport equations are standard Sun.
+Base.@propagate_inbounds function TP.add_dv_shifting(dv, shifting::StudySun, system,
                                                      neighbor, v, vn, a, b, ma, mb, ra, rb,
                                                      va, vb, d, r, grad, correction)
     return TP.add_dv_shifting(dv, shifting.sun, system, neighbor, v, vn, a, b, ma, mb,
@@ -51,14 +50,14 @@ Base.@propagate_inbounds function TP.add_dv_shifting(dv, shifting::ProjectedSun,
 end
 
 Base.@propagate_inbounds function TP.continuity_equation_shifting_term(vdiff,
-                                                                       shifting::ProjectedSun,
+                                                                       shifting::StudySun,
                                                                        system, neighbor, a,
                                                                        b, ra, rb)
     return TP.continuity_equation_shifting_term(vdiff, shifting.sun, system, neighbor, a, b,
                                                 ra, rb)
 end
 
-@inline function TP.edac_pressure_transport(shifting::ProjectedSun, system, a, dp, volume,
+@inline function TP.edac_pressure_transport(shifting::StudySun, system, a, dp, volume,
                                             grad)
     return TP.edac_pressure_transport(shifting.sun, system, a, dp, volume, grad)
 end
@@ -203,5 +202,7 @@ function summation_density_rate_and_diagonal!(rate, diagonal, work, field, syste
 
     return diagonal
 end
+
+include("local_sun_speed.jl")
 
 end # module

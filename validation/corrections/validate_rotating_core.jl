@@ -17,16 +17,16 @@ output_directory = joinpath("out", "corrections_periodic", "rotating_core")
 function rotating_core_run(n, method, ic, c, stop, step_factor)
     dx = 1 / n
     shifting = if method === :strain
-        ConsistentShiftingSun2019(strain_coefficient=3.6)
+        SunShiftingStudy.local_sun(3.6, c)
     elseif method === :auto
-        ConsistentShiftingSun2019(strain_coefficient=:auto)
+        SunShiftingStudy.local_sun(:auto, c)
     elseif method === :adami
         TransportVelocityAdami(background_pressure=c^2)
     elseif method === :global_sun
         ConsistentShiftingSun2019(sound_speed_factor=(64 / n) / c)
     elseif method === :projected_sun
-        ProjectedSunStudy.projected_sun(ConsistentShiftingSun2019(sound_speed_factor=1/c),
-                                        5)
+        SunShiftingStudy.projected_sun(ConsistentShiftingSun2019(sound_speed_factor=1/c),
+                                       5)
     elseif method === :no_shift
         nothing
     else

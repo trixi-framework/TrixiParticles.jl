@@ -25,8 +25,8 @@ masses. All use one-pass Shepard summation density and gradient correction:
 | Runner method | Pressure formulation | Particle shifting |
 |:--|:--|:--|
 | `:sun` | WCSPH | Standard Sun, speed 1 |
-| `:auto` | WCSPH | Local pair-separation speed (`strain_coefficient=:auto`) |
-| `:projected` | WCSPH | Sun, speed 1, five iterations of the [validation-only projection](../general/projected_sun.jl) |
+| `:auto` | WCSPH | [Validation-only pair-separation speed](../general/local_sun_speed.jl) |
+| `:projected` | WCSPH | Sun, speed 1, five iterations of the [validation-only projection](../general/sun_shifting.jl) |
 | `:edac` | EDAC, `α=0.5` | Standard Sun, speed 1 |
 
 ## Run and plot

@@ -54,7 +54,9 @@ Taylor–Green vortex, an aligned lattice produced a transient under strain; a r
 start reduced it. Even on the relaxed cloud, the WCSPH pressure response made the
 physical velocity compensate the compressive part of the shift. The study also tests an
 experimental projection that reduces the shift's contribution to the raw density rate.
-It is a validation control, not a `ConsistentShiftingSun2019` option. The results below
+The projection and the local strain and pair-separation speed comparisons are
+validation controls for WCSPH summation density. The continuity-density cases below
+use standard Sun shifting with the density transport correction. The reported errors
 use the **physical** velocity for all methods.
 
 ## Taylor–Green and shear-wave results compared

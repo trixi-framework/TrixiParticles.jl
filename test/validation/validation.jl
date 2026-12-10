@@ -1,6 +1,6 @@
 @testset verbose=true "Validation" begin
     include("corrections.jl")
-    include("projected_sun.jl")
+    include("sun_shifting.jl")
     include("tgv_decay.jl")
     include("periodic_audits.jl")
     include("shear_wave_2d.jl")
