@@ -21,6 +21,8 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 
 # Keywords
 - `sound_speed`:                Speed of sound.
+- `alpha`:                      Pressure diffusivity coefficient (`ν_EDAC = α h c / 8`);
+                                set to zero to disable pressure diffusion.
 - `smoothing_kernel`:           Smoothing kernel to be used for this system.
                                 See [Smoothing Kernels](@ref smoothing_kernel).
 - `smoothing_length`:           Smoothing length to be used for this system.

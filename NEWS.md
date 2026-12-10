@@ -102,6 +102,11 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
+- Sun shifting supports local strain and pair-separation speeds and an optional
+  projection that reduces changes to the raw summed density.
+- The Taylor–Green example now uses a reproducible relaxed layout for summation
+  density and an acoustic timestep bound of `h / (4 * (c + U))`.
+- Added the normalized one-dimensional `WendlandC6Kernel`.
 - Added `BoundaryModelDummyParticles(initial_condition; fluid_system, ...)`, which infers
   kernel, smoothing length, correction, and state equation from the adjacent fluid system.
   `OpenBoundarySystem` now defaults to `BoundaryModelMirroringTafuni` and infers its
@@ -109,6 +114,12 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
+- Integrated Sun shifting now preserves uniform continuity density and transports EDAC
+  pressure along the shifted trajectory. Setting EDAC `alpha=0` disables pressure
+  diffusion without producing a non-finite pressure rate.
+- Physical viscosity (Morris, Adami, their SGS variants, and Carreau–Yasuda) now
+  bounds the squared distance below by `epsilon * h^2` instead of adding it to
+  every denominator. This changes viscous forces even at fixed `h / Δx`.
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and

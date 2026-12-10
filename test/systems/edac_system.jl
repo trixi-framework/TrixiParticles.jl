@@ -1,4 +1,97 @@
 @testset verbose=true "EntropicallyDampedSPHSystem" begin
+    @trixi_testset "Pressure derivative along a shifted trajectory" begin
+        # Physical velocity is zero and affine pressure has no Laplacian. Along
+        # x'=δv the exact derivative is δv⋅∇p, independent of the pressure gauge.
+        for density in (SummationDensity(), ContinuityDensity()), offset in (0.0, 4.0)
+            dx = 0.1
+            sys = EntropicallyDampedSPHSystem(RectangularShape(dx, (2, 2), (0.0, 0.0);
+                                                               density=1.0);
+                                              density_calculator=density,
+                                              smoothing_length=2dx,
+                                              smoothing_kernel=WendlandC6Kernel{2}(),
+                                              sound_speed=10.0,
+                                              shifting_technique=ConsistentShiftingSun2019(),
+                                              alpha=0.0)
+            sys.cache.delta_v[:, 1] .= (0.3, -0.2)
+            rhs = zeros(TrixiParticles.v_nvariables(sys), 4)
+            for (b, side) in ((2, -1), (3, 1))
+                grad = SVector(side/(2dx), 0.0)
+                TrixiParticles.pressure_evolution!(rhs, sys, sys, zero(grad), grad, 1, b,
+                                                   SVector(-side*dx, 0.0), dx, 10.0, 1.0,
+                                                   1.0, offset, offset + side*dx*0.5, 1.0,
+                                                   1.0, sys.nu_edac)
+            end
+            @test rhs[3, 1] ≈ 0.3*0.5
+        end
+    end
+    @trixi_testset "Undamped pressure evolution" begin
+        # For a linear EOS the undamped pressure derivative on a pair must equal
+        # c² times its physical-velocity continuity contribution, even when p_a ≠ p_b.
+        sys = EntropicallyDampedSPHSystem(RectangularShape(0.1, (2, 2), (0.0, 0.0);
+                                                           density=1.0);
+                                          smoothing_length=0.2,
+                                          smoothing_kernel=WendlandC6Kernel{2}(),
+                                          sound_speed=10.0, alpha=0.0)
+        dv = zeros(3, 4)
+        TrixiParticles.pressure_evolution!(dv, sys, sys, SVector(0.3, 0.0),
+                                           SVector(-0.2, 0.0),
+                                           1, 2, SVector(0.1, 0.0), 0.1, 10.0, 1.0, 2.0,
+                                           3.0, 4.0, 1.5, 1.0, sys.nu_edac)
+        @test dv[3, 1] ≈ 100*2*1.5*0.3*(-0.2)
+    end
+
+    @trixi_testset "Accumulation of EDAC pressure and continuity rates" begin
+        TP = TrixiParticles
+        dx = 0.1
+        h = 2dx
+        kernel = WendlandC6Kernel{2}()
+        ic = RectangularShape(dx, (4, 3), (0.0, 0.0); density=x -> 1 + x[1],
+                              velocity=x -> SVector(x[2], x[1]), pressure=x -> 2sin(x[1]))
+        for density in (SummationDensity(), ContinuityDensity())
+            fluid = EntropicallyDampedSPHSystem(ic; smoothing_kernel=kernel,
+                                                smoothing_length=h,
+                                                sound_speed=10.0,
+                                                density_calculator=density)
+            ode = semidiscretize(Semidiscretization(fluid;
+                                                    parallelization_backend=SerialBackend()),
+                                 (0.0, 0.1); reset_threads=false)
+            semi = ode.p.semi
+            system = only(semi.systems)
+            v_ode, u_ode = ode.u0.x
+            TP.update_systems_and_nhs(v_ode, u_ode, semi, 0.0)
+            GC.@preserve v_ode u_ode begin
+                v = TP.wrap_v(v_ode, system, semi)
+                u = TP.wrap_u(u_ode, system, semi)
+                dv = fill(0.25, size(v)) # preserve terms already added by other interactions
+                TP.interact!(dv, v, u, v, u, system, system, semi)
+                for a in TP.eachparticle(system)
+                    rho_a = TP.current_density(v, system, a)
+                    V_a = system.mass[a] / rho_a
+                    dp = drho = 0.0
+                    for b in TP.eachparticle(system)
+                        d = TP.current_coords(u, system, a) -
+                            TP.current_coords(u, system, b)
+                        grad = TP.kernel_grad(kernel, d, norm(d), h)
+                        rho_b = TP.current_density(v, system, b)
+                        V_b = system.mass[b] / rho_b
+                        vel = ic.velocity[:, a] - ic.velocity[:, b]
+                        rate = V_b * rho_a * dot(vel, grad)
+                        drho += rate
+                        diffusivity = 2system.nu_edac / (inv(rho_a) + inv(rho_b))
+                        dp += system.sound_speed^2 * rate +
+                              (V_a^2 + V_b^2) / system.mass[a] *
+                              diffusivity * (ic.pressure[a] - ic.pressure[b]) *
+                              dot(grad, d) / (dot(d, d) + h^2/100)
+                    end
+                    @test dv[3, a] ≈ 0.25 + dp
+                    if density isa ContinuityDensity
+                        @test dv[4, a] ≈ 0.25 + drho
+                    end
+                end
+            end
+        end
+    end
+
     # Use `@trixi_testset` to isolate the mock functions in a separate namespace
     @trixi_testset "Constructors" begin
         coordinates_ = [

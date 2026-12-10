@@ -64,7 +64,8 @@ end
                               modify_continuity_equation=true,
                               second_continuity_equation_term=ContinuityEquationTermSun2019(),
                               momentum_equation_term=MomentumEquationTermSun2019(),
-                              v_max_factor=1, sound_speed_factor=0)
+                              v_max_factor=1, sound_speed_factor=0, strain_coefficient=nothing,
+                              density_neutral_iterations=0)
 
 Particle Shifting Technique by [Sun et al. (2017)](@cite Sun2017)
 and [Sun et al. (2019)](@cite Sun2019).
@@ -85,9 +86,9 @@ We provide the following convenience constructors for common variants of the met
 - [`ConsistentShiftingSun2019()`](@ref):
     Consistent Particle Shifting Technique by [Sun et al. (2019)](@cite Sun2019).
     Shifting is applied with a shifting velocity in each stage of the time integration.
-    Additional terms are added to the momentum and continuity equations, most importantly
-    to guarantee conservation of volume in closed systems, which is not the case for the
-    original method by [Sun et al. (2017)](@cite Sun2017).
+    Additional terms account for transport by the shifting velocity in the momentum
+    and continuity equations. The density transport term preserves uniform density
+    on irregular particle sets.
 
 # Keywords
 - `integrate_shifting_velocity`: If `true`, the shifting is applied in each stage of the
@@ -106,10 +107,11 @@ We provide the following convenience constructors for common variants of the met
                                 a smaller time step.
 - `modify_continuity_equation`: If `true`, the continuity equation is modified to be based
                                 on the transport velocity instead of the physical velocity.
-                                This guarantees conservation of volume in closed systems,
-                                but is unstable at solid wall boundaries, according to our
-                                experiments.
+                                Using transport velocity without the second continuity term
+                                can be unstable at solid walls.
                                 This requires `integrate_shifting_velocity=true`.
+                                It only affects systems using [`ContinuityDensity`](@ref);
+                                see the note on shifting with summation density below.
 - `second_continuity_equation_term`: Additional term to be added to the
                                 continuity equation to solve the stability problems with
                                 the modified continuity equation at solid wall boundaries.
@@ -133,6 +135,46 @@ We provide the following convenience constructors for common variants of the met
                                 `sound_speed_factor * c`, where `c` is the speed of sound.
                                 Only one of `v_max_factor` and `sound_speed_factor`
                                 can be non-zero.
+- `strain_coefficient`:         Select a local speed ``C\,\Delta x_a\sqrt{2 D_a:D_a}``,
+                                where ``C`` is a positive dimensionless coefficient and
+                                ``D_a`` is the symmetric gradient of the physical velocity.
+                                It replaces both global speed factors. The gradient uses
+                                neighbors of the same system and its configured kernel
+                                gradient correction. With [`GradientCorrection`](@ref),
+                                rigid rotation gives zero strain on a full-rank stencil.
+                                For example, use `ConsistentShiftingSun2019(strain_coefficient=3.6)`.
+                                Use `strain_coefficient=:auto` for a coefficient-free local
+                                speed: the largest absolute rate of change of a pair distance
+                                inside the particle's kernel support. This uses the physical
+                                velocities directly and does not need a gradient correction.
+- `density_neutral_iterations`: Only for systems using [`SummationDensity`](@ref).
+                                If positive, reduce the part of the shifting velocity that
+                                changes the raw summed density, using this many
+                                Jacobi-preconditioned conjugate-gradient iterations
+                                (see the note below). Each iteration costs two additional
+                                neighbor loops. A value of `0` disables the projection.
+
+!!! note "Shifting with summation density"
+    Particles are advected with the transport velocity ``v + \delta v``. With
+    [`SummationDensity`](@ref), the density is computed from these positions, so the
+    shifting velocity ``\delta v`` changes it directly, and the continuity-equation terms
+    above have no effect. In weakly compressible flows, the pressure response then makes
+    the physical velocity ``v`` compensate the compressive part of ``\delta v``.
+    In a fixed-``h/\Delta x`` Taylor–Green study this limited the velocity error to about
+    half order under refinement with a fixed shifting speed; see the
+    [first-order accuracy study](@ref first_order_accuracy).
+
+    With `density_neutral_iterations > 0`, the shifting velocity is replaced by
+    ``\delta v - M^{-1} R^T \lambda`` with ``R M^{-1} R^T \lambda = R(\delta v)``, where
+    ``M`` holds the particle masses and
+    ```math
+    R(\bm{u})_a = \sum_b m_b (\bm{u}_a - \bm{u}_b) \cdot \nabla_a W_{ab}
+    ```
+    is the rate of change of the summed density ``\sum_b m_b W_{ab}`` when particles move
+    with ``\bm{u}``. The converged projection is the smallest mass-weighted change of
+    ``\delta v`` that cancels this rate. A finite iteration count approximates that
+    projection; it does not explicitly constrain a Shepard normalization denominator.
+    Particles of other systems are treated as fixed.
 
 !!! warning
     The Particle Shifting Technique needs to be disabled close to the free surface
@@ -142,18 +184,22 @@ We provide the following convenience constructors for common variants of the met
 struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                  update_everystage,
                                  modify_continuity_equation,
-                                 compute_v_max,
+                                 speed_scale,
                                  ELTYPE, S, M} <: AbstractShiftingTechnique
     v_factor                        :: ELTYPE
     second_continuity_equation_term :: S
     momentum_equation_term          :: M
+    density_neutral_iterations      :: Int
 
     function ParticleShiftingTechnique(; integrate_shifting_velocity=true,
                                        update_everystage=false,
                                        modify_continuity_equation=true,
                                        second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                        momentum_equation_term=MomentumEquationTermSun2019(),
-                                       v_max_factor=1, sound_speed_factor=0)
+                                       strain_coefficient=nothing,
+                                       v_max_factor=isnothing(strain_coefficient) ? 1 : 0,
+                                       sound_speed_factor=0,
+                                       density_neutral_iterations=0)
         if !integrate_shifting_velocity && update_everystage
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "integrate_shifting_velocity=false requires " *
@@ -178,29 +224,49 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                 "integrate_shifting_velocity=true"))
         end
 
-        if v_max_factor > 0 && sound_speed_factor > 0
+        if !isnothing(strain_coefficient)
+            if !(strain_coefficient === :auto ||
+                 (strain_coefficient isa Real && isfinite(strain_coefficient) &&
+                  strain_coefficient > 0))
+                throw(ArgumentError("strain_coefficient must be :auto or a finite positive number"))
+            end
+            if !iszero(v_max_factor) || !iszero(sound_speed_factor)
+                throw(ArgumentError("strain_coefficient replaces both v_max_factor and sound_speed_factor"))
+            end
+        elseif v_max_factor > 0 && sound_speed_factor > 0
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "Only one of v_max_factor and sound_speed_factor " *
                                 "can be non-zero"))
-        end
-
-        if v_max_factor <= 0 && sound_speed_factor <= 0
+        elseif v_max_factor <= 0 && sound_speed_factor <= 0
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "One of v_max_factor and sound_speed_factor " *
                                 "must be positive"))
         end
 
-        v_factor = max(v_max_factor, sound_speed_factor)
-        compute_v_max = v_max_factor > 0
+        if !(density_neutral_iterations isa Integer) || density_neutral_iterations < 0
+            throw(ArgumentError("ParticleShiftingTechnique: " *
+                                "density_neutral_iterations must be a nonnegative integer"))
+        end
+
+        v_factor, speed_scale = if strain_coefficient === :auto
+            nothing, :separation
+        elseif !isnothing(strain_coefficient)
+            strain_coefficient, :strain
+        elseif v_max_factor > 0
+            v_max_factor, :maximum
+        else
+            sound_speed_factor, :sound
+        end
 
         new{integrate_shifting_velocity,
             update_everystage,
             modify_continuity_equation,
-            compute_v_max, typeof(v_factor),
+            speed_scale, typeof(v_factor),
             typeof(second_continuity_equation_term),
             typeof(momentum_equation_term)}(v_factor,
                                             second_continuity_equation_term,
-                                            momentum_equation_term)
+                                            momentum_equation_term,
+                                            density_neutral_iterations)
     end
 end
 
@@ -221,7 +287,7 @@ ParticleShiftingTechnique(integrate_shifting_velocity=false,
                           v_max_factor=1, sound_speed_factor=0)
 
 # output
-ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, :maximum, Int64, Nothing, Nothing}(1, nothing, nothing, 0)
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -234,7 +300,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ParticleShiftingTechniqueSun2017()
 
 # output
-ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, :maximum, Int64, Nothing, Nothing}(1, nothing, nothing, 0)
 ```
 
 !!! warning
@@ -248,7 +314,6 @@ function ParticleShiftingTechniqueSun2017(; kwargs...)
                                      modify_continuity_equation=false,
                                      second_continuity_equation_term=nothing,
                                      momentum_equation_term=nothing,
-                                     v_max_factor=1, sound_speed_factor=0,
                                      kwargs...)
 end
 
@@ -267,7 +332,7 @@ ParticleShiftingTechnique(integrate_shifting_velocity=true,
                           v_max_factor=0, sound_speed_factor=0.1f0)
 
 # output
-ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, :sound, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019(), 0)
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -287,7 +352,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ConsistentShiftingSun2019()
 
 # output
-ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, :sound, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019(), 0)
 ```
 
 !!! warning
@@ -295,14 +360,32 @@ ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTe
     and therefore requires a free surface detection method. This is not yet implemented.
     **This technique cannot be used in a free surface simulation.**
 """
-function ConsistentShiftingSun2019(; kwargs...)
+function ConsistentShiftingSun2019(; strain_coefficient=nothing,
+                                   sound_speed_factor=isnothing(strain_coefficient) ?
+                                                      0.1f0 : 0,
+                                   kwargs...)
     return ParticleShiftingTechnique(; integrate_shifting_velocity=true,
                                      update_everystage=true,
                                      modify_continuity_equation=true,
                                      second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                      momentum_equation_term=MomentumEquationTermSun2019(),
-                                     v_max_factor=0, sound_speed_factor=0.1f0,
+                                     v_max_factor=0, sound_speed_factor, strain_coefficient,
                                      kwargs...)
+end
+
+function create_cache_shifting(initial_condition, shifting::ParticleShiftingTechnique)
+    ELTYPE = eltype(initial_condition)
+    n = nparticles(initial_condition)
+    delta_v = zeros(ELTYPE, ndims(initial_condition), n)
+    shifting.density_neutral_iterations > 0 || return (; delta_v)
+
+    # Work arrays of the conjugate-gradient projection, see `ParticleShiftingTechnique`
+    vectors = ntuple(_ -> zeros(ELTYPE, n), 5)
+    shifting_projection = (; residual=vectors[1], direction=vectors[2], product=vectors[3],
+                           preconditioned=vectors[4], diagonal=vectors[5],
+                           correction=zeros(ELTYPE, ndims(initial_condition), n))
+
+    return (; delta_v, shifting_projection)
 end
 
 # `ParticleShiftingTechnique{<:Any, false}` means `update_everystage=false`,
@@ -382,8 +465,9 @@ end
 """
     ContinuityEquationTermSun2019()
 
-A second term by [Sun et al. (2019)](@cite Sun2019) to be added to the continuity equation
-to solve the stability problems with the modified continuity equation at solid wall boundaries.
+A second term by [Sun et al. (2019)](@cite Sun2019) to be added to the continuity equation.
+The combined shifting terms use density differences so that shifting alone cannot change
+a spatially constant density, even when the discrete kernel gradients do not sum to zero.
 
 See [`ParticleShiftingTechnique`](@ref).
 """
@@ -393,10 +477,11 @@ struct ContinuityEquationTermSun2019 end
                                                              ::ContinuityEquationTermSun2019,
                                                              delta_v_a, delta_v_b,
                                                              rho_a, rho_b)
-    # Since this is one of the most performance critical functions, using fast divisions
-    # here gives a significant speedup on GPUs.
-    # See the docs page "Development" for more details on `div_fast`.
-    return v_diff + delta_v_a + div_fast(rho_b, rho_a) * delta_v_b
+    # Combining transport divergence and mass flux gives
+    # (δv_a - δv_b) + (ρ_a δv_a + ρ_b δv_b)/ρ_a = 2δv_a + (ρ_b - ρ_a)δv_b/ρ_a.
+    # The first term multiplies the discrete gradient of a constant. Remove it
+    # analytically instead of relying on Σ_b V_b ∇W_ab = 0 on a deformed stencil.
+    return div_fast(rho_b - rho_a, rho_a) * delta_v_b
 end
 
 @inline function second_continuity_equation_term(v_diff, second_continuity_equation_term,
@@ -424,9 +509,7 @@ function update_shifting_from_callback!(system,
     end
 end
 
-# `ParticleShiftingTechnique{<:Any, <:Any, <:Any, true}`
-# means `compute_v_max=true`
-function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, true},
+function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, :maximum},
                v, system)
     # This has similar performance as `maximum(..., eachparticle(system))`,
     # but is GPU-compatible.
@@ -439,13 +522,69 @@ function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, true},
     return shifting.v_factor * v_max
 end
 
-# `ParticleShiftingTechnique{<:Any, <:Any, <:Any, false}`
-# means `compute_v_max=false`
-function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, false},
+function v_max(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any, :sound},
                v, system)
     sound_speed = system_sound_speed(system)
 
     return shifting.v_factor * sound_speed
+end
+
+# First assemble Sun's geometric shift at unit speed, then scale each particle
+# using its strain before applying free-surface handling or the density projection.
+const LocalSunShifting = Union{ParticleShiftingTechnique{<:Any, <:Any, <:Any, :strain},
+                               ParticleShiftingTechnique{<:Any, <:Any, <:Any, :separation}}
+
+@inline v_max(::LocalSunShifting, v, system) = one(eltype(system))
+
+@inline scale_shift_by_strain!(delta_v, shifting, v, u, system, semi) = nothing
+
+function scale_shift_by_strain!(delta_v, shifting::LocalSunShifting, v, u, system, semi)
+    coords = current_coordinates(u, system)
+    search = get_neighborhood_search(system, system, semi)
+    backend = semi.parallelization_backend
+    @threaded semi for a in each_integrated_particle(system)
+        speed = local_sun_speed(shifting, system, v, coords, search, backend, a)
+        for i in 1:ndims(system)
+            @inbounds delta_v[i, a] *= speed
+        end
+    end
+
+    return nothing
+end
+
+@inline function local_sun_speed(shifting::ParticleShiftingTechnique{<:Any, <:Any, <:Any,
+                                                                     :strain},
+                                 system, v, coords, search, backend, a)
+    init = zero(SMatrix{ndims(system), ndims(system), eltype(system)})
+    v_a = @inbounds current_velocity(v, system, a)
+    gradient = mapreduce_neighbor(+, coords, coords, search, backend, a;
+                                  init) do particle,
+                                           b, d, r
+        iszero(r) && return init
+        v_b = @inbounds current_velocity(v, system, b)
+        volume = @inbounds hydrodynamic_mass(system, b) / current_density(v, system, b)
+        grad = smoothing_kernel_grad(system, d, r, particle)
+        return volume * ((v_b - v_a) * grad')
+    end
+    strain_rate = sqrt(sum(abs2, gradient + transpose(gradient)) / 2)
+    return shifting.v_factor * particle_spacing(system, a) * strain_rate
+end
+
+@inline function local_sun_speed(::ParticleShiftingTechnique{<:Any, <:Any, <:Any,
+                                                             :separation},
+                                 system, v, coords, search, backend, a)
+    init = zero(eltype(system))
+    radius = compact_support(system_smoothing_kernel(system), smoothing_length(system, a))
+    v_a = @inbounds current_velocity(v, system, a)
+    # d|x_a-x_b|/dt = (v_a-v_b)⋅(x_a-x_b)/r. A rigid motion leaves every
+    # distance unchanged, even on a distorted stencil. Empty stencils give zero.
+    return mapreduce_neighbor(max, coords, coords, search, backend, a; init) do _, b, d, r
+        if iszero(r) || r >= radius
+            return init
+        end
+        v_b = @inbounds current_velocity(v, system, b)
+        return abs(dot(v_a - v_b, d / r))
+    end
 end
 
 @fastpow function update_shifting_inner!(system, shifting::ParticleShiftingTechnique,
@@ -516,9 +655,160 @@ end
         end
     end
 
+    scale_shift_by_strain!(delta_v, shifting, v, u, system, semi)
     modify_shifting_at_free_surfaces!(system, u, semi)
 
+    project_summation_density_shift!(system, shifting, u, v_ode, u_ode, semi)
+
     return system
+end
+
+# Remove the part of the shifting velocity that changes a summed density.
+# See the note in the docstring of `ParticleShiftingTechnique`.
+@inline project_summation_density_shift!(system, shifting, u, v_ode, u_ode, semi) = system
+
+function project_summation_density_shift!(system::AbstractFluidSystem,
+                                          shifting::ParticleShiftingTechnique,
+                                          u, v_ode, u_ode, semi)
+    iterations = shifting.density_neutral_iterations
+    (iterations > 0 && density_calculator(system) isa SummationDensity) || return system
+
+    (; delta_v, shifting_projection) = system.cache
+    (; residual, direction, product, preconditioned, diagonal,
+     correction) = shifting_projection
+
+    @trixi_timeit timer() "density-neutral shifting" begin
+        # `residual` = R(δv) and the diagonal of R M⁻¹ Rᵀ in one neighbor loop
+        summation_density_rate_and_diagonal!(residual, diagonal, correction, delta_v,
+                                             system, u, v_ode, u_ode, semi)
+
+        # Jacobi-preconditioned conjugate gradients for R M⁻¹ Rᵀ λ = R(δv).
+        # The correction M⁻¹ Rᵀ λ is accumulated in δv, so λ itself is not needed.
+        precondition!(preconditioned, residual, diagonal)
+        copyto!(direction, preconditioned)
+        rz = dot(residual, preconditioned)
+        for _ in 1:iterations
+            rz > 0 || break
+            summation_density_rate_adjoint!(correction, direction, system, u, v_ode, u_ode,
+                                            semi)
+            summation_density_rate!(product, correction, system, u, v_ode, u_ode, semi)
+            curvature = dot(direction, product)
+            curvature > 0 || break
+            alpha = rz / curvature
+            delta_v .-= alpha .* correction
+            residual .-= alpha .* product
+            precondition!(preconditioned, residual, diagonal)
+            rz_next = dot(residual, preconditioned)
+            direction .= preconditioned .+ (rz_next / rz) .* direction
+            rz = rz_next
+        end
+    end
+
+    return system
+end
+
+function precondition!(preconditioned, residual, diagonal)
+    preconditioned .= ifelse.(diagonal .> 0, residual ./ diagonal, zero(eltype(residual)))
+    return preconditioned
+end
+
+# Loop over all pairs contributing to the summed density of `system` with the plain
+# kernel gradient ∇_a W_ab. `f(a, b, same_system, m_b, grad)` must only write to index `a`.
+@inline function foreach_summation_density_pair(f::F, system, u, v_ode, u_ode,
+                                                semi) where {F}
+    system_coords = current_coordinates(u, system)
+
+    foreach_system_wrapped(semi, v_ode,
+                           u_ode) do neighbor_system, v_neighbor, u_neighbor
+        has_hydrodynamic_interaction(system, neighbor_system, semi) || return
+
+        neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
+        same_system = neighbor_system === system
+
+        foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords,
+                               semi;
+                               points=each_integrated_particle(system)) do particle,
+                                                                           neighbor,
+                                                                           pos_diff,
+                                                                           distance
+            h = smoothing_length(system, particle)
+            distance < almostzero(h) && return
+
+            grad = kernel_grad(system_smoothing_kernel(system), pos_diff, distance, h)
+            m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
+            f(particle, neighbor, same_system, m_b, grad)
+        end
+    end
+
+    return nothing
+end
+
+# R(u)_a = Σ_b m_b (u_a - u_b) ⋅ ∇_a W_ab, with u_b = 0 for particles of other systems
+function summation_density_rate!(rate, field, system, u, v_ode, u_ode, semi)
+    set_zero!(rate)
+
+    foreach_summation_density_pair(system, u, v_ode,
+                                   u_ode,
+                                   semi) do particle, neighbor, same_system, m_b,
+                                            grad
+        field_a = @inbounds extract_svector(field, system, particle)
+        field_b = same_system ? (@inbounds extract_svector(field, system, neighbor)) :
+                  zero(field_a)
+        @inbounds rate[particle] += m_b * dot(field_a - field_b, grad)
+    end
+
+    return rate
+end
+
+# (M⁻¹ Rᵀ λ)_a = Σ_b (λ_a m_b / m_a + λ_b) ∇_a W_ab, with λ_b = 0 for other systems
+function summation_density_rate_adjoint!(correction, lambda, system, u, v_ode, u_ode, semi)
+    set_zero!(correction)
+
+    foreach_summation_density_pair(system, u, v_ode,
+                                   u_ode,
+                                   semi) do particle, neighbor, same_system, m_b,
+                                            grad
+        m_a = @inbounds hydrodynamic_mass(system, particle)
+        lambda_b = same_system ? (@inbounds lambda[neighbor]) : zero(eltype(lambda))
+        weight = (@inbounds lambda[particle]) * m_b / m_a + lambda_b
+        for i in eachindex(grad)
+            @inbounds correction[i, particle] += weight * grad[i]
+        end
+    end
+
+    return correction
+end
+
+# R(u) as above, and the diagonal of R M⁻¹ Rᵀ, |g_a|² / m_a + Σ_b m_b |∇_a W_ab|²
+# with g_a = Σ_b m_b ∇_a W_ab (stored in `work`).
+function summation_density_rate_and_diagonal!(rate, diagonal, work, field, system, u,
+                                              v_ode, u_ode, semi)
+    set_zero!(rate)
+    set_zero!(diagonal)
+    set_zero!(work)
+
+    foreach_summation_density_pair(system, u, v_ode,
+                                   u_ode,
+                                   semi) do particle, neighbor, same_system, m_b,
+                                            grad
+        field_a = @inbounds extract_svector(field, system, particle)
+        field_b = same_system ? (@inbounds extract_svector(field, system, neighbor)) :
+                  zero(field_a)
+        @inbounds rate[particle] += m_b * dot(field_a - field_b, grad)
+        if same_system
+            @inbounds diagonal[particle] += m_b * dot(grad, grad)
+        end
+        for i in eachindex(grad)
+            @inbounds work[i, particle] += m_b * grad[i]
+        end
+    end
+
+    @threaded semi for particle in each_integrated_particle(system)
+        g = @inbounds extract_svector(work, system, particle)
+        @inbounds diagonal[particle] += dot(g, g) / hydrodynamic_mass(system, particle)
+    end
+
+    return diagonal
 end
 
 # `ParticleShiftingTechnique{<:Any, false}` means `update_everystage=false`.
