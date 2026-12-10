@@ -8,8 +8,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
-- Sun shifting supports local strain and pair-separation speeds and an optional
-  projection that reduces changes to the raw summed density.
+- Sun shifting supports local strain and pair-separation speeds.
 
 ### Important Bugfixes
 
