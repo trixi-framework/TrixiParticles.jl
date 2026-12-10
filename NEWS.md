@@ -4,12 +4,26 @@ TrixiParticles.jl follows the interpretation of
 [semantic versioning (semver)](https://julialang.github.io/Pkg.jl/dev/compatibility/#Version-specifier-format-1)
 used in the Julia ecosystem. Notable changes will be documented in this file for human readability.
 
+## Version 0.6.0
+
+### Important Bugfixes
+
+- Fixed SPH correction updates to apply density corrections before pressure and update
+  boundary, gradient, and surface quantities in consistent phases across fluid and
+  structure systems (#1284).
+
 ## Version 0.5.5
 
 ### Important Bugfixes
 
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
+- Fixed double-counted Monaghan-Kajtar repulsion in TVF momentum and
+  background-pressure shifting operators (#1344).
+- Compute structure boundary corrections and summation density over the current
+  hydrodynamic neighborhood, including the structure itself. A structure boundary
+  with `KernelCorrection` or `MixedKernelGradientCorrection` requires compatible fluid
+  corrections at coincident particles (#1351).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
