@@ -165,5 +165,15 @@ end
 
         @test Tuple(v[2, neighbor].data) == Tuple(v[2, 3:6])
         @test Tuple(view(v, 4, :)[neighbor].data) == Tuple(v[4, 3:6])
+
+        # Structure-of-arrays layout of the sorted particles (see `SortedODEArray`).
+        v_transposed = TrixiParticles.wrap_array(array, 1:length(array),
+                                                 (10, TrixiParticles.StaticInt(4)))
+        v_soa = PermutedDimsArray(v_transposed, (2, 1))
+        @test Tuple(v_soa[2, neighbor].data) == Tuple(v_soa[2, 3:6])
+
+        # Can't vload along the strided dimension of a `PtrArray` with a stride.
+        v_strided = view(v_transposed, 1:2:10, :)
+        @test_throws ArgumentError v_strided[PointNeighbors.ContiguousLanes{4}(1), 2]
     end
 end
