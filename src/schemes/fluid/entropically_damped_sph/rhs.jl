@@ -148,6 +148,18 @@ end
                                      grad_kernel, particle, neighbor,
                                      pos_diff, distance, sound_speed, m_a, m_b,
                                      p_a, p_b, rho_a, rho_b, nu_edac)
+    dv[ndims(particle_system) + 1,
+       particle] += edac_pressure_rate(particle_system, neighbor_system,
+                                       v_diff, grad_kernel, particle, neighbor,
+                                       pos_diff, distance, sound_speed, m_a, m_b,
+                                       p_a, p_b, rho_a, rho_b, nu_edac)
+    return dv
+end
+
+@inline function edac_pressure_rate(particle_system, neighbor_system, v_diff, grad_kernel,
+                                    particle, neighbor, pos_diff, distance, sound_speed,
+                                    m_a, m_b,
+                                    p_a, p_b, rho_a, rho_b, nu_edac)
     volume_a = m_a / rho_a
     volume_b = m_b / rho_b
     volume_term = (volume_a^2 + volume_b^2) / m_a
@@ -156,15 +168,14 @@ end
     pressure_diff = p_a - p_b
 
     # This is basically the continuity equation times `sound_speed^2`
-    artificial_eos = m_b * rho_a / rho_b * sound_speed^2 * dot(v_diff, grad_kernel)
+    artificial_eos = rho_a * sound_speed^2 * volume_b * dot(v_diff, grad_kernel)
 
-    eta_a = rho_a * nu_edac
-    eta_b = rho_b * nu_edac
-    eta_tilde = 2 * eta_a * eta_b / (eta_a + eta_b)
-
+    # The two dynamic diffusivities share ν_EDAC. Factor it out of their harmonic
+    # mean so that switching off pressure diffusion gives zero rather than 0/0.
     smoothing_length_average = (smoothing_length(particle_system, particle) +
                                 smoothing_length(neighbor_system, neighbor)) / 2
-    tmp = eta_tilde / (distance^2 + smoothing_length_average^2 / 100)
+    tmp = (2 * nu_edac * rho_a * rho_b) /
+          ((rho_a + rho_b) * (distance^2 + smoothing_length_average^2 / 100))
 
     # This formulation was introduced by Hu and Adams (2006). https://doi.org/10.1016/j.jcp.2005.09.001
     # They argued that the formulation is more flexible because of the possibility to formulate
@@ -179,8 +190,17 @@ end
     # This is similar to density diffusion in WCSPH
     damping_term = volume_term * tmp * pressure_diff * dot(grad_kernel, pos_diff)
 
-    # Pressure is stored in `v` right after the velocity
-    dv[ndims(particle_system) + 1, particle] += artificial_eos + damping_term
+    transport = edac_pressure_transport(shifting_technique(particle_system),
+                                        particle_system,
+                                        particle, pressure_diff, volume_b, grad_kernel)
+    return artificial_eos + damping_term + transport
+end
 
-    return dv
+@inline edac_pressure_transport(shifting, system, particle, dp, volume_b, grad) = zero(dp)
+
+# Along the integrated Sun trajectory, D_(v+δv)p = D_v p + δv⋅∇p.
+# dp is p_a - p_b, hence the minus sign in the difference gradient.
+@inline function edac_pressure_transport(shifting::ParticleShiftingTechnique{true}, system,
+                                         particle, dp, volume_b, grad)
+    return -volume_b * dp * dot(delta_v(system, shifting, particle), grad)
 end
