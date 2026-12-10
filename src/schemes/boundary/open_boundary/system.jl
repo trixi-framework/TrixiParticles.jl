@@ -529,11 +529,17 @@ end
         return system
     end
 
-    # In a bidirectional zone, the particle can carry the smoothing length
-    # of a refined fluid particle that left the fluid domain
+    # The particle can carry the smoothing length and the mass of a fluid particle
+    # that was converted into this zone, so reset both to the values of the zone.
     set_particle_smoothing_length!(system, particle, initial_smoothing_length(system))
 
     impose_rest_density!(v, system, particle, system.boundary_model)
+
+    # Ensure the mass matches the density and the volume of an open boundary particle
+    boundary_zone = current_boundary_zone(system, particle)
+    volume = boundary_zone.initial_condition.particle_spacing^ndims(system)
+    set_variable_particle_mass!(system, particle,
+                                current_density(v, system, particle) * volume)
 
     impose_rest_pressure!(v, system, particle, system.boundary_model)
 
@@ -678,11 +684,14 @@ end
             # According to our experiments, the proposed alternative approaches lead to particle disorder:
             # - Sun et al. 2017: only use surface-tangential component
             # - Zhang et al. 2025: disable shifting entirely
-            kernel_max = smoothing_kernel(system, 0, particle)
+            # Use the smoothing length of the zone, like the region widths above, and not
+            # the one of the particle, which can be a carried larger one.
+            kernel_ = system_smoothing_kernel(system)
+            h_zone = initial_smoothing_length(system)
+            kernel_max = kernel(kernel_, 0, h_zone)
             # Distance from the area where full shifting is applied.
             dist_from_ramp_end = free_surface_region_width + ramp_width - dist_free_surface
-            shifting_weight = smoothing_kernel(system, dist_from_ramp_end, particle) /
-                              kernel_max
+            shifting_weight = kernel(kernel_, dist_from_ramp_end, h_zone) / kernel_max
             delta_v_ramped = delta_v(system, particle) * shifting_weight
             for dim in 1:ndims(system)
                 index = linear_index_vector(dim, particle, Val(ndims(system)))
@@ -733,8 +742,8 @@ function interpolate_velocity!(system::OpenBoundarySystem, boundary_zone,
             volume_b = m_b / rho_b
 
             # Fetch the neighbor's variable smoothing length and calculate the symmetric average
-            h_b = smoothing_length(neighbor_system, neighbor)
-            h_ab = (h_a + h_b) / 2
+            h_b = pair_smoothing_length(neighbor_system, neighbor, h_a)
+            h_ab = average_smoothing_length(h_a, h_b)
             W_ab = kernel(smoothing_kernel, distance, h_ab)
             @inbounds shepard_coefficient[point] += volume_b * W_ab
 

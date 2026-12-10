@@ -17,14 +17,15 @@
                                  open_boundary_layers=5, density=reference_density,
                                  particle_spacing=open_boundary_spacing)
 
-    function create_systems(; particle_refinement=refinement)
+    function create_systems(; particle_refinement=refinement,
+                            boundary_model=BoundaryModelDynamicalPressureZhang())
         fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel,
                                                    smoothing_length=1.2 * max_spacing,
                                                    sound_speed,
                                                    density_calculator=ContinuityDensity(),
                                                    particle_refinement, buffer_size=4)
         open_boundary = OpenBoundarySystem(boundary_zone; fluid_system, buffer_size=4,
-                                           boundary_model=BoundaryModelDynamicalPressureZhang())
+                                           boundary_model)
 
         return fluid_system, open_boundary
     end
@@ -58,8 +59,13 @@
         @test TrixiParticles.particle_spacing(open_boundary, 1) ≈ 2 * open_boundary_spacing
     end
 
-    @testset verbose=true "Particle Transfer" begin
-        semi = Semidiscretization(create_systems()...; neighborhood_search,
+    # The mass of a recycled particle is reset for all boundary models
+    boundary_models = (BoundaryModelDynamicalPressureZhang(),
+                       BoundaryModelMirroringTafuni(; mirror_method=ZerothOrderMirroring()))
+    @testset verbose=true "Particle Transfer: $(nameof(typeof(boundary_model)))" for boundary_model in
+                                                                                     boundary_models
+
+        semi = Semidiscretization(create_systems(; boundary_model)...; neighborhood_search,
                                   parallelization_backend=SerialBackend())
         ode = semidiscretize(semi, (0.0, 0.1))
         v_ode, u_ode = ode.u0.x
@@ -72,7 +78,6 @@
 
         n_fluid = nparticles(fluid)
         fluid_mass = reference_density * max_spacing^2
-        boundary_mass = reference_density * open_boundary_spacing^2
 
         # An open boundary particle that carries the smoothing length of a coarse fluid
         # particle (e.g., after leaving the fluid domain in a bidirectional zone)
@@ -80,6 +85,8 @@
         inflow_particle = 1
         TrixiParticles.set_particle_smoothing_length!(open_boundary, inflow_particle,
                                                       1.2 * max_spacing)
+        # ... and its mass
+        open_boundary.mass[inflow_particle] = fluid_mass
         u[:, inflow_particle] .= (0.01, 0.25)
 
         # A fluid particle enters the boundary zone
@@ -92,12 +99,13 @@
         # The open boundary particle became the first free fluid particle
         new_fluid_particle = n_fluid + 1
         @test fluid_system.buffer.active_particle[new_fluid_particle]
-        @test fluid_system.mass[new_fluid_particle] ≈ boundary_mass
+        # (the new fluid particle keeps the mass and the smoothing length it carries)
+        @test fluid_system.mass[new_fluid_particle] ≈ fluid_mass
         @test TrixiParticles.smoothing_length(fluid_system, new_fluid_particle) ≈
               1.2 * max_spacing
 
         # Its target spacing follows from its mass, not from the values of the buffer slot
-        @test fluid_system.cache.target_spacing[new_fluid_particle] ≈ open_boundary_spacing
+        @test fluid_system.cache.target_spacing[new_fluid_particle] ≈ max_spacing
         @test !fluid_system.cache.is_fixed[new_fluid_particle]
 
         # The open boundary particle is reset to the back of the zone with the smoothing
@@ -117,15 +125,182 @@
               1.2 * max_spacing
     end
 
-    @testset verbose=true "EDAC Damping Term" begin
-        _, open_boundary = create_systems()
-        grad_kernel = SVector(1.0, 2.0)
-        grad_kernel_a = SVector(3.0, 4.0)
+    @testset verbose=true "Search Radius" begin
+        fluid_system, open_boundary = create_systems()
 
-        # Open boundary particles are fluid neighbors (`fluids_with_io` in the code of
-        # Haftu et al.), so they use the averaged kernel gradient and `beta`
-        @test TrixiParticles.damping_kernel_grad_and_beta(open_boundary, grad_kernel,
-                                                          grad_kernel_a, 0.5) ==
-              (grad_kernel, 0.5)
+        # A wall with a smaller smoothing length than the fluid
+        wall = RectangularShape(open_boundary_spacing, (5, 2), (0.0, -0.2);
+                                density=reference_density)
+        wall_model = BoundaryModelDummyParticles(wall.density, wall.mass,
+                                                 AdamiPressureExtrapolation(),
+                                                 smoothing_kernel,
+                                                 1.2 * open_boundary_spacing)
+        wall_system = WallBoundarySystem(wall, wall_model)
+
+        # Open boundary particles can carry the smoothing length of a coarse fluid particle,
+        # so they find all pairs that interact within the support of their average
+        # with the walls. The support of the fluid is the largest one.
+        support_initial = 2 * 1.2 * open_boundary_spacing
+        support_fluid = TrixiParticles.search_compact_support(fluid_system)
+        @test support_fluid > support_initial
+        @test TrixiParticles.compact_support(open_boundary, wall_system) ≈ support_fluid
+        @test TrixiParticles.compact_support(open_boundary, fluid_system) ≈ support_fluid
+
+        # The initial smoothing length without a neighbor
+        @test TrixiParticles.compact_support(open_boundary, wall_system, 1) ≈
+              support_initial
+
+        # Without refinement, nothing changes
+        fluid_system, open_boundary = create_systems(particle_refinement=nothing)
+        @test TrixiParticles.compact_support(open_boundary, wall_system) ==
+              TrixiParticles.search_compact_support(open_boundary)
+    end
+
+    @testset verbose=true "Pair Smoothing Length" begin
+        fluid_system, open_boundary = create_systems()
+        h_fluid = TrixiParticles.smoothing_length(fluid_system, 1)
+        TrixiParticles.set_particle_smoothing_length!(open_boundary, 1, 1.5 * h_fluid)
+
+        h_ab = TrixiParticles.pair_average_smoothing_length(open_boundary, fluid_system,
+                                                            1, 1)
+        @test h_ab == (1.5 * h_fluid + h_fluid) / 2
+        @test TrixiParticles.open_boundary_pair_smoothing_length(open_boundary,
+                                                                 fluid_system, 1, 1) ==
+              h_ab
+        @test TrixiParticles.average_smoothing_length(1.0f0, 2.0f0) isa Float32
+    end
+
+    @testset verbose=true "Free-Surface Ramp" begin
+        # With shifting, the zone must be at least two compact supports wide (0.48 here)
+        fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel,
+                                                   smoothing_length=1.2 * max_spacing,
+                                                   sound_speed,
+                                                   density_calculator=ContinuityDensity(),
+                                                   shifting_technique=ParticleShiftingTechnique(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size=4)
+        zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.5]),
+                            face_normal=[1.0, 0.0], boundary_type=InFlow(),
+                            open_boundary_layers=12, density=reference_density,
+                            particle_spacing=open_boundary_spacing)
+        open_boundary = OpenBoundarySystem(zone; fluid_system, buffer_size=4,
+                                           boundary_model=BoundaryModelDynamicalPressureZhang())
+        semi = Semidiscretization(fluid_system, open_boundary; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        fluid_system, open_boundary = semi.systems
+        u = TrixiParticles.wrap_u(u_ode, open_boundary, semi)
+
+        # The free surface is at `x = -0.6`. The ramp is behind the free-surface region
+        # (one support, 0.12, from the free surface): use 0.18 from the free surface
+        particle = 1
+        u[:, particle] .= (-0.42, 0.25)
+        ramp(h) = begin
+            TrixiParticles.set_particle_smoothing_length!(open_boundary, particle, h)
+            open_boundary.cache.delta_v .= 1.0
+            TrixiParticles.modify_shifting_at_free_surfaces!(open_boundary, u, semi)
+            open_boundary.cache.delta_v[1]
+        end
+        weight = ramp(1.2 * open_boundary_spacing)
+        @test 0 < weight < 1
+
+        # The weight does not depend on the smoothing length that the particle carries
+        @test ramp(1.2 * max_spacing) == weight
+    end
+
+    @testset verbose=true "Mirroring with Variable Smoothing Lengths" begin
+        boundary_model = BoundaryModelMirroringTafuni(;
+                                                      mirror_method=ZerothOrderMirroring())
+        semi = Semidiscretization(create_systems(; boundary_model)...; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        fluid_system, open_boundary = semi.systems
+
+        v_fluid = TrixiParticles.wrap_v(v_ode, fluid_system, semi)
+        u_fluid = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+        v = TrixiParticles.wrap_v(v_ode, open_boundary, semi)
+        u = TrixiParticles.wrap_u(u_ode, open_boundary, semi)
+
+        # Different pressures and smoothing lengths of the fluid particles
+        n_fluid = nparticles(fluid)
+        for particle in 1:n_fluid
+            TrixiParticles.set_particle_pressure!(v_fluid, fluid_system, particle,
+                                                  100.0 * particle)
+            TrixiParticles.set_particle_smoothing_length!(fluid_system, particle,
+                                                          (1.0 + 0.01 * particle) * 1.2 *
+                                                          open_boundary_spacing)
+        end
+
+        # The open boundary particle carries a larger smoothing length. The search radius
+        # of the ghost node must include all pairs within the compact support
+        # of the average smoothing length.
+        particle = 1
+        h_a = 1.2 * max_spacing
+        TrixiParticles.set_particle_smoothing_length!(open_boundary, particle, h_a)
+
+        TrixiParticles.update_nhs!(semi, u_ode)
+        TrixiParticles.update_boundary_quantities!(open_boundary, boundary_model, v, u,
+                                                   v_ode, u_ode, semi, 0.0)
+
+        # Direct sum over all fluid particles at the ghost node
+        zone = TrixiParticles.current_boundary_zone(open_boundary, particle)
+        coords = TrixiParticles.current_coords(u, open_boundary, particle)
+        ghost_node = TrixiParticles.mirror_position(coords, zone)
+        shepard = 0.0
+        pressure = 0.0
+        for neighbor in 1:n_fluid
+            distance = norm(ghost_node -
+                            TrixiParticles.current_coords(u_fluid, fluid_system, neighbor))
+            h_ab = (h_a + TrixiParticles.smoothing_length(fluid_system, neighbor)) / 2
+            volume = TrixiParticles.hydrodynamic_mass(fluid_system, neighbor) /
+                     TrixiParticles.current_density(v_fluid, fluid_system, neighbor)
+            W_ab = TrixiParticles.kernel(smoothing_kernel, distance, h_ab)
+            shepard += volume * W_ab
+            pressure += TrixiParticles.current_pressure(v_fluid, fluid_system, neighbor) *
+                        volume * W_ab
+        end
+
+        @test shepard > 0
+        @test open_boundary.cache.pressure[particle] ≈ pressure / shepard
+    end
+
+    @testset verbose=true "EDAC Pressure Evolution" begin
+        fluid_system, open_boundary = create_systems()
+        particle = 1
+        TrixiParticles.set_particle_smoothing_length!(open_boundary, particle,
+                                                      1.2 * max_spacing)
+
+        v_diff = SVector(0.3, 0.1)
+        grad_kernel = SVector(1.0, 2.0)
+        pos_diff = SVector(-0.1, 0.05)
+        distance = norm(pos_diff)
+        m_a = m_b = 2.5
+        p_a, p_b = 1.0, 3.0
+        rho_a, rho_b = 1000.0, 1100.0
+        nu = fluid_system.nu_edac
+
+        dv = zeros(3, 1)
+        TrixiParticles.pressure_evolution!(dv, open_boundary, fluid_system, v_diff,
+                                           grad_kernel, particle, 1, pos_diff, distance,
+                                           sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                           fluid_system)
+
+        # The form for constant smoothing lengths with the given kernel gradient
+        # and the average of both smoothing lengths
+        h_ab = (1.2 * max_spacing + TrixiParticles.smoothing_length(fluid_system, 1)) / 2
+        volume_term = ((m_a / rho_a)^2 + (m_b / rho_b)^2) / m_a
+        eta_a = rho_a * nu
+        eta_b = rho_b * nu
+        eta_tilde = 2 * eta_a * eta_b / (eta_a + eta_b)
+        beta_damping = eta_tilde / (distance^2 + h_ab^2 / 100) * (p_a - p_b)
+        damping = volume_term * beta_damping * dot(grad_kernel, pos_diff)
+        artificial_eos = m_b * rho_a / rho_b * sound_speed^2 * dot(v_diff, grad_kernel)
+
+        @test dv[1:2] == zeros(2)
+        @test dv[3] ≈ artificial_eos + damping
     end
 end

@@ -130,10 +130,8 @@ end
 
 @inline function open_boundary_pair_smoothing_length(::Val{true}, particle_system,
                                                      neighbor_system, particle, neighbor)
-    h_a = smoothing_length(particle_system, particle)
-    h_b = pair_smoothing_length(neighbor_system, neighbor, h_a)
-
-    return (h_a + h_b) / 2
+    return pair_average_smoothing_length(particle_system, neighbor_system,
+                                         particle, neighbor)
 end
 
 function pressure_evolution!(dv, particle_system, neighbor_system, v_diff, grad_kernel,

@@ -475,5 +475,11 @@
         @test fluid_system.cache.delta_v[1:(2 * n_old)] == delta_v_old
         @test iszero(fluid_system.cache.delta_v[(2 * n_old + 1):end])
         @test length(open_boundary.fluid_candidates) == n_new
+
+        # The domain check indexes the resized arrays, including the new particles
+        v = TrixiParticles.wrap_v(v_ode, open_boundary, p.semi)
+        u = TrixiParticles.wrap_u(u_ode, open_boundary, p.semi)
+        TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, p.semi)
+        @test length(open_boundary.fluid_candidates) == n_new
     end
 end

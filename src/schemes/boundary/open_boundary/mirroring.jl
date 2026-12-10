@@ -178,8 +178,8 @@ function extrapolate_values!(system,
             pressure_b = current_pressure(v_fluid, fluid_system, neighbor)
             v_b = current_velocity(v_fluid, fluid_system, neighbor)
 
-            h_ab = 0.5 *
-                   (smoothing_length_particle + smoothing_length(fluid_system, neighbor))
+            h_ab = average_smoothing_length(smoothing_length_particle,
+                                            smoothing_length(fluid_system, neighbor))
             kernel_value = kernel(fluid_system_kernel, distance, h_ab)
             grad_kernel = kernel_grad(fluid_system_kernel, pos_diff, distance, h_ab)
 
@@ -291,6 +291,7 @@ function extrapolate_values!(system, mirror_method::ZerothOrderMirroring,
     nhs = get_neighborhood_search(fluid_system, fluid_system, semi)
 
     fluid_coords = current_coordinates(u_fluid, fluid_system)
+    fluid_system_kernel = system_smoothing_kernel(fluid_system)
 
     # We cannot use `foreach_point_neighbor` here because we are looking for neighbors
     # of the ghost node positions of each particle.
@@ -312,7 +313,6 @@ function extrapolate_values!(system, mirror_method::ZerothOrderMirroring,
 
         system_search_radius = compact_support(system, fluid_system, particle)
         smoothing_length_particle = smoothing_length(system, particle)
-        fluid_system_kernel = system_smoothing_kernel(fluid_system)
         # TODO: Not public API
         PointNeighbors.foreach_neighbor(fluid_coords, nhs, particle, ghost_node_position,
                                         system_search_radius) do particle, neighbor,
@@ -324,8 +324,8 @@ function extrapolate_values!(system, mirror_method::ZerothOrderMirroring,
             pressure_b = current_pressure(v_fluid, fluid_system, neighbor)
             v_b = current_velocity(v_fluid, fluid_system, neighbor)
 
-            h_ab = 0.5 *
-                   (smoothing_length_particle + smoothing_length(fluid_system, neighbor))
+            h_ab = average_smoothing_length(smoothing_length_particle,
+                                            smoothing_length(fluid_system, neighbor))
             W_ab = kernel(fluid_system_kernel, distance, h_ab)
             shepard_coefficient[] += volume_b * W_ab
 

@@ -5,6 +5,9 @@
 # boundary condition on one end and an outflow boundary condition on the other.
 # Solid walls form the top and bottom of the pipe.
 # The simulation demonstrates the use of open boundary conditions in TrixiParticles.jl.
+#
+# The fluid is refined (experimental) in a band at the inlet and in a band at the outlet,
+# so the open boundaries have the minimum spacing, and it is coarser in between.
 # ==========================================================================================
 
 using TrixiParticles
@@ -14,18 +17,23 @@ using OrdinaryDiffEqLowStorageRK
 # ==== Resolution
 particle_spacing = 0.02
 
-spacing_ratio = 2
-min_spacing = particle_spacing / spacing_ratio
+# Ratio of the spacing of the pipe (coarse fluid) to the spacing of the walls
+# and open boundaries (fine fluid)
+boundary_spacing_ratio = 2
+min_spacing = particle_spacing / boundary_spacing_ratio
 max_spacing = particle_spacing
 
-# Make sure that the kernel support of fluid particles at a boundary is always fully sampled
+# The walls are sampled at `min_spacing` (see below), and the layers are 0.04 thick.
+# A coarse fluid particle has a support of 0.06, but the spatial refinement criterion
+# refines every fluid particle with a wall particle in its support to `min_spacing`.
+# So the kernel support of fluid particles at a boundary is always fully sampled.
 boundary_layers = 4
 
 # Make sure that the kernel support of fluid particles at an open boundary is always
 # fully sampled.
 # Note: Due to the dynamics at the inlets and outlets of open boundaries,
 # it is recommended to use `open_boundary_layers > boundary_layers`
-open_boundary_layers = 6 * spacing_ratio
+open_boundary_layers = 6 * boundary_spacing_ratio
 
 # ==========================================================================================
 # ==== Experiment Setup
@@ -49,7 +57,7 @@ sound_speed = 10 * maximum(abs.(prescribed_velocity))
 pipe = RectangularTank(particle_spacing, domain_size, domain_size, fluid_density;
                        n_layers=boundary_layers, velocity=prescribed_velocity,
                        faces=(false, false, true, true),
-                       coordinates_eltype=Float64, spacing_ratio)
+                       coordinates_eltype=Float64, spacing_ratio=boundary_spacing_ratio)
 
 min_coords_inlet = (-open_boundary_layers * min_spacing, 0.0)
 inlet = RectangularTank(min_spacing, open_boundary_size, open_boundary_size,
@@ -75,7 +83,6 @@ smoothing_length_ratio = 1.5
 smoothing_length = smoothing_length_ratio * particle_spacing
 smoothing_kernel = WendlandC2Kernel{NDIMS}()
 
-# fluid_density_calculator = SummationDensity()
 fluid_density_calculator = ContinuityDensity()
 
 kinematic_viscosity = maximum(prescribed_velocity) * domain_size[2] / reynolds_number
@@ -86,35 +93,23 @@ state_equation = nothing
 # ==========================================================================================
 # ==== Refinement
 spatial_criterion = TrixiParticles.SpatialRefinementCriterion()
-inlet_logic = (system, particle, v, u,
-               semi) -> begin
-    x_min = 0.0
-    x_max = 0.15
-    y_min = 0.0
-    y_max = 0.4
 
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
+# Refine the band `x_min < x < x_max` over the full height of the pipe. The closure
+# captures the values, so it is type-stable (global variables are not).
+function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
+    return (system, particle, v, u,
+            semi) -> begin
+        pos = TrixiParticles.current_coords(u, system, particle)
+        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+            return min_spacing
+        else
+            return max_spacing
+        end
     end
 end
 
-outlet_logic = (system, particle, v, u,
-                semi) -> begin
-    x_min = 0.85
-    x_max = 1.0
-    y_min = 0.0
-    y_max = 0.4
-
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
-    end
-end
+inlet_logic = box_logic(0.0, 0.15, 0.0, domain_size[2], min_spacing, max_spacing)
+outlet_logic = box_logic(0.85, 1.0, 0.0, domain_size[2], min_spacing, max_spacing)
 
 inlet_criterion = TrixiParticles.SolutionRefinementCriterion(inlet_logic)
 outlet_criterion = TrixiParticles.SolutionRefinementCriterion(outlet_logic)
@@ -123,9 +118,10 @@ refinement_criteria = (spatial_criterion, inlet_criterion, outlet_criterion)
 n_buffer_refinement_particles = 1000
 n_buffer_particles += n_buffer_refinement_particles
 
-# With `spacing_ratio=1.2`, it takes `log(2) / log(1.2) ≈ 4` neighborhoods
+# With `grading_ratio=1.2`, it takes `log(2) / log(1.2) ≈ 4` neighborhoods
 # to grade from `min_spacing` to `max_spacing`
-refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2,
+grading_ratio = 1.2
+refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=grading_ratio,
                                                min_spacing, max_spacing,
                                                smoothing_length_factor=smoothing_length_ratio,
                                                reference_density=fluid_density,

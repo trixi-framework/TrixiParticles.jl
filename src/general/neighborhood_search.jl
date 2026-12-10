@@ -151,8 +151,21 @@ end
 
 # -- Open boundary systems
 @inline function compact_support(system::OpenBoundarySystem, neighbor, point)
-    # The open boundary particle always uses the system's global constant smoothing length
+    # The support of the initial smoothing length of the system (the one of the zone
+    # with refinement). Pairs with fluid neighbors use `compact_support(system, neighbor)`.
     return compact_support(system.smoothing_kernel, initial_smoothing_length(system))
+end
+
+# Neighbors that are not fluids (e.g., walls) interact with open boundary particles
+# with the average of both smoothing lengths. The open boundary particle can carry
+# the smoothing length of a fluid particle that left the fluid domain, so the search
+# must find all neighbors within the largest compact support the pair can have.
+@inline function compact_support(system::OpenBoundarySystem, neighbor)
+    compact_support_ = search_compact_support(system)
+    has_variable_smoothing_length(system) || return compact_support_
+
+    return max(compact_support_, search_compact_support(system.fluid_system),
+               pair_compact_support(neighbor))
 end
 
 @inline function compact_support(system::OpenBoundarySystem,
@@ -956,6 +969,15 @@ end
     h_b = pair_smoothing_length(neighbor_system, neighbor, h_a)
 
     return h_a, h_b
+end
+
+# The average of two smoothing lengths, which weights a pair of an open boundary particle
+@inline average_smoothing_length(h_a, h_b) = (h_a + h_b) / 2
+
+@inline function pair_average_smoothing_length(system, neighbor_system, particle, neighbor)
+    h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+
+    return average_smoothing_length(h_a, h_b)
 end
 
 @inline function pair_smoothing_length(system, particle, h_other)

@@ -9,6 +9,9 @@
 #
 # This example simulates the Taylor-Green vortex, a classic benchmark case for
 # incompressible viscous flow, characterized by an array of decaying vortices.
+#
+# The fluid is refined (experimental) in a box in the center of the domain
+# and coarser outside of it.
 # ==========================================================================================
 
 using TrixiParticles
@@ -61,9 +64,7 @@ n_particles_xy = round(Int, box_length / particle_spacing)
 # ==== Fluid
 nu = U * box_length / reynolds_number
 
-background_pressure = sound_speed^2 * fluid_density
 shifting_technique = ConsistentShiftingSun2019(; sound_speed_factor=0.1)
-# shifting_technique = nothing
 
 smoothing_length_factor = 1.0
 smoothing_length = smoothing_length_factor * particle_spacing
@@ -73,26 +74,28 @@ smoothing_kernel = SchoenbergQuinticSplineKernel{2}()
 perturb_coordinates = true
 fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.0, 0.0),
                          # Perturb particle coordinates to avoid stagnant streamlines without TVF
-                         coordinates_perturbation=perturb_coordinates ? 0.1 : nothing, # To avoid stagnant streamlines when not using TVF.
+                         coordinates_perturbation=perturb_coordinates ? 0.1 : nothing,
                          density=fluid_density, pressure=initial_pressure_function,
                          velocity=initial_velocity_function)
 
-box_logic = (system, particle, v, u,
-             semi) -> begin
-    x_min = 0.35
-    x_max = 0.65
-    y_min = 0.35
-    y_max = 0.65
-
-    pos = TrixiParticles.current_coords(u, system, particle)
-    if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
-        return min_spacing
-    else
-        return max_spacing
+# Refine the box `x_min < x < x_max`, `y_min < y < y_max`. The closure captures the
+# values, so it is type-stable (global variables are not).
+function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
+    return (system, particle, v, u,
+            semi) -> begin
+        pos = TrixiParticles.current_coords(u, system, particle)
+        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+            return min_spacing
+        else
+            return max_spacing
+        end
     end
 end
 
-box_criterion = TrixiParticles.SolutionRefinementCriterion(box_logic)
+box_criterion = TrixiParticles.SolutionRefinementCriterion(box_logic(0.35, 0.65,
+                                                                     0.35, 0.65,
+                                                                     min_spacing,
+                                                                     max_spacing))
 refinement_criteria = (box_criterion,)
 
 refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
@@ -105,7 +108,6 @@ n_buffer_particles = 5000
 
 viscosity = ViscosityAdami(; nu)
 density_calculator = ContinuityDensity()
-correction = nothing
 
 fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
                                            sound_speed,
@@ -116,8 +118,8 @@ fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_le
                                            buffer_size=n_buffer_particles)
 # ==========================================================================================
 # ==== Simulation
-min_corner=[0.0, 0.0]
-max_corner=[box_length, box_length]
+min_corner = [0.0, 0.0]
+max_corner = [box_length, box_length]
 periodic_box = PeriodicBox(; min_corner, max_corner)
 nhs = GridNeighborhoodSearch{2}(; cell_list=FullGridCellList(; min_corner, max_corner),
                                 update_strategy=ParallelUpdate(), periodic_box)
@@ -140,9 +142,11 @@ refinement_callback = TrixiParticles.ParticleRefinementCallback(interval=10)
 callbacks = CallbackSet(refinement_callback, info_callback, saving_callback, pp_callback,
                         UpdateCallback())
 
-dt_max = min(smoothing_length / 4 * (sound_speed + U), smoothing_length^2 / (8 * nu))
+# Limit the time step by the smallest smoothing length
+h_min = smoothing_length_factor * min_spacing
+dt_max = min(h_min / (4 * (sound_speed + U)), h_min^2 / (8 * nu))
 
 sol = solve(ode, RDPK3SpFSAL49(),
-            abstol=1e-8, # Default abstol is 1e-6 (may need to be tuned to prevent boundary penetration)
-            reltol=1e-4, # Default reltol is 1e-3 (may need to be tuned to prevent boundary penetration)
+            abstol=1e-8, # Default abstol is 1e-6
+            reltol=1e-4, # Default reltol is 1e-3
             dtmax=dt_max, save_everystep=false, callback=callbacks);
