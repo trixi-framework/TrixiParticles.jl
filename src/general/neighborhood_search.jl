@@ -212,29 +212,15 @@ end
 
 # === Neighborhood search creation ===
 function create_neighborhood_search(neighborhood_search, system, neighbor)
-    return copy_pair_neighborhood_search(neighborhood_search,
-                                         compact_support(system, neighbor),
-                                         nparticles(system), nparticles(neighbor))
-end
-
-function copy_pair_neighborhood_search(search, search_radius, n_query, n_neighbor)
-    return copy_neighborhood_search(search, search_radius, n_neighbor)
-end
-
-function copy_pair_neighborhood_search(search::PrecomputedNeighborhoodSearch,
-                                       search_radius, n_query, n_neighbor)
-    # Workaround until PointNeighbors.jl #207 is released. The one-count API sizes both
-    # the precomputed lists (query particles) and the internal grid buffers (neighbors).
-    # An internal trivial search must still iterate over only the neighbor indices.
-    return copy_neighborhood_search(search, search_radius, max(n_query, n_neighbor);
-                                    eachpoint=1:n_neighbor)
+    return copy_neighborhood_search(neighborhood_search, compact_support(system, neighbor),
+                                    nparticles(system), nparticles(neighbor))
 end
 
 function create_neighborhood_search(neighborhood_search, system::TotalLagrangianSPHSystem,
                                     neighbor::TotalLagrangianSPHSystem)
     # TLSPH self-interaction is using a specialized neighborhood search
     return copy_neighborhood_search(neighborhood_search, zero(eltype(system)),
-                                    nparticles(neighbor))
+                                    nparticles(system), nparticles(neighbor))
 end
 
 # === Neighborhood search handlers ===
@@ -340,8 +326,8 @@ function PairsNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, system
         radius = hydrodynamic_support(system)
         return map(systems) do neighbor
             uses_regular_hydrodynamic_search(neighbor) && return nothing
-            return copy_pair_neighborhood_search(neighborhood_search, radius,
-                                                 nparticles(system), nparticles(neighbor))
+            return copy_neighborhood_search(neighborhood_search, radius,
+                                            nparticles(system), nparticles(neighbor))
         end
     end
 
@@ -435,7 +421,8 @@ function SharedNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, syste
         end
     end
 
-    searches = [[copy_neighborhood_search(neighborhood_search, search_radius,
+    # Shared searches do not store query points.
+    searches = [[copy_neighborhood_search(neighborhood_search, search_radius, 0,
                                           nparticles(neighbor))
                  for search_radius in search_radii[neighbor_index]]
                 for (neighbor_index, neighbor) in pairs(systems)]

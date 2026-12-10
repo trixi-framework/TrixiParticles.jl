@@ -234,8 +234,9 @@ function initialize_self_interaction_nhs(system::TotalLagrangianSPHSystem,
 
     # Create concrete NHS from template
     search_radius = compact_support(system, system)
-    self_interaction_nhs = copy_neighborhood_search(template, search_radius,
-                                                    nparticles(system))
+    n_points = nparticles(system)
+    self_interaction_nhs = copy_neighborhood_search(template, search_radius, n_points,
+                                                    n_points)
 
     # Note that for large numbers of particles, initialization can take a while
     PointNeighbors.initialize!(self_interaction_nhs,

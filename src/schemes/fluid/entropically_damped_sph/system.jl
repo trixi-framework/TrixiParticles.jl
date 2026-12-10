@@ -320,7 +320,11 @@ end
 
 function kernel_correct_density!(system::EntropicallyDampedSPHSystem, v, u, v_ode, u_ode,
                                  semi, corr::ShepardKernelCorrection, ::SummationDensity)
-    system.cache.density ./= system.cache.kernel_correction_coefficient
+    (; density, kernel_correction_coefficient) = system.cache
+
+    @threaded semi for particle in eachparticle(system)
+        density[particle] /= kernel_correction_coefficient[particle]
+    end
 end
 
 function compute_gradient_correction_matrix!(correction,
@@ -341,6 +345,7 @@ function compute_gradient_correction_matrix!(corr::Union{GradientCorrection,
 
     compute_gradient_correction_matrix!(correction_matrix, system, system_coords,
                                         v_ode, u_ode, semi, correction)
+    return system
 end
 
 @inline function correction_matrix(system::EntropicallyDampedSPHSystem, particle)
