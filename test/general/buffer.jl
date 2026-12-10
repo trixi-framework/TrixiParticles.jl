@@ -6,6 +6,7 @@
     TrixiParticles.initial_smoothing_length(system::FluidSystemMock3) = 1.0
     TrixiParticles.nparticles(system::FluidSystemMock3) = 1
     TrixiParticles.system_smoothing_kernel(system::FluidSystemMock3) = nothing
+    TrixiParticles.get_refinement(system::FluidSystemMock3) = nothing
 
     zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 1.0]), particle_spacing=0.2,
                         open_boundary_layers=2, density=1.0, face_normal=[1.0, 0.0],
@@ -18,6 +19,16 @@
                                        fluid_system=FluidSystemMock3(nothing))
 
     n_particles = nparticles(system)
+
+    @testset "Constructor" begin
+        # Any `Integer` is accepted as buffer size
+        for buffer_size in (Int32(2), UInt(2), big(2))
+            buffer = TrixiParticles.SystemBuffer(5, buffer_size)
+            @test buffer.buffer_size === 2
+            @test length(buffer.active_particle) == 7
+            @test count(buffer.active_particle) == 5
+        end
+    end
 
     @testset "Iterators" begin
         @test TrixiParticles.each_integrated_particle(system) == 1:n_particles

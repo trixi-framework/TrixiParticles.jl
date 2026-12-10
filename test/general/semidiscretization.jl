@@ -3,6 +3,8 @@
     # Mock systems
     struct System1 <: TrixiParticles.AbstractStructureSystem{3} end
     struct System2 <: TrixiParticles.AbstractStructureSystem{3} end
+    # A system without integrated particles, like a wall boundary
+    struct SystemEmpty <: TrixiParticles.AbstractStructureSystem{3} end
 
     system1 = System1()
     system2 = System2()
@@ -17,6 +19,9 @@
     TrixiParticles.nparticles(::System2) = 3
     TrixiParticles.n_integrated_particles(::System1) = 2
     TrixiParticles.n_integrated_particles(::System2) = 3
+    TrixiParticles.u_nvariables(::SystemEmpty) = 3
+    TrixiParticles.v_nvariables(::SystemEmpty) = 3
+    TrixiParticles.n_integrated_particles(::SystemEmpty) = 0
 
     TrixiParticles.compact_support(::System1, neighbor) = 0.2
     TrixiParticles.compact_support(::System2, neighbor) = 0.2
@@ -45,13 +50,27 @@
         return dv
     end
 
+    @testset verbose=true "Sizes and Ranges" begin
+        systems = (system1, SystemEmpty(), system2)
+
+        @test TrixiParticles.sizes_uv(systems) == ([6, 0, 9], [6, 0, 12])
+
+        # The empty system gets an empty range between the other two
+        ranges_u, ranges_v = TrixiParticles.ranges_uv(systems)
+        @test ranges_u == [1:6, 7:6, 7:15]
+        @test ranges_v == [1:6, 7:6, 7:18]
+    end
+
     @testset verbose=true "Constructor" begin
         # No neighborhood search.
         semi = Semidiscretization(system1, system2, neighborhood_search=nothing)
 
         # Verification
-        @test semi.ranges_u == (1:6, 7:15)
-        @test semi.ranges_v == (1:6, 7:18)
+        @test semi.ranges_u == [1:6, 7:15]
+        @test semi.ranges_v == [1:6, 7:18]
+        # Vectors and not tuples, since particle refinement updates the ranges in place
+        @test semi.ranges_u isa Vector
+        @test semi.ranges_v isa Vector
 
         @test semi.neighborhood_search_handler isa TrixiParticles.PairsNHSHandler
 
@@ -296,6 +315,27 @@
                         "`state_equation` for all boundary models"
             @test_throws ArgumentError(error_str) Semidiscretization(fluid_system,
                                                                      boundary_system)
+        end
+
+        @testset verbose=true "Argument Error with `restart_with` and refinement" begin
+            ic = RectangularShape(0.1, (6, 6), (0.0, 0.0), density=1000.0)
+            state_equation = StateEquationCole(sound_speed=10.0, reference_density=1000.0,
+                                               exponent=7)
+            refinement = ParticleRefinement(spacing_ratio=1.2, min_spacing=0.05,
+                                            max_spacing=0.1, reference_density=1000.0)
+            fluid_system = WeaklyCompressibleSPHSystem(ic;
+                                                       smoothing_kernel=WendlandC2Kernel{2}(),
+                                                       smoothing_length=0.12,
+                                                       density_calculator=ContinuityDensity(),
+                                                       state_equation,
+                                                       particle_refinement=refinement)
+            semi = Semidiscretization(fluid_system)
+
+            error_str = "`restart_with` is not supported with particle refinement " *
+                        "because the particle masses and smoothing lengths cannot be " *
+                        "restored from VTK files"
+            @test_throws ArgumentError(error_str) semidiscretize(semi, (0.0, 1.0);
+                                                                 restart_with="fluid.vtu")
         end
     end
 

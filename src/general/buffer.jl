@@ -2,7 +2,7 @@ struct SystemBuffer{AP, APC, EP}
     active_particle       :: AP # Vector{Bool}
     active_particle_count :: APC
     eachparticle          :: EP # Vector{Int}
-    buffer_size           :: Int
+    buffer_size           :: Int # initial number of buffer particles, not updated by resizing
 end
 
 function SystemBuffer(active_size, buffer_size::Integer)
@@ -10,7 +10,7 @@ function SystemBuffer(active_size, buffer_size::Integer)
     active_particle = vcat(fill(true, active_size), fill(false, buffer_size))
     eachparticle = collect(eachindex(active_particle))
 
-    return SystemBuffer(active_particle, Ref(active_size), eachparticle, buffer_size)
+    return SystemBuffer(active_particle, Ref(active_size), eachparticle, Int(buffer_size))
 end
 
 allocate_buffer(initial_condition, ::Nothing) = initial_condition
@@ -50,6 +50,19 @@ end
     # Update the number of active particles and the active particle indices
     buffer.active_particle_count[] = count(active_particle)
     buffer.eachparticle[1:buffer.active_particle_count[]] .= findall(active_particle)
+
+    return buffer
+end
+
+# Add inactive particles to the end of the buffer until it has `n` particles
+function resize_buffer!(buffer::SystemBuffer, n)
+    (; active_particle, eachparticle) = buffer
+
+    resize_and_fill!(active_particle, n, false)
+
+    n_old = length(eachparticle)
+    resize!(eachparticle, n)
+    eachparticle[(n_old + 1):n] .= (n_old + 1):n
 
     return buffer
 end
@@ -113,6 +126,8 @@ function sort_system!(system, v, u, perm, buffer::SystemBuffer)
     system_velocity .= system_velocity[:, combined_perm]
     system_pressure .= system_pressure[combined_perm]
     system_density .= system_density[combined_perm]
+    sort_mass_and_smoothing_length!(system, combined_perm)
+    sort_target_spacing!(system, combined_perm)
 
     # Update buffer
     buffer.active_particle_count[] = count(active_particle)

@@ -4,6 +4,33 @@ TrixiParticles.jl follows the interpretation of
 [semantic versioning (semver)](https://julialang.github.io/Pkg.jl/dev/compatibility/#Version-specifier-format-1)
 used in the Julia ecosystem. Notable changes will be documented in this file for human readability.
 
+## Version 0.5.5
+
+### Features
+
+- Added experimental adaptive particle refinement following Haftu et al. (2022) for
+  `EntropicallyDampedSPHSystem` and `WeaklyCompressibleSPHSystem` in 2D:
+  - Fluid systems can store one smoothing length per particle. Interactions with fluids,
+    boundaries and structures use the smoothing lengths of both particles of a pair
+    (#1372, #1373, #1374).
+  - The EDAC pressure evolution and pressure acceleration support variable smoothing
+    lengths (#1383).
+  - Fluid systems with a `SystemBuffer` can grow during the simulation (#1384).
+  - The refinement criteria `SpatialRefinementCriterion` and `SolutionRefinementCriterion`
+    set the target spacing of the particles, which is graded up to `max_spacing` of
+    `ParticleRefinement` (#1385).
+  - The `VorticityRefinementCriterion` refines particles where the vorticity is large
+    (#TODO).
+  - Particles are split with `HexagonalSplitting` or `TriangularSplitting` and merged
+    according to their target spacing (#1386, #1387).
+  - After splitting and merging, the particles are shifted with `ShiftingHaftu`.
+    The `ParticleShiftingTechnique` supports variable smoothing lengths (#1388).
+  - The `ParticleRefinementCallback` applies refinement during the simulation.
+    Neighborhood searches cover the largest smoothing length a particle can reach (#1389).
+  - Refinement works together with an `OpenBoundarySystem` (#1390).
+  - Refinement runs on GPUs. The function of a `SolutionRefinementCriterion` is called as
+    `target_spacing(system, particle, v, u)`, without `semi` (#TODO).
+
 ## Version 0.5.4
 
 ### API Changes

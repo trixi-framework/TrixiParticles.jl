@@ -5,7 +5,7 @@
                                 viscosity=nothing, density_diffusion=nothing,
                                 pressure_acceleration=nothing,
                                 shifting_technique=nothing,
-                                buffer_size=nothing,
+                                buffer_size=nothing, particle_refinement=nothing,
                                 correction=nothing, source_terms=nothing,
                                 surface_tension=nothing, surface_normal_method=nothing,
                                 reference_particle_spacing=0.0, color_value=1))
@@ -36,11 +36,17 @@ See [Weakly Compressible SPH](@ref wcsph) for more details on the method.
                                 density calculator and the correction method.
                                 To use [Tensile Instability Control](@ref tic), pass
                                 [`tensile_instability_control`](@ref) here.
+                                With particle refinement, the formulation must provide a version with
+                                the arguments `m_a, m_b, rho_a, rho_b, p_a, p_b, W_a, W_b`.
 - `shifting_technique`:         [Shifting technique](@ref shifting) or [transport velocity
                                 formulation](@ref transport_velocity_formulation) to use
                                 with this system. Default is no shifting.
 - `buffer_size`:                Number of buffer particles.
-                                This is needed when simulating with [`OpenBoundarySystem`](@ref).
+                                This is needed when simulating with [`OpenBoundarySystem`](@ref)
+                                or with particle refinement.
+- `particle_refinement`:        [`ParticleRefinement`](@ref) for adaptive particle refinement
+                                (default: no refinement). This requires a `buffer_size` and the
+                                [`ParticleRefinementCallback`](@ref).
 - `correction`:                 Correction method used for this system. (default: no correction, see [Corrections](@ref corrections))
 - `source_terms`:               Additional source terms for this system. Has to be either `nothing`
                                 (by default), or a function of `(coords, velocity, density, pressure, t)`
@@ -64,7 +70,7 @@ See [Weakly Compressible SPH](@ref wcsph) for more details on the method.
 """
 struct WeaklyCompressibleSPHSystem{NDIMS, ELTYPE <: Real, IC, MA, P, DC, SE, K, V, DD, COR,
                                    PF, SC, ST, B, SRFT, SRFN, PR,
-                                   C} <: AbstractFluidSystem{NDIMS}
+                                   C, SL} <: AbstractFluidSystem{NDIMS}
     initial_condition                 :: IC
     mass                              :: MA     # Array{ELTYPE, 1}
     pressure                          :: P      # Array{ELTYPE, 1}
@@ -81,8 +87,9 @@ struct WeaklyCompressibleSPHSystem{NDIMS, ELTYPE <: Real, IC, MA, P, DC, SE, K, 
     surface_tension                   :: SRFT
     surface_normal_method             :: SRFN
     buffer                            :: B
-    particle_refinement               :: PR # TODO
+    particle_refinement               :: PR
     cache                             :: C
+    smoothing_length                  :: SL # Scalar or `Vector` with refinement
 end
 
 # The default constructor needs to be accessible for Adapt.jl to work with this struct.
@@ -98,11 +105,10 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
                                      buffer_size=nothing,
                                      correction=nothing, source_terms=nothing,
                                      surface_tension=nothing, surface_normal_method=nothing,
-                                     reference_particle_spacing=0, color_value=1)
+                                     reference_particle_spacing=0, color_value=1,
+                                     particle_refinement=nothing)
     buffer = isnothing(buffer_size) ? nothing :
              SystemBuffer(nparticles(initial_condition), buffer_size)
-
-    particle_refinement = nothing # TODO
 
     initial_condition,
     density_diffusion = allocate_buffer(initial_condition,
@@ -114,6 +120,8 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
 
     mass = copy(initial_condition.mass)
     pressure = similar(initial_condition.pressure)
+
+    particle_refinement = convert_refinement_eltype(particle_refinement, ELTYPE)
 
     if ndims(smoothing_kernel) != NDIMS
         throw(ArgumentError("smoothing kernel dimensionality must be $NDIMS for a $(NDIMS)D problem"))
@@ -142,6 +150,8 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
                                                                      density_calculator,
                                                                      NDIMS, ELTYPE,
                                                                      correction)
+    check_pressure_acceleration_variable_h(pressure_acceleration, particle_refinement,
+                                           NDIMS, ELTYPE)
 
     cache = (; create_cache_density(initial_condition, density_calculator)...,
              create_cache_correction(correction, initial_condition.density, NDIMS,
@@ -150,10 +160,9 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
                                          n_particles)...,
              create_cache_surface_tension(surface_tension, ELTYPE, NDIMS,
                                           n_particles)...,
-             create_cache_refinement(initial_condition, particle_refinement,
-                                     smoothing_length)...,
              create_cache_density_diffusion(initial_condition, density_diffusion)...,
              create_cache_shifting(initial_condition, shifting_technique)...,
+             create_cache_refinement(initial_condition, particle_refinement)...,
              # Per-system color tag for colorfield surface-normal logic and VTK output.
              color=Int(color_value))
 
@@ -164,13 +173,16 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
         cache = (; cache..., reference_particle_spacing)
     end
 
+    smoothing_length_ = create_smoothing_length(smoothing_length, particle_refinement,
+                                                initial_condition, n_particles, ELTYPE)
+
     return WeaklyCompressibleSPHSystem(initial_condition, mass, pressure,
                                        density_calculator, state_equation,
                                        smoothing_kernel, acceleration_, viscosity,
                                        density_diffusion, correction, pressure_acceleration,
                                        shifting_technique, source_terms, surface_tension,
                                        surface_normal_method, buffer, particle_refinement,
-                                       cache)
+                                       cache, smoothing_length_)
 end
 
 function Base.show(io::IO, system::WeaklyCompressibleSPHSystem)
@@ -203,7 +215,9 @@ function Base.show(io::IO, ::MIME"text/plain", system::WeaklyCompressibleSPHSyst
         summary_header(io, "WeaklyCompressibleSPHSystem{$(ndims(system))}")
         if system.buffer isa SystemBuffer
             summary_line(io, "#particles", nparticles(system))
-            summary_line(io, "#buffer_particles", system.buffer.buffer_size)
+            # `initial_condition` includes the initial buffer particles
+            n_added = nparticles(system) - nparticles(system.initial_condition)
+            summary_line(io, "#buffer_particles", system.buffer.buffer_size + n_added)
         else
             summary_line(io, "#particles", nparticles(system))
         end
@@ -280,6 +294,14 @@ end
 
 @inline function current_pressure(v, system::WeaklyCompressibleSPHSystem)
     return system.pressure
+end
+
+# Resize the data that only WCSPH stores per particle (see `resize_system!`).
+# The pressure is computed from the density in every time step.
+function resize_scheme_data!(system::WeaklyCompressibleSPHSystem, n)
+    resize_and_fill!(system.pressure, n, zero(eltype(system)))
+
+    return system
 end
 
 @inline system_sound_speed(system::WeaklyCompressibleSPHSystem) = sound_speed(system.state_equation)
