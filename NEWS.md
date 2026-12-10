@@ -4,12 +4,48 @@ TrixiParticles.jl follows the interpretation of
 [semantic versioning (semver)](https://julialang.github.io/Pkg.jl/dev/compatibility/#Version-specifier-format-1)
 used in the Julia ecosystem. Notable changes will be documented in this file for human readability.
 
+## Version 0.6.0
+
+### API Changes
+
+- Custom functions passed as `pressure_acceleration` must accept both pair gradients
+  (`W_a`, `W_b`) when either interacting system uses an asymmetric gradient correction
+  (#1289).
+
+### Important Bugfixes
+
+- Fixed SPH correction updates to apply density corrections before pressure and update
+  boundary, gradient, and surface quantities in consistent phases across fluid and
+  structure systems (#1284).
+- Fixed Shepard density correction to handle invalid normalization coefficients,
+  finalize corrected density before pressure evaluation, and use evolved continuity
+  density for particle volumes during density reinitialization (#1292).
+- Fixed `KernelCorrection` to fall back to uncorrected gradients for invalid normalization
+  coefficients and preserve Float32 boundary correction caches (#1291).
+- Fixed gradient correction matrices to use raw kernel gradients, scale-independent
+  singularity detection, and identity fallback. Added validation of blended correction
+  factors and preserved boundary cache element types (#1290).
+- Fixed `MixedKernelGradientCorrection` to assemble its matrix from the kernel-corrected
+  raw gradient and preserve matching cache element types (#1288).
+- Fixed linear-momentum conservation for corrected pressure forces, made EDAC
+  average-pressure reduction pair-symmetric, and applied exact fluid-structure pressure
+  reaction forces (#1289).
+
 ## Version 0.5.5
 
 ### Important Bugfixes
 
+- Integrated Sun shifting now preserves uniform continuity density and transports EDAC
+  pressure along the shifted trajectory. Setting EDAC `alpha=0` disables pressure
+  diffusion without producing a non-finite pressure rate.
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
+- Fixed double-counted Monaghan-Kajtar repulsion in TVF momentum and
+  background-pressure shifting operators (#1344).
+- Compute structure boundary corrections and summation density over the current
+  hydrodynamic neighborhood, including the structure itself. A structure boundary
+  with `KernelCorrection` or `MixedKernelGradientCorrection` requires compatible fluid
+  corrections at coincident particles (#1351).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).

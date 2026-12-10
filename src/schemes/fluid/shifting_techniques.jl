@@ -85,9 +85,9 @@ We provide the following convenience constructors for common variants of the met
 - [`ConsistentShiftingSun2019()`](@ref):
     Consistent Particle Shifting Technique by [Sun et al. (2019)](@cite Sun2019).
     Shifting is applied with a shifting velocity in each stage of the time integration.
-    Additional terms are added to the momentum and continuity equations, most importantly
-    to guarantee conservation of volume in closed systems, which is not the case for the
-    original method by [Sun et al. (2017)](@cite Sun2017).
+    Additional terms account for transport by the shifting velocity in the momentum
+    and continuity equations. The density transport term preserves uniform density
+    on irregular particle sets.
 
 # Keywords
 - `integrate_shifting_velocity`: If `true`, the shifting is applied in each stage of the
@@ -106,10 +106,12 @@ We provide the following convenience constructors for common variants of the met
                                 a smaller time step.
 - `modify_continuity_equation`: If `true`, the continuity equation is modified to be based
                                 on the transport velocity instead of the physical velocity.
-                                This guarantees conservation of volume in closed systems,
-                                but is unstable at solid wall boundaries, according to our
-                                experiments.
+                                Using transport velocity without the second continuity term
+                                can be unstable at solid walls.
                                 This requires `integrate_shifting_velocity=true`.
+                                It only affects [`ContinuityDensity`](@ref). With
+                                [`SummationDensity`](@ref), density is recomputed from the
+                                shifted particle positions.
 - `second_continuity_equation_term`: Additional term to be added to the
                                 continuity equation to solve the stability problems with
                                 the modified continuity equation at solid wall boundaries.
@@ -382,8 +384,9 @@ end
 """
     ContinuityEquationTermSun2019()
 
-A second term by [Sun et al. (2019)](@cite Sun2019) to be added to the continuity equation
-to solve the stability problems with the modified continuity equation at solid wall boundaries.
+A second term by [Sun et al. (2019)](@cite Sun2019) to be added to the continuity equation.
+The combined shifting terms use density differences so that shifting alone cannot change
+a spatially constant density, even when the discrete kernel gradients do not sum to zero.
 
 See [`ParticleShiftingTechnique`](@ref).
 """
@@ -393,10 +396,11 @@ struct ContinuityEquationTermSun2019 end
                                                              ::ContinuityEquationTermSun2019,
                                                              delta_v_a, delta_v_b,
                                                              rho_a, rho_b)
-    # Since this is one of the most performance critical functions, using fast divisions
-    # here gives a significant speedup on GPUs.
-    # See the docs page "Development" for more details on `div_fast`.
-    return v_diff + delta_v_a + div_fast(rho_b, rho_a) * delta_v_b
+    # Combining transport divergence and mass flux gives
+    # (δv_a - δv_b) + (ρ_a δv_a + ρ_b δv_b)/ρ_a = 2δv_a + (ρ_b - ρ_a)δv_b/ρ_a.
+    # The first term multiplies the discrete gradient of a constant. Remove it
+    # analytically instead of relying on Σ_b V_b ∇W_ab = 0 on a deformed stencil.
+    return div_fast(rho_b - rho_a, rho_a) * delta_v_b
 end
 
 @inline function second_continuity_equation_term(v_diff, second_continuity_equation_term,
@@ -609,10 +613,12 @@ end
     # With the most common pressure acceleration formulation, this is
     #   m_b * (A_a + A_b) / (ρ_a * ρ_b) * ∇W_ab.
     # In order to obtain this, we pass `p_a = A_a` and `p_b = A_b` to the
-    # `pressure_acceleration` function.
-    dv_particle += pressure_acceleration(system, neighbor_system, particle, neighbor,
-                                         m_a, m_b, A_a, A_b, rho_a, rho_b,
-                                         pos_diff, distance, grad_kernel, correction)
+    # inter-particle pressure operator, bypassing physical boundary repulsion.
+    dv_particle += pressure_acceleration_interparticle(system, neighbor_system, particle,
+                                                       neighbor,
+                                                       m_a, m_b, A_a, A_b, rho_a, rho_b,
+                                                       pos_diff, distance, grad_kernel,
+                                                       correction)
 
     return dv_particle
 end
@@ -693,7 +699,7 @@ function update_shifting_inner!(system, shifting::TransportVelocityAdami,
             #   m_b * (p_a / ρ_a^2 + p_b / ρ_b^2) * ∇W_ab
             # is used. They consequently changed the shifting velocity to
             #   δv = -Δt/2 * p_0 * \sum_b[ m_b * (1 / ρ_a^2 + 1 / ρ_b^2) * ∇W_ab ].
-            # We therefore use the function `pressure_acceleration` to compute the
+            # We therefore use the inter-particle pressure operator to compute the
             # shifting velocity according to the used pressure acceleration formulation.
             # In most cases, this will be
             #   δv = -Δt/2 * p_0 * \sum_b[ m_b * (1 + 1) / (ρ_a * ρ_b) * ∇W_ab ].
@@ -711,12 +717,14 @@ function update_shifting_inner!(system, shifting::TransportVelocityAdami,
             # Applying this equation as equality yields the shifting velocity
             #   δv = -p_0 / 8 * h / c * \sum_b[ m_b * (1 + 1) / (ρ_a * ρ_b) * ∇W_ab ].
             # The last part is achieved by passing `p_a = 1` and `p_b = 1` to the
-            # `pressure_acceleration` function.
+            # inter-particle pressure operator, bypassing physical boundary repulsion.
             delta_v_ = background_pressure / 8 * h / sound_speed *
-                       pressure_acceleration(system, neighbor_system, particle, neighbor,
-                                             m_a, m_b, 1, 1, rho_a, rho_b, pos_diff,
-                                             distance, grad_kernel,
-                                             system_correction(system))
+                       pressure_acceleration_interparticle(system, neighbor_system,
+                                                           particle, neighbor,
+                                                           m_a, m_b, 1, 1, rho_a, rho_b,
+                                                           pos_diff,
+                                                           distance, grad_kernel,
+                                                           system_correction(system))
 
             # Write into the buffer
             for i in eachindex(delta_v_)

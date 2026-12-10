@@ -1,3 +1,14 @@
+@trixi_testset "Correction Consistency" begin
+    include("corrections/common.jl")
+    include("corrections/lifecycle.jl")
+    include("corrections/shepard.jl")
+    include("corrections/kernel.jl")
+    include("corrections/gradient.jl")
+    include("corrections/mixed.jl")
+    include("corrections/coupling.jl")
+    include("corrections/rigid_density.jl")
+end
+
 @testset verbose=true "Corrections" begin
     @testset "Gradient correction matrix of a fluid system" begin
         kernel = SchoenbergCubicSplineKernel{2}()
