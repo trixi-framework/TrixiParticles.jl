@@ -69,8 +69,6 @@ We provide six options to compute the boundary density and pressure, determined 
    penetrations.
 3. With [`SummationDensity`](@ref), the density is calculated by summation over the neighboring particles,
    and the pressure is computed from the density with the state equation.
-   This option is not supported for the boundary models of a [`TotalLagrangianSPHSystem`](@ref)
-   or a [`RigidBodySystem`](@ref).
 4. With [`ContinuityDensity`](@ref), the density is integrated from the continuity equation,
    and the pressure is computed from the density with the state equation.
    This option is not supported for a [`TotalLagrangianSPHSystem`](@ref).
@@ -88,9 +86,11 @@ We provide six options to compute the boundary density and pressure, determined 
    momentum equation.
    This option is not recommended due to stability issues. See [`PressureMirroring`](@ref)
    for more details.
-   In EDAC, the mirrored pressure is used in the momentum equation,
-   the pressure evolution equation, and the average-pressure reduction.
-   Mirroring makes the pressure diffusion contribution from a fluid-boundary pair zero.
+
+Pressure mirroring also applies to TLSPH and rigid-body boundary models. In EDAC,
+the mirrored pressure is used in the momentum equation, the pressure evolution
+equation, and the average-pressure reduction. Mirroring makes the pressure
+diffusion contribution from a fluid-boundary pair zero.
 
 #### 1. [`AdamiPressureExtrapolation`](@ref)
 
@@ -205,11 +205,23 @@ With [`ContinuityDensity`](@ref), the density of the boundary particles also evo
 corrected kernel gradient of the boundary particles.
 
 For a [`TotalLagrangianSPHSystem`](@ref) or a [`RigidBodySystem`](@ref), the kernel gradient
-at each boundary particle uses the smoothing kernel and smoothing length of the boundary
-model, which must match those of the fluid systems. The smoothing kernel of the
-[`TotalLagrangianSPHSystem`](@ref) is used for solid mechanics instead.
-Corrections at the boundary particles of these structures are not supported yet,
-so the boundary model's `correction` must be `nothing`.
+at each boundary particle uses the smoothing kernel, smoothing length and correction of the
+boundary model. Its smoothing kernel and smoothing length must match those of the fluid
+systems. The smoothing kernel of the [`TotalLagrangianSPHSystem`](@ref) is used for solid
+mechanics instead.
+The correction values of the boundary particles and, with [`SummationDensity`](@ref), their
+density are sums over the hydrodynamic neighborhood in the current configuration,
+i.e., over all particles of fluids, boundaries and structures, including the structure itself,
+within the compact support of the boundary model, using their hydrodynamic masses and
+densities.
+
+The correction of the boundary model may differ from the correction of the fluid.
+However, pairs of a fluid particle and a structure particle at the same position
+are skipped when the kernel gradient of the fluid vanishes at zero distance.
+Then, the kernel gradient of the boundary model must also vanish at zero distance.
+Therefore, a boundary model with [`KernelCorrection`](@ref) or
+[`MixedKernelGradientCorrection`](@ref) requires all fluid systems to use one of these
+two corrections as well.
 These requirements are checked when constructing the [`Semidiscretization`](@ref).
 
 ## Repulsive Particles
