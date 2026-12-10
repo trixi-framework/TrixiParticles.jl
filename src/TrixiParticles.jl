@@ -10,6 +10,7 @@ using Dates
 using DataFrames: DataFrames, DataFrame
 using DelimitedFiles: DelimitedFiles
 using DiffEqCallbacks: PeriodicCallback, PeriodicCallbackAffect, PresetTimeCallback
+using EllipsisNotation
 using FastPow: @fastpow
 using FileIO: FileIO
 using ForwardDiff: ForwardDiff
