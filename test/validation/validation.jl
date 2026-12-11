@@ -187,6 +187,20 @@
         @test density_errors[:relaxed] < density_errors[:perturbed] / 2
     end
 
+    @trixi_testset "LDC_2D" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(),
+                                                  "lid_driven_cavity_2d",
+                                                  "validation_lid_driven_cavity_2d.jl"),
+                                         tspan=(0.0, 0.02), dt=0.01,
+                                         SENSOR_CAPTURE_TIME=0.01) [
+            r"WARNING: Method definition lid_movement_function.*\n",
+            r"WARNING: Method definition is_moving.*\n"
+        ]
+        @test sol.retcode == ReturnCode.Success
+        @test count_rhs_allocations(sol) == 0
+    end
+
     @trixi_testset "2D slip-wall vortex" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(), "slip_wall_2d",
@@ -224,19 +238,5 @@
         @test probe.interior_force_error < coarse.interior_force_error / 3
         crossed = merge(coarse, (; min_clearance_dx=-0.01))
         @test_throws ErrorException SlipWallVortex.check_case(crossed, nothing)
-    end
-
-    @trixi_testset "LDC_2D" begin
-        @trixi_test_nowarn trixi_include(@__MODULE__,
-                                         joinpath(validation_dir(),
-                                                  "lid_driven_cavity_2d",
-                                                  "validation_lid_driven_cavity_2d.jl"),
-                                         tspan=(0.0, 0.02), dt=0.01,
-                                         SENSOR_CAPTURE_TIME=0.01) [
-            r"WARNING: Method definition lid_movement_function.*\n",
-            r"WARNING: Method definition is_moving.*\n"
-        ]
-        @test sol.retcode == ReturnCode.Success
-        @test count_rhs_allocations(sol) == 0
     end
 end
