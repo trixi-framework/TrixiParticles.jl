@@ -49,6 +49,38 @@
         @test plot1.n == 4
     end
 
+    @trixi_testset "Hydrostatic free surface and standing wave" begin
+        dir = joinpath(validation_dir(), "free_surface_2d")
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(dir, "validation_free_surface_2d.jl");
+                                         resolutions=(16,), t_end=0.05, n_intervals=5,
+                                         output_directory=mktempdir())
+        @test length(summaries) == 8 && allunique(r.history_file for r in summaries)
+        for r in summaries
+            data = CSV.File(joinpath(output_directory, r.history_file))
+            @test first(data.surface_height) == 1 && last(data.t) == t_end
+            @test minimum(data.min_density) > 0 && minimum(data.min_y) > 0
+            @test r.surface_acceleration > r.bulk_acceleration
+            if r.mode === :continuity
+                @test r.max_surface_pressure < 0.05 && r.max_surface_speed < 0.005
+            end
+        end
+        @test HydrostaticSurface.reference(1.0, :wcsph, 1.0, 10.0).pressure == 0
+        @test HydrostaticSurface.reference(0.0, :wcsph, 1.0, 10.0).pressure ≈ 100expm1(0.01)
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(dir, "validation_gravity_wave_2d.jl");
+                                         resolutions=(16,), gradient_corrections=(true,),
+                                         n_intervals=4, output_directory=mktempdir())
+        @test length(summaries) == 2
+        for r in summaries
+            data = CSV.File(joinpath(output_directory, r.history_file))
+            @test first(data.fitted) == 0 &&
+                  last(data.t) ≈ pi / (2sqrt(2pi*gravity*tanh(2pi)))
+            @test r.crest < wave_amplitude && 0.88 < r.crest_ratio < 1.12
+            @test last(data.fitted) > 2 * data.fitted[2]
+        end
+    end
+
     @trixi_testset "oscillating_beam_2d" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(), "oscillating_beam_2d",
