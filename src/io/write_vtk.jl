@@ -188,6 +188,9 @@ function _trixi2vtk(system_, dvdu_ode_, vu_ode_, semi_, t, periodic_box;
         vtk["particle_spacing"] = [particle_spacing(system, particle)
                                    for particle in each_active_particle(system)]
 
+        # The data that changes with particle refinement, needed for restarts
+        write2vtk_refinement!(vtk, system)
+
         # Extract custom quantities for this system
         if !isempty(custom_quantities)
             dv_ode_, du_ode_ = dvdu_ode_.x
@@ -307,6 +310,35 @@ end
 
 function write2vtk!(vtk, v, u, t, system)
     vtk["velocity"] = view(v, 1:ndims(system), :)
+
+    return vtk
+end
+
+# With particle refinement, the masses and smoothing lengths of the particles change.
+# This also applies to an open boundary with a fluid with refinement, which carries the
+# masses and smoothing lengths of the fluid particles that enter it.
+# These values cannot be computed from the other fields, so they are written to restart
+# a simulation with refinement (see `restore_previous_state!`).
+function write2vtk_refinement!(vtk, system)
+    has_variable_smoothing_length(system) || return vtk
+
+    vtk["mass"] = [hydrodynamic_mass(system, particle)
+                   for particle in each_active_particle(system)]
+    vtk["smoothing_length"] = [smoothing_length(system, particle)
+                               for particle in each_active_particle(system)]
+
+    write2vtk_target_spacing!(vtk, system)
+
+    return vtk
+end
+
+write2vtk_target_spacing!(vtk, system) = vtk
+
+function write2vtk_target_spacing!(vtk, system::AbstractFluidSystem)
+    isnothing(get_refinement(system)) && return vtk
+
+    # The target spacing persists between refinement calls (see `update_target_spacing!`)
+    vtk["target_spacing"] = system.cache.target_spacing[each_active_particle(system)]
 
     return vtk
 end

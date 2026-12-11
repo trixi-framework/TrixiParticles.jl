@@ -1,5 +1,8 @@
-# Update `v0_ode` and `u0_ode` with the data from the restart files
-function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Tuple{Vararg{String}})
+# Check that there is one restart file for each system with the name of the system.
+# This is checked before the files are read.
+check_restart_files(semi, restart_with::Nothing) = semi
+
+function check_restart_files(semi, restart_with::Tuple{Vararg{String}})
     # Check number of systems
     if length(semi.systems) != length(restart_with)
         throw(ArgumentError("number of systems in `semi` does not match number of restart files provided " *
@@ -18,7 +21,11 @@ function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Tuple{Varar
         end
     end
 
-    # Set initial conditions
+    return semi
+end
+
+# Update `v0_ode` and `u0_ode` with the data from the restart files
+function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Tuple{Vararg{String}})
     foreach_noalloc_zip(semi.systems, restart_with) do (system, restart_file)
         v0_system = wrap_v(v0_ode, system, semi)
         u0_system = wrap_u(u0_ode, system, semi)
@@ -36,8 +43,11 @@ end
 
 # Compute a new `tspan` based on the restart files
 function time_span(tspan, restart_with::Tuple{Vararg{String}})
-    # Read restart times from all files
-    restart_times = [vtk2trixi(file).time for file in restart_with]
+    # Read restart times from all files.
+    # The `InitialCondition` is not needed and cannot be created from files written with
+    # particle refinement, which have a different particle spacing for each particle.
+    restart_times = [vtk2trixi(file; create_initial_condition=false).time
+                     for file in restart_with]
     t_restart = convert(eltype(tspan), first(restart_times))
 
     # Check if all restart files have the same time
@@ -83,6 +93,63 @@ function write_density_and_pressure!(v_restart, system::EntropicallyDampedSPHSys
 end
 
 restore_previous_state!(system, restart_file) = system
+
+function restore_previous_state!(system::AbstractFluidSystem, restart_file)
+    return restore_previous_state!(system, get_refinement(system), restart_file)
+end
+
+restore_previous_state!(system, ::Nothing, restart_file) = system
+
+# Restore the data that changes with particle refinement (see `write2vtk_refinement!`).
+# `restart_u` has already placed the particles of the file at the beginning of the system.
+function restore_previous_state!(system, refinement, restart_file)
+    (; reference_density) = refinement
+    (; target_spacing) = system.cache
+
+    data = vtk2trixi(restart_file; create_initial_condition=false)
+    check_refinement_restart_data(data, (:mass, :smoothing_length, :target_spacing),
+                                  restart_file)
+    restore_masses_and_smoothing_lengths!(system, data)
+
+    n_restart = length(data.mass)
+    target_spacing[1:n_restart] .= data.target_spacing
+
+    # The inactive particles are initialized as in `resize_system!`.
+    # Their values are set when they are activated.
+    spacing_inactive = system.initial_condition.particle_spacing
+    mass_inactive = reference_density * spacing_inactive^ndims(system)
+    for particle in (n_restart + 1):nparticles(system)
+        set_particle_mass!(system, particle, mass_inactive)
+        set_particle_smoothing_length!(system, particle, initial_smoothing_length(system))
+        target_spacing[particle] = spacing_inactive
+    end
+
+    # The particles are already graded, so the startup rounds are skipped
+    system.cache.needs_startup[] = false
+
+    return system
+end
+
+# Restore the masses and smoothing lengths of the particles of the restart file, which
+# `restart_u` has placed at the beginning of the system
+function restore_masses_and_smoothing_lengths!(system, data)
+    for particle in eachindex(data.mass)
+        set_particle_mass!(system, particle, data.mass[particle])
+        set_particle_smoothing_length!(system, particle, data.smoothing_length[particle])
+    end
+
+    return system
+end
+
+function check_refinement_restart_data(data, fields, restart_file)
+    missing_fields = filter(field -> !haskey(data, field), fields)
+    isempty(missing_fields) && return data
+
+    throw(ArgumentError("restart file '$restart_file' has no field(s) " *
+                        join(("'$field'" for field in missing_fields), ", ") * ". " *
+                        "Systems with particle refinement can only be restarted from " *
+                        "files that were written by a simulation with particle refinement"))
+end
 
 function initialize_neighborhood_searches!(semi, u0_ode,
                                            restart_with::Tuple{Vararg{String}})

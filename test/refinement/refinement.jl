@@ -6,6 +6,7 @@
     include("search_radius.jl")
     include("cell_capacity.jl")
     include("callback.jl")
+    include("restart.jl")
     include("open_boundary.jl")
     include("refinement_criteria.jl")
     include("spacing.jl")
