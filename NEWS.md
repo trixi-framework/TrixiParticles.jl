@@ -104,9 +104,10 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
-- The Taylor–Green example now uses a reproducible relaxed layout for summation
-  density and an acoustic timestep bound of `h / (4 * (c + U))`.
-- Added the normalized one-dimensional `WendlandC6Kernel`.
+- Added the normalized one-dimensional `WendlandC6Kernel` (#1418).
+- The Taylor–Green example uses the same seeded, relaxed layout for continuity and
+  summation density. Select `particle_layout=:perturbed` or `:lattice` for comparisons
+  (#1418).
 - Added `BoundaryModelDummyParticles(initial_condition; fluid_system, ...)`, which infers
   kernel, smoothing length, correction, and state equation from the adjacent fluid system.
   `OpenBoundarySystem` now defaults to `BoundaryModelMirroringTafuni` and infers its
@@ -114,12 +115,18 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Integrated Sun shifting now preserves uniform continuity density and transports EDAC
-  pressure along the shifted trajectory. Setting EDAC `alpha=0` disables pressure
-  diffusion without producing a non-finite pressure rate.
+- `ConsistentShiftingSun2019()` and the default `ParticleShiftingTechnique()` use each
+  particle's shift to transport momentum and evolved density in WCSPH and EDAC, preserving
+  uniform fields on single-fluid stencils. Integrated Sun shifting also transports EDAC
+  pressure. Setting EDAC `alpha=0` disables pressure diffusion while retaining compression
+  and shift transport (#1419).
+- The Taylor–Green reference uses the configured box length, density, and physical
+  viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
+  Validation now compares pressure up to one global offset and exports the pressure
+  fluctuation for every particle (#1418).
 - Physical viscosity (Morris, Adami, their SGS variants, and Carreau–Yasuda) now
   bounds the squared distance below by `epsilon * h^2` instead of adding it to
-  every denominator. This changes viscous forces even at fixed `h / Δx`.
+  every denominator. This changes viscous forces even at fixed `h / Δx` (#1418).
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and

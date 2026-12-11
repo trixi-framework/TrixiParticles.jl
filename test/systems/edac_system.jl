@@ -14,6 +14,8 @@
                                               alpha=0.0)
             sys.cache.delta_v[:, 1] .= (0.3, -0.2)
             rhs = zeros(TrixiParticles.v_nvariables(sys), 4)
+            # A centered two-neighbor stencil with weights ±1/(2dx) differentiates
+            # this linear pressure profile exactly, independently of any SPH kernel.
             for (b, side) in ((2, -1), (3, 1))
                 grad = SVector(side/(2dx), 0.0)
                 TrixiParticles.pressure_evolution!(rhs, sys, sys, zero(grad), grad, 1, b,
@@ -24,6 +26,58 @@
             @test rhs[3, 1] ≈ 0.3*0.5
         end
     end
+
+    @trixi_testset "Affine fields transported by a spatially varying Sun shift" begin
+        TP = TrixiParticles
+        n = 16
+        dx = 1 / n
+        h = 2dx
+        c = 10.0
+        coordinates = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0).coordinates
+        coordinates .+= 0.4dx .* (rand(Random.MersenneTwister(319), 2, n^2) .- 0.5)
+        grad_rho = SVector(0.35, -0.27)
+        grad_v = [0.6 0.2; -0.3 0.4]
+        density = x -> 1 + dot(grad_rho, x)
+        ic = InitialCondition(; coordinates, particle_spacing=dx, density,
+                              velocity=x -> grad_v * x,
+                              pressure=x -> 4 + c^2 * (density(x) - 1))
+        system = EntropicallyDampedSPHSystem(ic; density_calculator=ContinuityDensity(),
+                                             smoothing_kernel=WendlandC6Kernel{2}(),
+                                             smoothing_length=h, sound_speed=c, alpha=0.0,
+                                             shifting_technique=ConsistentShiftingSun2019(),
+                                             gradient_correction=GradientCorrection(),
+                                             pressure_acceleration=nothing)
+        box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[1.0, 1.0])
+        semi = Semidiscretization(system; parallelization_backend=SerialBackend(),
+                                  neighborhood_search=GridNeighborhoodSearch{2}(periodic_box=box))
+        ode = semidiscretize(semi, (0.0, 1.0); reset_threads=false)
+        v, u = ode.u0.x
+        dv = similar(v)
+        TP.kick!(dv, v, u, ode.p, 0.0)
+
+        # On stencils that don't cross a periodic seam, the corrected difference
+        # gradient reproduces the prescribed affine fields exactly.
+        interior = findall(x -> all(z -> 2h < z < 1 - 2h, x), eachcol(coordinates))
+        shift = system.cache.delta_v[:, interior]
+        @test maximum(shift[1, :]) - minimum(shift[1, :]) > 0.01
+        GC.@preserve dv v begin
+            rhs = TP.wrap_v(dv, system, semi)
+            drho = TP.current_density(rhs, system)
+            dp = TP.current_pressure(rhs, system)
+            @test maximum(abs, dp / c^2 - drho) < 1e-12 # holds even across periodic seams
+            # In addition to physical compression, each particle must advect the
+            # linear density profile at its own δv⋅∇ρ, not at a neighbor's shift.
+            expected = -ic.density[interior] * tr(grad_v) + shift' * grad_rho
+            @test maximum(abs, drho[interior] - expected) < 1e-12
+
+            # At constant zero pressure only the trajectory contribution to dv remains.
+            fill!(TP.current_pressure(TP.wrap_v(v, system, semi), system), 0.0)
+            TP.kick!(dv, v, u, ode.p, 0.0)
+            acceleration = TP.current_velocity(rhs, system)[:, interior]
+            @test maximum(abs, acceleration - grad_v * shift) < 1e-12
+        end
+    end
+
     @trixi_testset "Undamped pressure evolution" begin
         # For a linear EOS the undamped pressure derivative on a pair must equal
         # c² times its physical-velocity continuity contribution, even when p_a ≠ p_b.
@@ -38,6 +92,62 @@
                                            1, 2, SVector(0.1, 0.0), 0.1, 10.0, 1.0, 2.0,
                                            3.0, 4.0, 1.5, 1.0, sys.nu_edac)
         @test dv[3, 1] ≈ 100*2*1.5*0.3*(-0.2)
+    end
+
+    @trixi_testset "Representable EDAC rates in reduced precision" begin
+        for (T, density, spacing, alpha) in ((Float32, 1e20, 0.01, 0.8),
+             (Float16, 1000, 0.1, 0.1))
+            rho, dx, c = T(density), T(spacing), T(10)
+            h = 2dx
+            m = rho * dx^2
+            ic = InitialCondition(; coordinates=T[0 dx; 0 0], particle_spacing=dx,
+                                  density=rho, mass=m)
+            system = EntropicallyDampedSPHSystem(ic; smoothing_kernel=WendlandC2Kernel{2}(),
+                                                 smoothing_length=h, sound_speed=c,
+                                                 alpha=T(alpha))
+            g = SVector(one(T), zero(T))
+            rate(v_diff, p_diff,
+                 nu) = TrixiParticles.edac_pressure_rate(system, system,
+                                                         v_diff, g, 1, 2,
+                                                         -dx*g, dx, c, m, m,
+                                                         p_diff, zero(T), rho,
+                                                         rho, nu)
+            @test iszero(rate(zero(g), zero(T), system.nu_edac))
+            @test iszero(rate(zero(g), zero(T), zero(T)))
+            # At equal density and mass the diffusion weight reduces to 2νV.
+            V = Float64(m) / rho
+            damping = -2 * Float64(system.nu_edac) * V * dx /
+                      (Float64(dx)^2 + Float64(h)^2/100)
+            @test isapprox(rate(zero(g), one(T), system.nu_edac), damping; rtol=8eps(T))
+            @test rate(g, one(T), zero(T)) ≈ m * c^2
+        end
+    end
+
+    @trixi_testset "EDAC pressure diffusion on a closed particle cloud" begin
+        # All pairs are within support. Unequal masses distinguish mass-weighted
+        # reciprocity from ordinary matrix symmetry. Zero velocity isolates diffusion.
+        coords = [0.0 0.1 0.05 0.24; 0.0 0.03 0.2 0.07]
+        ic = InitialCondition(; coordinates=coords, density=[1.0, 1.02, 0.98, 1.04],
+                              mass=[0.009, 0.013, 0.010, 0.015])
+        system = EntropicallyDampedSPHSystem(ic; smoothing_kernel=WendlandC2Kernel{2}(),
+                                             smoothing_length=0.15, sound_speed=10.0,
+                                             density_calculator=ContinuityDensity())
+        v = vcat(ic.velocity, ic.pressure', ic.density')
+        p = TrixiParticles.current_pressure(v, system)
+        dv = zero(v)
+        L = zeros(length(p), length(p))
+        for b in eachindex(p)
+            p[b] = 1
+            fill!(dv, 0)
+            TrixiParticles.interact!(dv, v, coords, v, coords, system, system,
+                                     DummySemidiscretization())
+            L[:, b] = TrixiParticles.current_pressure(dv, system)
+            p[b] = 0
+        end
+        @test all(L[a, b] > 0 for a in axes(L, 1), b in axes(L, 2) if a != b)
+        @test maximum(abs, sum(L; dims=2)) <= 16eps() * maximum(abs, L)
+        M = Diagonal(ic.mass)
+        @test isapprox(M * L, L' * M; rtol=16eps())
     end
 
     @trixi_testset "Accumulation of EDAC pressure and continuity rates" begin
@@ -68,12 +178,16 @@
                     rho_a = TP.current_density(v, system, a)
                     V_a = system.mass[a] / rho_a
                     dp = drho = 0.0
+                    acceleration = zero(SVector{2, Float64})
                     for b in TP.eachparticle(system)
                         d = TP.current_coords(u, system, a) -
                             TP.current_coords(u, system, b)
                         grad = TP.kernel_grad(kernel, d, norm(d), h)
                         rho_b = TP.current_density(v, system, b)
                         V_b = system.mass[b] / rho_b
+                        p_pair = (rho_b * ic.pressure[a] + rho_a * ic.pressure[b]) /
+                                 (rho_a + rho_b)
+                        acceleration -= ((V_a^2 + V_b^2) / system.mass[a] * p_pair) * grad
                         vel = ic.velocity[:, a] - ic.velocity[:, b]
                         rate = V_b * rho_a * dot(vel, grad)
                         drho += rate
@@ -83,6 +197,7 @@
                               diffusivity * (ic.pressure[a] - ic.pressure[b]) *
                               dot(grad, d) / (dot(d, d) + h^2/100)
                     end
+                    @test dv[1:2, a] ≈ 0.25 .+ acceleration
                     @test dv[3, a] ≈ 0.25 + dp
                     if density isa ContinuityDensity
                         @test dv[4, a] ≈ 0.25 + drho
@@ -395,8 +510,9 @@
                                                     system.average_pressure_reduction,
                                                     v_ode, u_ode, semi)
 
-            @test all(i -> isapprox(system.cache.pressure_average[i], -50.968532955185964),
-                      nparticles(system))
+            # The shared reference includes active fluid particles only.
+            expected = sum(fluid.pressure) / nparticles(system)
+            @test system.cache.pressure_average ≈ fill(expected, nparticles(system))
         end
     end
 

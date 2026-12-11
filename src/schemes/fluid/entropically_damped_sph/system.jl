@@ -21,7 +21,7 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 
 # Keywords
 - `sound_speed`:                Speed of sound.
-- `alpha`:                      Pressure diffusivity coefficient (`ν_EDAC = α h c / 8`);
+- `alpha`:                      Dimensionless pressure diffusivity coefficient (`ν_EDAC = α h c / 8`);
                                 set to zero to disable pressure diffusion.
 - `smoothing_kernel`:           Smoothing kernel to be used for this system.
                                 See [Smoothing Kernels](@ref smoothing_kernel).
@@ -36,7 +36,9 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 - `density_calculator`:         [Density calculator](@ref density_calculator) (default: [`SummationDensity`](@ref))
 - `shifting_technique`:         [Shifting technique](@ref shifting) or [transport velocity
                                 formulation](@ref transport_velocity_formulation) to use
-                                with this system. Default is no shifting.
+                                with this system. Integrated Sun shifting adds
+                                [pressure transport along the particle trajectory](@ref edac_sun_transport).
+                                Default is no shifting.
 - `average_pressure_reduction`: Whether to subtract a spatially constant pressure reference
                                  (default: `true` when using shifting, `false` otherwise).
                                  The reference is the particle-average pressure of active fluids
@@ -156,6 +158,9 @@ function EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel, smooth
 
     avg_pressure_reduction = Val(average_pressure_reduction)
 
+    # Ramachandran & Puri (2019), Eq. (18), tune pressure damping independently of
+    # momentum viscosity. Here α = 0 disables diffusion; their Fig. 15 uses the
+    # physical kinematic viscosity for the run labeled α = 0.
     nu_edac = (alpha * smoothing_length * sound_speed) / 8
 
     cache = (; create_cache_density(initial_condition, density_calculator)...,

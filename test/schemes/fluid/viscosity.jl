@@ -135,6 +135,44 @@
 
         @test isapprox(dv[1], -1.143200091809254e-5, atol=6e-15)
         @test isapprox(dv[2], 3.8106669726975135e-5, atol=6e-15)
+
+        # Exercise the near-pair branch also used by Adami SGS and Carreau–Yasuda.
+        # Unequal particle volumes distinguish this force from the Morris average.
+        close_distance = sqrt(viscosity.epsilon) * smoothing_length / 2
+        close_diff = close_distance * (pos_diff / distance)
+        close_grad = TrixiParticles.smoothing_kernel_grad(system_wcsph, close_diff,
+                                                          close_distance, 1)
+        neighbor_density = rho_b / 2
+        dv_close = viscosity(zero(pos_diff), system_wcsph, system_wcsph, v, v, 1, 2,
+                             close_diff, close_distance, sound_speed, m_a, m_b, rho_a,
+                             neighbor_density, v_a, v_b, close_grad)
+        volumes_squared = (m_a / rho_a)^2 + (m_b / neighbor_density)^2
+        mean_mu = 2 * viscosity.nu / (1 / rho_a + 1 / neighbor_density)
+        @test dv_close ≈
+              volumes_squared * mean_mu * dot(close_grad, close_diff) /
+              (m_a * viscosity.epsilon * smoothing_length^2) * v_diff
+    end
+
+    @testset "Shear-mode decay on a periodic lattice" begin
+        # At y=0 the exact viscous acceleration of v=(cos(2πy), 0) is (-4π²ν, 0).
+        # Sum one complete kernel stencil, with unit density and h = Δx.
+        dx = 1 / 64
+        nu = 0.01
+        kernel = SchoenbergQuinticSplineKernel{2}()
+        acceleration = SVector(0.0, 0.0)
+        for i in -3:3, j in -3:3
+            offset = dx * SVector(i, j)
+            r = norm(offset)
+            0 < r < 3dx || continue
+            grad = TrixiParticles.kernel_grad(kernel, offset, r, dx)
+            velocity_difference = SVector(1 - cospi(2j * dx), 0.0)
+            acceleration = TrixiParticles.add_dv_adami_viscosity(acceleration, dx, offset,
+                                                                 r, grad, dx^2, dx^2,
+                                                                 1.0, 1.0,
+                                                                 velocity_difference,
+                                                                 nu, nu, 0.01)
+        end
+        @test acceleration ≈ SVector(-4pi^2 * nu, 0.0) rtol=1e-3
     end
     @testset verbose=true "`ViscosityMorrisSGS`" begin
         nu = 7e-3

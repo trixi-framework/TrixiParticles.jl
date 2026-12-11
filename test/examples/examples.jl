@@ -659,6 +659,27 @@
             x = [0.2 0.8]
             relax_periodic_particles!(x, 0.15, box; iterations=1, perturbation=0)
             @test 0.2 < x[1] < x[2] < 0.8
+
+            # Antipodal pairs must not break the symmetry of a regular coarse lattice.
+            lattice = [0.125 0.375 0.625 0.875]
+            x = copy(lattice)
+            relax_periodic_particles!(x, 0.25, box; iterations=4, perturbation=0)
+            @test x ≈ lattice
+
+            # Only the tied axis cancels; repulsion on the other axis is retained.
+            box2 = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
+            x = [0.25 0.75; 0.4 0.6]
+            relax_periodic_particles!(x, 0.2, box2; iterations=1, perturbation=0)
+            @test x[1, :] == [0.25, 0.75]
+            @test x[2, 1] < 0.4 && x[2, 2] > 0.6
+
+            # A nonzero W(dx) near the support boundary can still overflow (W/Wdx)^4.
+            x = reshape(collect(0.05f0:0.1f0:0.95f0), 1, :)
+            x[4] = 0.26f0
+            original = copy(x)
+            @test_throws ArgumentError relax_periodic_particles!(x, 0.1f0, box;
+                                                                 smoothing_length=0.051f0)
+            @test x == original
         end
 
         @trixi_testset "preprocessing/packing_2d.jl" begin
