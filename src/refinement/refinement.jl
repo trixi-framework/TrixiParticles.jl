@@ -200,11 +200,16 @@ end
 #   mass. This only exceeds the maximum if the initial particles are coarser than
 #   `max_mass_factor^(1 / ndims) * max_spacing`. The search radius covers this case,
 #   since it also uses the initial particle spacing (see `search_smoothing_length`).
-# - Particles that enter from an open boundary get the spacing of the open boundary.
+# - Particles that enter from an open boundary carry its smoothing length and mass, and
+#   their target spacing follows from the mass. This stays within `max_smoothing_length`,
+#   since an open boundary coarser than `max_spacing` is rejected (see
+#   `check_open_boundary_spacing`).
 # - The smoothing length of a merged particle (Eq. 34) is only replaced by Eq. 35
 #   in `shift_particles!`.
 function check_refinement_search_radii(semi)
     foreach_system(semi) do system
+        check_open_boundary_spacing(system)
+
         isnothing(get_refinement(system)) && return
 
         # The initial smoothing lengths are passed by the user and are not limited
@@ -236,6 +241,41 @@ function check_refinement_search_radii(semi)
     end
 
     return semi
+end
+
+check_open_boundary_spacing(system) = nothing
+
+# Reject an open boundary that is coarser than the `max_spacing` of its fluid.
+#
+# The mirroring of the open boundary queries the fluid around the ghost nodes with the
+# support of the open boundary particle, and the fluid interacts with the open boundary
+# with the average smoothing length of the pair. With an open boundary coarser than
+# `max_spacing`, this support exceeds the search radius of the neighborhood searches,
+# which is chosen from `max_spacing`. The `GridNeighborhoodSearch` has cells of the size
+# of its search radius, so a query radius above it silently misses neighbors.
+#
+# TODO: This restriction is only needed for the grid neighborhood search. A tree-based
+# neighborhood search, which is intended for refinement, has no cell size and can
+# answer queries with any radius.
+function check_open_boundary_spacing(system::OpenBoundarySystem)
+    refinement = get_refinement(system.fluid_system)
+    isnothing(refinement) && return
+
+    (; max_spacing) = refinement
+    open_boundary_spacing = system.initial_condition.particle_spacing
+
+    # Allow for rounding errors
+    if open_boundary_spacing > max_spacing * (1 + 1000 * eps(max_spacing))
+        throw(ArgumentError("the open boundary has the particle spacing " *
+                            "$open_boundary_spacing, which is larger than the " *
+                            "`max_spacing` $max_spacing of the particle refinement of " *
+                            "its fluid system. The neighborhood searches are created " *
+                            "with a search radius from `max_spacing` and would miss " *
+                            "neighbors of the open boundary. Use an open boundary " *
+                            "with a particle spacing of at most `max_spacing`."))
+    end
+
+    return
 end
 
 # Apply one round of particle refinement to all fluid systems with particle refinement.

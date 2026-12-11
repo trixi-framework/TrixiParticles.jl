@@ -310,6 +310,42 @@
                   2 * 1.2 * open_boundary_spacing
         end
 
+        @testset "Open Boundary Coarser Than `max_spacing`" begin
+            function create_systems_with_zone_spacing(zone_spacing)
+                zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.5]),
+                                    face_normal=[1.0, 0.0], boundary_type=InFlow(),
+                                    open_boundary_layers=5, density=reference_density,
+                                    particle_spacing=zone_spacing)
+                fluid = InitialCondition(; coordinates=[0.175; 0.25;;],
+                                         velocity=[1.0; 0.0;;],
+                                         density=reference_density,
+                                         particle_spacing=max_spacing)
+                fluid_system = wcsph_system(fluid)
+                open_boundary = OpenBoundarySystem(zone; fluid_system, buffer_size=4,
+                                                   boundary_model=BoundaryModelDynamicalPressureZhang())
+
+                return fluid_system, open_boundary
+            end
+
+            # The mirroring queries the fluid with the support of the open boundary,
+            # which would exceed the search radius of the grid
+            @test_throws ArgumentError("the open boundary has the particle spacing 0.125, " *
+                                       "which is larger than the `max_spacing` 0.1 of the " *
+                                       "particle refinement of its fluid system. The " *
+                                       "neighborhood searches are created with a search " *
+                                       "radius from `max_spacing` and would miss " *
+                                       "neighbors of the open boundary. Use an open " *
+                                       "boundary with a particle spacing of at most " *
+                                       "`max_spacing`.") Semidiscretization(create_systems_with_zone_spacing(0.125)...;
+                                                                            neighborhood_search=grid_nhs,
+                                                                            parallelization_backend=SerialBackend())
+
+            # An open boundary with exactly `max_spacing` is accepted
+            @test_nowarn Semidiscretization(create_systems_with_zone_spacing(max_spacing)...;
+                                            neighborhood_search=grid_nhs,
+                                            parallelization_backend=SerialBackend())
+        end
+
         # The open boundary uses the average smoothing length of a pair. A pair can be
         # inside of the support of the fluid particle, but outside of the average support.
         function open_boundary_dv(position, create_fluid_system)
