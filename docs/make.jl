@@ -111,7 +111,6 @@ makedocs(sitename="TrixiParticles.jl",
                  ]
              ],
              "Examples" => "examples.md",
-             "First-order accuracy" => "first_order_accuracy.md",
              "Visualization" => "visualization.md",
              "Preprocessing" => [
                  "Sampling of Geometries" => joinpath("preprocessing", "preprocessing.md")

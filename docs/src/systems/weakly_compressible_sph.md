@@ -39,10 +39,6 @@ When using [`SummationDensity`](@ref) (or [`DensityReinitializationCallback`](@r
 and free surfaces, initializing particles with equal spacing will cause underestimated
 density and therefore strong attractive forces between particles at the free surface.
 Setting `clip_negative_pressure=true` can avoid this.
-
-For how shifting changes a summed density and how that affects velocity and pressure
-errors under refinement, see [First-order accuracy](@ref first_order_accuracy).
-
 ```@autodocs
 Modules = [TrixiParticles]
 Pages = [joinpath("schemes", "fluid", "weakly_compressible_sph", "state_equations.jl")]

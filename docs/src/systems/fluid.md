@@ -216,8 +216,43 @@ Pages = [joinpath("schemes", "fluid", "viscosity.jl")]
 
 ## [Corrections](@id corrections)
 
-See [First-order accuracy](@ref first_order_accuracy) for the density and gradient
-corrections, their effect on pair forces, and measured convergence in periodic flows.
+Density and gradient corrections act on different quantities. Shepard correction normalizes
+the density sum; gradient correction instead uses a local moment matrix to improve the
+reproduction of affine gradients. This local consistency does not determine the convergence
+rate of a simulation in which particle positions, density, and pressure evolve together.
+
+Gradient corrections generally make the two kernel gradients of a particle pair asymmetric.
+The corresponding eight-argument pressure formulations are therefore selected when either
+particle's hydrodynamic correction can produce an asymmetric gradient, even when a particular
+pair happens to satisfy
+``\nabla W_b = -\nabla W_a``. In that symmetric case, the asymmetric formulation reduces to
+the standard symmetric formulation.
+
+Both directed evaluations of a pair use the same two gradients with reversed roles. This
+antisymmetric combination preserves pairwise linear momentum.
+Since corrected gradients are generally not parallel to the particle separation, the resulting
+force is not necessarily central and does not in general preserve angular momentum. The usual
+linear- and angular-momentum guarantee applies to symmetric radial kernel gradients.
+
+When EDAC average-pressure reduction is enabled, the pressure force uses a spatially constant
+reference obtained by averaging the pressure over active particles in the connected fluid
+interaction component. Sharing one reference keeps the reduced pressures identical in both
+directions of a pair. This does not imply a conservation guarantee for interactions between
+schemes with different pressure formulations.
+
+For fluid-structure interaction, a `TotalLagrangianSPHSystem` keeps its structural smoothing
+kernel independent from the hydrodynamic kernel stored in its boundary model. Hydrodynamic
+correction caches and fluid pressure interactions use the boundary-model kernel and smoothing
+length.
+For fluid-structure interaction with a [`TotalLagrangianSPHSystem`](@ref) or a
+[`RigidBodySystem`](@ref), the structure's [`BoundaryModelDummyParticles`](@ref) can specify
+its own `gradient_correction`. See [Boundary Corrections](@ref boundary_corrections) for
+how the fluid and boundary gradients enter the pressure acceleration.
+
+```@autodocs
+Modules = [TrixiParticles]
+Pages = [joinpath("general", "corrections.jl")]
+```
 
 ---
 

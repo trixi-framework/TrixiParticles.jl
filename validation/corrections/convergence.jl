@@ -237,11 +237,3 @@ function write_csv(filename, results)
 end
 
 end # module CorrectionConvergence
-
-if abspath(PROGRAM_FILE) == @__FILE__
-    results = CorrectionConvergence.run_convergence()
-    CorrectionConvergence.print_report(results)
-    output_file = joinpath("out", "corrections_periodic", "correction_convergence.csv")
-    CorrectionConvergence.write_csv(output_file, results)
-    println("\nWrote $output_file")
-end

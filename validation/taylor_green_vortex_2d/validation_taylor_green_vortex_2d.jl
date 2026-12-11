@@ -19,9 +19,18 @@ box_length = 1.0
 output_root = "out_tgv"
 
 density_calculators = (ContinuityDensity(), SummationDensity())
-# Every selected layout is run with both density calculators and both solvers.
+solvers = (:edac, :wcsph)
+# Each layout is run with every selected solver, density calculator, and shift.
 # Set to (:lattice, :perturbed, :relaxed) to compare the three initial placements.
 particle_layouts = (:relaxed,)
+# Set to (:adami, :sun) to compare the example's default with integrated Sun shifting.
+# Sun runs are saved under output_root/sun so the reference output paths stay the same.
+shifting_methods = (:adami,)
+
+!isempty(solvers) && all(in((:edac, :wcsph)), solvers) ||
+    throw(ArgumentError("solvers must contain :edac or :wcsph"))
+!isempty(shifting_methods) && all(in((:adami, :sun)), shifting_methods) ||
+    throw(ArgumentError("shifting_methods must contain :adami or :sun"))
 
 # Relative L1 error in speed.
 function compute_l1v_error(system, data, t)
@@ -42,15 +51,16 @@ function pressure_fluctuation(system, data, t)
 end
 
 for layout in particle_layouts, density_calculator in density_calculators,
-    wcsph in (false, true)
+    solver in solvers, shifting_method in shifting_methods
     n_particles_xy = round(Int, box_length / particle_spacing)
 
     name_density_calculator = density_calculator isa SummationDensity ?
                               "summation_density" : "continuity_density"
     layout_suffix = layout === :lattice ? "" : "_$layout"
 
-    output_directory = joinpath(output_root, name_density_calculator * layout_suffix,
-                                wcsph ? "wcsph" : "edac",
+    shift_root = shifting_method === :sun ? joinpath(output_root, "sun") : output_root
+    output_directory = joinpath(shift_root, name_density_calculator * layout_suffix,
+                                string(solver),
                                 "validation_run_taylor_green_vortex_2d_nparticles_$(n_particles_xy)x$(n_particles_xy)")
     saving_callback = SolutionSavingCallback(; dt=0.02, output_directory,
                                              p_avg=pressure_fluctuation)
@@ -60,10 +70,12 @@ for layout in particle_layouts, density_calculator in density_calculators,
                                       filename="errors", write_csv=true,
                                       write_file_interval=1)
 
-    # Import variables into scope
+    wcsph = solver === :wcsph
+    shifting_kwargs = shifting_method === :sun ?
+                      (; shifting_technique=ConsistentShiftingSun2019()) : (;)
     trixi_include(@__MODULE__,
                   joinpath(examples_dir(), "fluid", "taylor_green_vortex_2d.jl");
                   density_calculator, particle_layout=layout, wcsph,
                   particle_spacing, box_length, reynolds_number, tspan, saving_callback,
-                  pp_callback)
+                  pp_callback, shifting_kwargs...)
 end

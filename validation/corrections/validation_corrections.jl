@@ -1,12 +1,12 @@
 using TrixiParticles
 
-include("convergence.jl")
+if !isdefined(@__MODULE__, :CorrectionConvergence)
+    include("convergence.jl")
+end
 
-dimension = !isempty(ARGS) && (@__FILE__) == abspath(PROGRAM_FILE) ?
-            parse(Int, only(ARGS)) : 2
+dimension = 2
 resolutions = CorrectionConvergence.default_resolutions(dimension)
-output_directory = joinpath("out", "corrections_periodic",
-                            dimension == 2 ? "" : "$(dimension)d")
+output_directory = joinpath("out", "corrections_periodic", "$(dimension)d")
 
 results = CorrectionConvergence.run_convergence(; dimension, resolutions)
 CorrectionConvergence.print_report(results)
