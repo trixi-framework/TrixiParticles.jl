@@ -150,5 +150,6 @@ function pressure_evolution!(dv, particle_system, neighbor_system, v_diff, grad_
     # smoothing length (see `open_boundary_pair_smoothing_length`) and `β = 1`.
     pressure_evolution!(Val(false), dv, particle_system, neighbor_system, v_diff,
                         grad_kernel, particle, neighbor, pos_diff, distance,
-                        sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, fluid_system.nu_edac)
+                        sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, fluid_system.nu_edac,
+                        nothing)
 end
