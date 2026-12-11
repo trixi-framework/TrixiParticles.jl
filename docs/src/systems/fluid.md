@@ -112,7 +112,7 @@ An additional force term ``\tilde{\bm{f}}_{ab}`` is introduced in the momentum e
 ```math
 \tilde{\bm{f}}_{ab} =
 m_a m_b \frac{(\mu_a + \mu_b)\, \bm{r}_{ab} \cdot \nabla_a W_{ab}}
-{\rho_a \rho_b (\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2)}\, \bm{v}_{ab},
+{\rho_a \rho_b \max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h^2)}\, \bm{v}_{ab},
 ```
 
 where:
@@ -122,7 +122,11 @@ where:
 - ``\bm{v}_{ab} = \bm{v}_a - \bm{v}_b`` represents the relative velocity between particles,
 - `` h `` is the smoothing length,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter to prevent singularities.
+- `` \epsilon `` is a small positive, dimensionless parameter. The distance floor only
+  affects pairs closer than ``\sqrt{\epsilon}\,h``. By contrast, the additive denominator
+  ``r^2 + \epsilon h^2``, with ``r = \Vert \bm{r}_{ab} \Vert > 0``, reduces the force
+  magnitude by a fraction ``\epsilon h^2/(r^2 + \epsilon h^2)`` relative to using ``r^2``.
+  For a pair at ``r=\Delta x``, that fraction stays constant under refinement at fixed ``h/\Delta x``.
 
 #### ViscosityAdami
 
@@ -139,7 +143,7 @@ The viscous interaction is modeled through the following pairwise force:
 \left( V_a^2 + V_b^2 \right)\,
 \bar{\eta}_{ab}\,
 \frac{\nabla_a W_{ab} \cdot \bm{r}_{ab}}
-{\Vert \bm{r}_{ab} \Vert^2 + \epsilon h_{ab}^2}\,
+{\max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h_{ab}^2)}\,
 \bm{v}_{ab}.
 ```
 
@@ -150,7 +154,8 @@ where:
 - `` V_a = m_a / \rho_a`` and `` V_b = m_b / \rho_b`` are the particle volumes,
 - `` h_{ab} = \frac{1}{2}(h_a + h_b) `` is the arithmetic mean of the smoothing lengths,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter that prevents singularities (see [Ramachandran (2019)](@cite Ramachandran2019)).
+- `` \epsilon `` is a small parameter that prevents singularities for near-coincident
+  particles (see [Ramachandran (2019)](@cite Ramachandran2019) and `ViscosityMorris` above).
 
 The inter-particle-averaged shear stress is defined as:
 

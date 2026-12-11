@@ -6,8 +6,21 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
+### Features
+
+- Added the normalized one-dimensional `WendlandC6Kernel`.
+- The Taylor–Green example uses the same seeded, relaxed layout for continuity and
+  summation density. Select `particle_layout=:perturbed` or `:lattice` for comparisons.
+
 ### Important Bugfixes
 
+- The Taylor–Green reference uses the configured box length, density, and physical
+  viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
+  Validation now compares pressure up to one global offset and exports the pressure
+  fluctuation for every particle.
+- Physical viscosity (Morris, Adami, their SGS variants, and Carreau–Yasuda) now
+  bounds the squared distance below by `epsilon * h^2` instead of adding it to
+  every denominator. This changes viscous forces even at fixed `h / Δx`.
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and

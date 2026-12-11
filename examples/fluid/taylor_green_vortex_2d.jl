@@ -3,7 +3,7 @@
 #
 # Based on:
 #   P. Ramachandran, K. Puri.
-#   "Entropically damped artiﬁcial compressibility for SPH".
+#   "Entropically damped artificial compressibility for SPH".
 #   Computers and Fluids, Volume 179 (2019), pages 579-594.
 #   https://doi.org/10.1016/j.compfluid.2018.11.023
 #
@@ -13,6 +13,10 @@
 
 using TrixiParticles
 using OrdinaryDiffEqLowStorageRK
+
+if !isdefined(@__MODULE__, :relax_periodic_particles!)
+    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
+end
 
 # ==========================================================================================
 # ==== Resolution
@@ -24,31 +28,34 @@ tspan = (0.0, 5.0)
 reynolds_number = 100.0
 
 box_length = 1.0
+periodic_box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[box_length, box_length])
 
 U = 1.0 # m/s
 fluid_density = 1.0
-sound_speed = 10U
+sound_speed = 10 * abs(U)
 
-b = -8pi^2 / reynolds_number
+# The analytical decay and the viscous timestep must use the viscosity of the model
+# selected via `trixi_include`, even when it overrides the nominal Reynolds number.
+nu = abs(U) * box_length / reynolds_number
+viscosity = ViscosityAdami(; nu)
+if !(isnothing(viscosity) || viscosity isa Union{ViscosityAdami, ViscosityMorris})
+    throw(ArgumentError("the Taylor–Green reference requires constant Newtonian viscosity"))
+end
+physical_nu = isnothing(viscosity) ? zero(U) : viscosity.nu
+wave_number = 2pi / box_length
+b = -2 * physical_nu * wave_number^2
 
-# Taylor Green Vortex Pressure Function
+# Analytical pressure in the zero-mean gauge
 function pressure_function(pos, t)
-    x = pos[1]
-    y = pos[2]
-
-    return -U^2 * exp(2 * b * t) * (cos(4pi * x) + cos(4pi * y)) / 4
+    kx, ky = wave_number * pos[1], wave_number * pos[2]
+    return -fluid_density * U^2 * exp(2 * b * t) * (cos(2kx) + cos(2ky)) / 4
 end
 
 initial_pressure_function(pos) = pressure_function(pos, 0.0)
 
-# Taylor Green Vortex Velocity Function
 function velocity_function(pos, t)
-    x = pos[1]
-    y = pos[2]
-
-    vel = U * exp(b * t) * [-cos(2pi * x) * sin(2pi * y), sin(2pi * x) * cos(2pi * y)]
-
-    return SVector{2}(vel)
+    kx, ky = wave_number * pos[1], wave_number * pos[2]
+    return U * exp(b * t) * SVector(-cos(kx) * sin(ky), sin(kx) * cos(ky))
 end
 
 initial_velocity_function(pos) = velocity_function(pos, 0.0)
@@ -58,48 +65,60 @@ n_particles_xy = round(Int, box_length / particle_spacing)
 # ==========================================================================================
 # ==== Fluid
 wcsph = false
-
-nu = U * box_length / reynolds_number
+density_calculator = wcsph ? ContinuityDensity() : SummationDensity()
 
 background_pressure = sound_speed^2 * fluid_density
+shifting_technique = TransportVelocityAdami(; background_pressure)
+state_equation = StateEquationCole(; sound_speed, reference_density=fluid_density,
+                                   exponent=1)
 
 smoothing_length = 1.0 * particle_spacing
 smoothing_kernel = SchoenbergQuinticSplineKernel{2}()
+edac_alpha = 0.5
 
-# To be set via `trixi_include`
-perturb_coordinates = true
-fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.0, 0.0),
-                         # Perturb particle coordinates to avoid stagnant streamlines without TVF
-                         coordinates_perturbation=perturb_coordinates ? 0.2 : nothing, # To avoid stagnant streamlines when not using TVF.
-                         density=fluid_density, pressure=initial_pressure_function,
-                         velocity=initial_velocity_function)
+# A relaxed cloud breaks lattice symmetry without the startup density noise of a raw
+# perturbation. Use the same placement with either density calculator; `:lattice` and
+# `:perturbed` remain available via `trixi_include` for matched comparisons.
+particle_layout = :relaxed
+relaxation_seed = 1234 # Only used by the relaxation step.
+initialize_density_from_pressure = false
+initial_density = initialize_density_from_pressure ?
+                  (x -> TrixiParticles.inverse_state_equation(state_equation,
+                                                              initial_pressure_function(x))) :
+                  fluid_density
+fluid = if particle_layout === :relaxed
+    coords = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy),
+                              (0.0, 0.0);
+                              density=fluid_density).coordinates
+    relax_periodic_particles!(coords, particle_spacing, periodic_box; seed=relaxation_seed)
+    InitialCondition(; particle_spacing, coordinates=coords, density=initial_density,
+                     pressure=initial_pressure_function, velocity=initial_velocity_function)
+elseif particle_layout in (:lattice, :perturbed)
+    RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.0, 0.0);
+                     coordinates_perturbation=particle_layout === :perturbed ? 0.2 :
+                                              nothing,
+                     density=initial_density, pressure=initial_pressure_function,
+                     velocity=initial_velocity_function)
+else
+    throw(ArgumentError("particle_layout must be :relaxed, :perturbed or :lattice"))
+end
 if wcsph
-    # Using `SummationDensity()` with `perturb_coordinates = true` introduces noise in the simulation
-    # due to bad density estimates resulting from perturbed particle positions.
-    # Adami et al. 2013 use the final particle distribution from an relaxation step for the initial condition
-    # and impose the analytical velocity profile.
-    density_calculator = ContinuityDensity()
-    state_equation = StateEquationCole(; sound_speed, reference_density=fluid_density,
-                                       exponent=1)
+    density_diffusion = nothing
     fluid_system = WeaklyCompressibleSPHSystem(fluid;
                                                smoothing_kernel, smoothing_length,
-                                               density_calculator, state_equation,
+                                               density_calculator, density_diffusion,
+                                               state_equation,
                                                pressure_acceleration=TrixiParticles.inter_particle_averaged_pressure,
-                                               viscosity=ViscosityAdami(; nu),
-                                               shifting_technique=TransportVelocityAdami(;
-                                                                                         background_pressure))
+                                               viscosity, shifting_technique)
 else
-    density_calculator = SummationDensity()
     fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
                                                sound_speed, density_calculator,
-                                               shifting_technique=TransportVelocityAdami(;
-                                                                                         background_pressure),
-                                               viscosity=ViscosityAdami(; nu))
+                                               alpha=edac_alpha,
+                                               shifting_technique, viscosity)
 end
 
 # ==========================================================================================
 # ==== Simulation
-periodic_box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[box_length, box_length])
 semi = Semidiscretization(fluid_system,
                           neighborhood_search=GridNeighborhoodSearch{2}(; periodic_box))
 
@@ -113,10 +132,14 @@ pp_callback = nothing
 
 callbacks = CallbackSet(info_callback, saving_callback, pp_callback, UpdateCallback())
 
-dt_max = min(smoothing_length / 4 * (sound_speed + U), smoothing_length^2 / (8 * nu))
+# Acoustic CFL ≤ 0.25; the viscous limit is h² / (8ν).
+acoustic_limit = smoothing_length /
+                 (4 * (TrixiParticles.system_sound_speed(fluid_system) + abs(U)))
+viscous_limit = smoothing_length^2 / (8 * physical_nu)
+dt_max = min(acoustic_limit, viscous_limit)
 
 # Use a Runge-Kutta method with automatic (error based) time step size control
-sol = solve(ode, RDPK3SpFSAL49(),
-            abstol=1e-8, # Default abstol is 1e-6 (may need to be tuned to prevent boundary penetration)
-            reltol=1e-4, # Default reltol is 1e-3 (may need to be tuned to prevent boundary penetration)
-            dtmax=dt_max, save_everystep=false, callback=callbacks);
+saveat = ()
+solve_options = (; abstol=1e-8, reltol=1e-4, dtmax=dt_max, saveat, tstops=saveat,
+                 save_everystep=false, callback=callbacks)
+sol = solve(ode, RDPK3SpFSAL49(); solve_options...);

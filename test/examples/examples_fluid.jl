@@ -581,6 +581,41 @@
         @test count_rhs_allocations(sol) == 0
     end
 
+    @trixi_testset "Taylor–Green initial conditions and timestep bounds" begin
+        example = joinpath(examples_dir(), "fluid", "taylor_green_vortex_2d.jl")
+        dx = 1 / 12 # too few cells for a periodic grid during relaxation
+        trixi_include(@__MODULE__, example; particle_spacing=dx, ode=nothing, sol=nothing)
+        @test particle_layout === :relaxed
+        x = copy(fluid.coordinates)
+        @test fluid.pressure ≈ initial_pressure_function.(eachcol(x))
+        @test fluid.velocity ≈ reduce(hcat, initial_velocity_function.(eachcol(x)))
+        @test dt_max * (sound_speed + U) / smoothing_length ≈ 0.25
+
+        trixi_include(@__MODULE__, example; particle_spacing=dx, sound_speed=20.0,
+                      wcsph=true,
+                      ode=nothing, sol=nothing)
+        @test density_calculator isa ContinuityDensity && particle_layout === :relaxed
+        @test x == fluid.coordinates
+        @test dt_max * (sound_speed + U) / smoothing_length ≈ 0.25
+
+        trixi_include(@__MODULE__, example; particle_spacing=dx, relaxation_seed=42,
+                      ode=nothing, sol=nothing)
+        @test x != fluid.coordinates
+
+        # A model override takes precedence over the viscosity inferred from Re. Check
+        # the decay, spatial period, pressure units, EOS initialization and viscous cap.
+        trixi_include(@__MODULE__, example; box_length=2.0, U=3.0, fluid_density=7.0,
+                      viscosity=ViscosityMorris(nu=4.0), particle_spacing=2dx,
+                      initialize_density_from_pressure=true, particle_layout=:lattice,
+                      wcsph=true, ode=nothing, sol=nothing)
+        t = 0.01
+        decay = exp(-2 * 4.0 * pi^2 * t)
+        @test velocity_function((0.5, 0.0), t) ≈ [0.0, 3 * decay]
+        @test pressure_function((0.0, 0.0), t) ≈ -7 * 3^2 / 2 * decay^2
+        @test state_equation.(fluid.density) ≈ fluid.pressure
+        @test dt_max ≈ smoothing_length^2 / (8 * 4.0)
+    end
+
     @trixi_testset "fluid/taylor_green_vortex_2d.jl (EDAC)" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(examples_dir(), "fluid",
