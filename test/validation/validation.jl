@@ -1,4 +1,72 @@
 @testset verbose=true "Validation" begin
+    @trixi_testset "Periodic correction consistency" begin
+        for (d, levels) in ((1, (12, 16)), (2, (12, 24, 48)), (3, (12, 16)))
+            @trixi_test_nowarn trixi_include(@__MODULE__,
+                                             joinpath(validation_dir(), "corrections",
+                                                      "validation_corrections.jl");
+                                             dimension=d, resolutions=levels,
+                                             output_directory=mktempdir())
+            @test all(row -> row.dimension == d && isfinite(row.error), results)
+
+            # The first particle sees neighbors through every combination of periodic faces.
+            (; system, semi,
+             u_ode) = CorrectionConvergence.setup_operator(12, nothing,
+                                                           Val(d))
+            GC.@preserve u_ode begin
+                u = TrixiParticles.wrap_u(u_ode, system, semi)
+                coords = TrixiParticles.current_coordinates(u, system)
+                wrapped = Set{NTuple{d, Bool}}()
+                TrixiParticles.foreach_point_neighbor(system, system, coords, coords, semi;
+                                                      points=1:1) do a, b, pos_diff,
+                                                                     distance
+                    if distance < 1.8 / 12
+                        push!(wrapped, Tuple(abs.(coords[:, a] - coords[:, b]) .> 0.5))
+                    end
+                end
+                @test length(wrapped) == 2^d
+            end
+
+            for (method, operator) in ((:shepard, :interpolation),
+                 (:gradient, :difference_gradient),
+                 (:mixed, :pressure_continuity))
+                row = only(filter(results) do r
+                               r.method == method && r.operator == operator &&
+                                   r.resolution == last(levels)
+                           end)
+                @test 1.85 < row.order < 2.1
+            end
+            constant_pressure = filter(r -> startswith(string(r.operator),
+                                                       "constant_pressure_"),
+                                       results)
+            @test maximum(r -> r.error, constant_pressure) < 1e-12
+            @test CSV.read(csv_file, DataFrame).l2_error == getproperty.(results, :error)
+        end
+    end
+
+    @trixi_testset "2D periodic decaying shear wave" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "shear_wave_2d",
+                                                  "validation_shear_wave_2d.jl");
+                                         t_end=0.1, n_intervals=10,
+                                         output_directory=mktempdir())
+        summary = collect(CSV.File(summary_file))
+        @test Set((r.solver, r.density_mode) for r in summary) ==
+              Set([("wcsph", "summation"), ("wcsph", "continuity"),
+                      ("edac", "summation"), ("edac", "continuity")])
+        @test length(summary) == 4 && allunique(r.history_file for r in summary)
+        for r in summary
+            @test isnothing(check_shear_wave_errors(r, error_bounds))
+            history = collect(CSV.File(joinpath(output_directory, r.history_file)))
+            @test length(history) == 11 && first(history).time == 0 &&
+                  last(history).time == t_end
+            @test first(history).amplitude ≈ 1.0
+            @test last(history).amplitude ≈ exp(-4pi^2 * nu * t_end) rtol=0.0015
+        end
+        @test_throws ErrorException check_shear_wave_errors(merge(first(summaries),
+                                                                  (; pressure_rms=NaN)),
+                                                            error_bounds)
+    end
+
     @trixi_testset "poiseuille_carreau_2d" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(), "poiseuille_carreau_2d",
@@ -185,6 +253,31 @@
             end
         end
         @test density_errors[:relaxed] < density_errors[:perturbed] / 2
+    end
+
+    @trixi_testset "TGV_2D EDAC summation with Sun shifting" begin
+        root = mktempdir()
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(),
+                                                  "taylor_green_vortex_2d",
+                                                  "validation_taylor_green_vortex_2d.jl");
+                                         solvers=(:edac,),
+                                         density_calculators=(SummationDensity(),),
+                                         shifting_methods=(:sun,), particle_spacing=1 / 16,
+                                         tspan=(0.0, 0.1), output_root=root)
+        @test sol.retcode == ReturnCode.Success
+        @test last(sol.t) == 0.1
+        @test count_rhs_allocations(sol) == 0
+        @test fluid_system.shifting_technique isa ParticleShiftingTechnique{true}
+        @test any(!iszero, fluid_system.cache.delta_v)
+
+        dir = joinpath(root, "sun", "summation_density_relaxed", "edac",
+                       "validation_run_taylor_green_vortex_2d_nparticles_16x16")
+        history = CSV.read(joinpath(dir, "errors.csv"), DataFrame)
+        @test length(history.L1v_fluid_1) > 2
+        @test all(e -> 0 <= e < 0.06, history.L1v_fluid_1)
+        @test first(history.L1p_fluid_1) < 1e-14
+        @test all(e -> 0 <= e < 0.75, history.L1p_fluid_1)
     end
 
     @trixi_testset "LDC_2D" begin

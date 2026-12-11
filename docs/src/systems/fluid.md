@@ -216,6 +216,11 @@ Pages = [joinpath("schemes", "fluid", "viscosity.jl")]
 
 ## [Corrections](@id corrections)
 
+Density and gradient corrections act on different quantities. Shepard correction normalizes
+the density sum; gradient correction instead uses a local moment matrix to improve the
+reproduction of affine gradients. This local consistency does not determine the convergence
+rate of a simulation in which particle positions, density, and pressure evolve together.
+
 Gradient corrections generally make the two kernel gradients of a particle pair asymmetric.
 The corresponding eight-argument pressure formulations are therefore selected when either
 particle's hydrodynamic correction can produce an asymmetric gradient, even when a particular
@@ -229,12 +234,11 @@ Since corrected gradients are generally not parallel to the particle separation,
 force is not necessarily central and does not in general preserve angular momentum. The usual
 linear- and angular-momentum guarantee applies to symmetric radial kernel gradients.
 
-When EDAC average-pressure reduction is enabled, two interacting EDAC particles use the
-arithmetic mean of their local pressure offsets. The shared pair offset ensures that both
-directed evaluations use identical reduced pair pressures, which is required for the
-antisymmetric corrected-gradient formulation to preserve linear momentum. Interactions between
-schemes using different pressure formulations do not gain a conservation guarantee from this
-construction.
+When EDAC average-pressure reduction is enabled, the pressure force uses a spatially constant
+reference obtained by averaging the pressure over active particles in the connected fluid
+interaction component. Sharing one reference keeps the reduced pressures identical in both
+directions of a pair. This does not imply a conservation guarantee for interactions between
+schemes with different pressure formulations.
 
 For fluid-structure interaction, a `TotalLagrangianSPHSystem` keeps its structural smoothing
 kernel independent from the hydrodynamic kernel stored in its boundary model. Hydrodynamic
