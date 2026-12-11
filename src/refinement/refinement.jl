@@ -45,6 +45,13 @@ graded particle distribution before the time integration starts.
 Without this callback, the particles are not refined.
 The fluid system needs a `buffer_size`, since splitting activates buffer particles.
 
+With a [`FullGridCellList`](@ref), the cells of the neighborhood searches that store the
+particles of a fluid with refinement hold many more particles than without refinement,
+since the cell size is determined by the coarsest particles. Therefore, the
+`max_points_per_cell` of these cell lists is increased automatically to four times the
+number of particles in a cell with a uniform distribution at `min_spacing`.
+A larger `max_points_per_cell` passed to the cell list is kept.
+
 # Keywords
 - `spacing_ratio`:           Largest ratio between the target spacings of neighboring
                              particles. The target spacing of a particle in a uniform

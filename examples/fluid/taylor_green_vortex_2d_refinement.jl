@@ -108,7 +108,7 @@ refinement = ParticleRefinement(; spacing_ratio=1.05,
 n_buffer_particles = 5000
 
 viscosity = ViscosityAdami(; nu)
-density_calculator = ContinuityDensity()
+density_calculator = SummationDensity()
 
 fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
                                            sound_speed,

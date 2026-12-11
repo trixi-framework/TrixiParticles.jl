@@ -28,6 +28,9 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     The `ParticleShiftingTechnique` supports variable smoothing lengths (#1388).
   - The `ParticleRefinementCallback` applies refinement during the simulation.
     Neighborhood searches cover the largest smoothing length a particle can reach (#1389).
+    The `max_points_per_cell` of a `FullGridCellList` that stores refined particles is
+    increased automatically, so the finest particles fit into the cells of the coarsest
+    particles (#1389).
   - Refinement works together with an `OpenBoundarySystem` (#1390).
 
 ## Version 0.5.4
