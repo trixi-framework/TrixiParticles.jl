@@ -19,8 +19,8 @@ Their internal-flow [TVF](@ref transport_velocity_formulation) variant in Sectio
 uses the same pressure equation. The following two terms are the baseline to which
 we add [transport for an integrated Sun shift](@ref edac_sun_transport).
 
-The first term is equivalent to the classical artificial compressible methods, which are commonly
-motivated by assuming the artificial equation of state ([`StateEquationCole`](@ref) with `exponent=1`)
+The first term also appears in classical artificial-compressibility methods. It follows
+from a linear artificial equation of state ([`StateEquationCole`](@ref) with `exponent=1`)
 and is discretized as
 ```math
 \left.- \rho c_s^2 \nabla \cdot v \right|_a
@@ -68,9 +68,11 @@ of one factor of ``\nu_{\rm EDAC}`` gives
 ```math
 \tilde\eta_{ab}=\nu_{\rm EDAC}\frac{2\rho_a\rho_b}{\rho_a+\rho_b}.
 ```
-This expression has the finite limit zero when `alpha=0`, avoiding ``0/0`` without
-changing positive-diffusivity pairs. It is not a harmonic average of two independently
-specified kinematic diffusivities. With a decreasing radial kernel,
+The implementation scales the density mean by the smaller density to avoid forming
+``\rho_a\rho_b``. This is not a harmonic average of two independently specified
+kinematic diffusivities. In TrixiParticles.jl, `alpha=0` skips pressure diffusion.
+In contrast, the run labeled ``\alpha=0`` in Fig. 15 of Ramachandran and Puri uses the
+**physical kinematic viscosity** in the pressure equation. With a decreasing radial kernel,
 ``G_{ab}=\nabla_a W_{ab}`` satisfies ``G_{ab}\cdot r_{ab}\leq0``: a neighbor of lower
 pressure damps a pressure maximum. This sign check assumes the radial gradient.
 
@@ -117,8 +119,8 @@ For constant ``c_s``, subtracting the rates gives
 \dot p_a-c_s^2\dot\rho_a=L_a(p)+A_a(p-c_s^2\rho).
 ```
 Thus, when `alpha=0` and all stencil values satisfy ``p=c_s^2\rho+K`` with the same
-constant ``K``, the rates agree up to the factor ``c_s^2`` and roundoff **even if the
-shift varies between neighbors**. This is a diagnostic, not an equation of state
+constant ``K``, the intrinsic rates (before user source terms) agree up to the factor ``c_s^2``
+and roundoff **even if the shift varies between neighbors**. This is a diagnostic, not an equation of state
 imposed by EDAC. Summing the pair contributions locally before writing the right-hand
 side changes only the grouping of additions, not any of these discretizations.
 

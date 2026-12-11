@@ -145,7 +145,8 @@ function EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel, smooth
 
     # Ramachandran & Puri (2019), Eq. (18): replace the physical kinematic viscosity in
     # the pressure equation by α h c_s/8 to tune pressure damping independently of viscosity
-    # in the momentum equation. α = 0 switches off only this pressure diffusion.
+    # in the momentum equation. Here α = 0 switches off pressure diffusion; the run labeled
+    # α = 0 in their Fig. 15 instead uses the physical kinematic viscosity to diffuse pressure.
     nu_edac = (alpha * smoothing_length * sound_speed) / 8
 
     cache = (; create_cache_density(initial_condition, density_calculator)...,
@@ -163,10 +164,9 @@ function EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel, smooth
              # Per-system color tag for colorfield surface-normal logic and VTK output.
              color=Int(color_value))
 
-    # If the `reference_density_spacing` is set calculate the `ideal_neighbor_count`
+    # Cache the reference spacing for surface normals. `remove_invalid_normals!` uses
+    # it with the kernel support when it needs the ideal neighbor count.
     if reference_particle_spacing > 0
-        # `reference_particle_spacing` has to be set for surface normals to be determined
-        # Existing cache fields
         cache = (; cache..., reference_particle_spacing)
     end
 
@@ -308,7 +308,9 @@ end
 function update_pressure!(system::EntropicallyDampedSPHSystem, v, u, v_ode, u_ode, semi, t)
     (; correction, density_calculator) = system
 
-    # These are only computed when using corrections
+    # EDAC evolves pressure in the ODE state. This hook prepares the gradient and surface
+    # data for the RHS; it does not reconstruct p from ρ.
+    # Correction values and matrices are only computed for the methods that use them.
     compute_correction_values!(system, correction, u, v_ode, u_ode, semi)
     compute_gradient_correction_matrix!(correction, system, u, v_ode, u_ode, semi)
     # `kernel_correct_density!` only performed for `SummationDensity`
@@ -375,11 +377,10 @@ function update_average_pressure!(system, ::Val{false}, v_ode, u_ode, semi)
     return system
 end
 
-# This technique by Basa et al. 2017 (10.1002/fld.1927) aims to reduce numerical errors
-# due to large pressures by subtracting the average pressure of neighboring particles.
-# It results in significant improvement for EDAC, especially with TVF,
-# but not for WCSPH, according to Ramachandran & Puri (2019), Section 3.2.
-# See eq. 16 and 17 in Ramachandran & Puri (2019) for an explanation of the technique.
+# For the pressure reduction of Basa et al. (2009, doi:10.1002/fld.1927), Eq. (16) of
+# Ramachandran & Puri (2019) takes an arithmetic mean over fluid and boundary neighbors.
+# Eq. (17) uses that mean in the pressure force. The authors report an improvement for
+# EDAC with TVF, but little benefit for standard WCSPH or TVF in their comparisons.
 function update_average_pressure!(system, ::Val{true}, v_ode, u_ode, semi)
     (; cache) = system
     (; pressure_average, neighbor_counter) = cache
@@ -419,22 +420,24 @@ function update_average_pressure!(system, ::Val{true}, v_ode, u_ode, semi)
         end
     end
 
-    # We do not need to check for zero division here, as `neighbor_counter = 1`
-    # for zero neighbors. That is, the `particle` itself is also taken into account.
+    # With the default self-interaction, an active particle counts itself even if isolated.
+    # An empty enabled neighborhood (or an inactive buffer slot) has no defined mean.
     pressure_average ./= neighbor_counter
 
     return system
 end
 
 function write_v0!(v0, system::EntropicallyDampedSPHSystem, ::SummationDensity)
-    # Note that `.=` is very slightly faster, but not GPU-compatible
+    # `.=` can be slightly faster on CPU. Use slice assignment since `v0` can already
+    # be on the GPU while the initial pressure is still on the host.
     v0[ndims(system) + 1, :] = system.initial_condition.pressure
 
     return v0
 end
 
 function write_v0!(v0, system::EntropicallyDampedSPHSystem, ::ContinuityDensity)
-    # Note that `.=` is very slightly faster, but not GPU-compatible
+    # As for summation density, slice assignment can copy the initial data from host to GPU.
+    # Here density also has its own row, after pressure.
     v0[end, :] = system.initial_condition.density
     v0[ndims(system) + 1, :] = system.initial_condition.pressure
 

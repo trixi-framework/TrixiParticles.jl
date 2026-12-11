@@ -8,10 +8,11 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Integrated Sun shifting now transports EDAC pressure along each particle's trajectory.
-  The Sun 2019 continuity and momentum terms use the same local shift, preserving uniform
-  density and velocity even on irregular particle layouts. Setting EDAC `alpha=0`
-  disables pressure diffusion without producing a non-finite pressure rate.
+- `ConsistentShiftingSun2019()` and the default `ParticleShiftingTechnique()` now use
+  a different momentum stencil in both WCSPH and EDAC. On a single-fluid stencil,
+  the shift contributes zero to the rates of uniform velocity and uniform evolved density.
+  Integrated Sun shifting also transports EDAC pressure. Setting EDAC `alpha=0` disables
+  pressure diffusion while retaining compression and shift transport (#1419).
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and

@@ -192,7 +192,15 @@ This density term applies with [`ContinuityDensity`](@ref) and
 [`ContinuityEquationTermSun2019`](@ref); [`SummationDensity`](@ref) instead
 recomputes density from the shifted positions.
 
-**Why applying the product rule before discretizing matters.** Consider the
+The difference gradient assumes that the field is smooth across the stencil. At a
+free-slip wall, velocity transport uses fluid-side samples: the wall's tangential
+velocity need not match the fluid's. A no-slip dummy wall with `PressureMirroring`,
+`AdamiPressureExtrapolation`, or `BernoulliPressureExtrapolation` additionally supplies
+its extrapolated ghost velocity where available. This also applies to structures with
+dummy boundary models. Density and pressure use the usual hydrodynamic neighbor values.
+
+**Why applying the product rule before discretizing matters.** For a single fluid with
+the same neighbors in both sums, consider the
 [former TrixiParticles.jl stencil](https://github.com/trixi-framework/TrixiParticles.jl/pull/888)
 for ``\nabla\cdot(q\bm w)-q\nabla\cdot\bm w``: it used
 a symmetric flux for the first divergence and a velocity difference for the second.
@@ -219,8 +227,9 @@ For example, on a centered one-dimensional stencil with derivative weights
 In contrast, ``A_a`` vanishes for a constant field or a zero local shift ``\bm w_a=0``.
 For affine ``q(\bm r)=C+\bm s\cdot\bm r`` it gives exactly ``\bm w_a\cdot\bm s``
 if ``\sum_b V_bG_{ab}(\bm r_b-\bm r_a)^T=I``, the first-moment condition enforced
-when [`GradientCorrection`](@ref) inverts the moment matrix. Affine exactness is not
-assumed for a raw gradient or when the correction falls back to the identity.
+when [`GradientCorrection`](@ref) inverts the moment matrix for those same samples.
+Affine exactness is not assumed for a raw gradient, a fluid-side stencil that omits
+wall samples, or when the correction falls back to the identity.
 
 **Conservation tradeoff.** ``A_a`` transports primitive fields along a trajectory;
 it is not an equal-and-opposite force. Even if ``G_{ba}=-G_{ab}``, the two contributions

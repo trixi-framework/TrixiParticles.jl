@@ -331,6 +331,8 @@ See [the derivation of the transport terms](@ref sun_field_transport).
 """
 struct MomentumEquationTermSun2019 end
 
+@inline sun_velocity_difference(v_neighbor, neighbor_system, neighbor, v_a, v_b) = v_b - v_a
+
 # Additional term in the momentum equation due to the shifting technique
 @propagate_inbounds function add_dv_shifting(dv_particle,
                                              shifting::ParticleShiftingTechnique,
@@ -352,6 +354,7 @@ end
                                              v_a, v_b, pos_diff, distance,
                                              grad_kernel, correction)
     delta_v_a = delta_v(system, particle)
+    v_ba = sun_velocity_difference(v_neighbor_system, neighbor_system, neighbor, v_a, v_b)
     # For the Sun et al. (2019) trajectory v + w, w = δv, the extra acceleration is
     # div(v ⊗ w) - v div(w) = (w ⋅ ∇)v. With G = ∇_a W_ab and V_b = m_b/ρ_b,
     # the former TrixiParticles pair term discretized the two divergences separately:
@@ -359,7 +362,11 @@ end
     # For uniform v this sums to 2v_a (w_a ⋅ Σ_b V_b G), not necessarily zero on an
     # irregular stencil. Apply the product rule first: velocity differences vanish for
     # uniform flow, and w_a differentiates along particle a's own trajectory.
-    return dv_particle + (div_fast(m_b, rho_b) * dot(delta_v_a, grad_kernel)) * (v_b - v_a)
+    #
+    # Since this is one of the most performance critical functions, using fast divisions
+    # here gives a significant speedup on GPUs.
+    # See the docs page "Development" for more details on `div_fast`.
+    return dv_particle + (div_fast(m_b, rho_b) * dot(delta_v_a, grad_kernel)) * v_ba
 end
 
 # `ParticleShiftingTechnique{<:Any, <:Any, true}` means `modify_continuity_equation=true`
@@ -370,14 +377,10 @@ end
                                                                system, neighbor_system,
                                                                particle, neighbor,
                                                                rho_a, rho_b)
-    delta_v_a = delta_v(system, particle)
-    delta_v_b = delta_v(neighbor_system, neighbor)
-    delta_v_diff = delta_v_a - delta_v_b
-
-    shifting_term = second_continuity_equation_term(delta_v_diff,
-                                                    shifting.second_continuity_equation_term,
-                                                    delta_v_a, delta_v_b, rho_a, rho_b)
-    return v_diff + shifting_term
+    return sun_continuity_velocity_difference(v_diff,
+                                              shifting.second_continuity_equation_term,
+                                              system, neighbor_system, particle, neighbor,
+                                              rho_a, rho_b)
 end
 
 """
@@ -391,24 +394,30 @@ See [the derivation of the transport terms](@ref sun_field_transport).
 """
 struct ContinuityEquationTermSun2019 end
 
-@propagate_inbounds function second_continuity_equation_term(v_diff,
-                                                             ::ContinuityEquationTermSun2019,
-                                                             delta_v_a, delta_v_b,
-                                                             rho_a, rho_b)
+@propagate_inbounds function sun_continuity_velocity_difference(v_diff,
+                                                                ::ContinuityEquationTermSun2019,
+                                                                system, neighbor_system,
+                                                                particle, neighbor, rho_a,
+                                                                rho_b)
     # Shifted continuity: -ρ div(v + w) + div(ρ w) = -ρ div(v) + w ⋅ ∇ρ, w = δv.
     # In the former split stencil, the shift inside the continuity sum was
     #   (w_a - w_b) + (ρ_a w_a + ρ_b w_b)/ρ_a = 2w_a + (ρ_b - ρ_a)w_b/ρ_a.
-    # Dropping 2w_a gave `div_fast(rho_b - rho_a, rho_a) * delta_v_b`: uniform density
-    # is preserved, but w_b is the neighbor's shift. Use w_a to transport density along
-    # the same trajectory as EDAC pressure. The caller multiplies by ρ_a (m_b/ρ_b)
-    # and dots with ∇_a W_ab, hence the division by ρ_a below.
-    # This gives dp/dt = c² dρ/dt for undamped EDAC with p = c²ρ + const on the stencil.
-    return div_fast(rho_b - rho_a, rho_a) * delta_v_a
+    # Dropping 2w_a preserves uniform density, but still uses the neighbor's shift w_b.
+    # Use w_a to transport density along the same trajectory as EDAC pressure. The caller
+    # multiplies by ρ_a (m_b/ρ_b) and dots with ∇_a W_ab, hence the division by ρ_a below.
+    # For undamped EDAC with p = c²ρ + const on the stencil, this gives dp/dt = c² dρ/dt.
+    #
+    # Since this is one of the most performance critical functions, using fast divisions
+    # here gives a significant speedup on GPUs.
+    # See the docs page "Development" for more details on `div_fast`.
+    return v_diff + div_fast(rho_b - rho_a, rho_a) * delta_v(system, particle)
 end
 
-@inline function second_continuity_equation_term(v_diff, second_continuity_equation_term,
-                                                 delta_v_a, delta_v_b, rho_a, rho_b)
-    return v_diff
+@propagate_inbounds function sun_continuity_velocity_difference(v_diff, ::Nothing, system,
+                                                                neighbor_system, particle,
+                                                                neighbor, rho_a, rho_b)
+    # Without the density flux, compression uses the difference of transport velocities.
+    return v_diff + (delta_v(system, particle) - delta_v(neighbor_system, neighbor))
 end
 
 # `ParticleShiftingTechnique{<:Any, true}` means `update_everystage=true`
@@ -493,12 +502,18 @@ end
             kernel = smoothing_kernel(system, distance, particle)
             grad_kernel = smoothing_kernel_grad(system, pos_diff, distance, particle)
 
-            # Bulk Sun velocity: -2h U Σ_b V_b B_ab ∇_a W_ab, B_ab = 1 + 0.2(W_ab/Wdx)^4
-            # (Adepu & Ramachandran, Sec. 3.3.1). Here we use the configured speed v_max_
-            # and replace Δt U/h by Δt v_max_/(2Δx) in the displacement. At equal density
-            # and speed this scales the shift by h/(2Δx). This empirical choice regularized
-            # particle layouts across the h/Δx ratios tested in TrixiParticles.jl PR #834;
-            # it is independent of the change of trajectory in the field equations.
+            # Eq. 7 in Sun et al. (2017). R = 0.2 and n = 4 according to p. 29 below Eq. 9.
+            # Bulk Sun velocity: -2h U Σ_b V_b B_ab ∇_a W_ab, B_ab = 1 + R(W_ab/Wdx)^n
+            # (Adepu & Ramachandran, Sec. 3.3.1). Sun et al. write CFL * Ma = Δt U/h
+            # (p. 29, just above Eq. 9). With this normalization the amount of shifting
+            # varied too much when changing h relative to the particle spacing.
+            # We use Δt v_max_/(2Δx) instead: at equal densities and speed this scales
+            # the bulk shift by h/(2Δx). The displacement prefactor scales as Δt h²/Δx:
+            # quadratically with h at fixed Δx, linearly with spacing at fixed h/Δx,
+            # and linearly with the time step (the time integration supplies Δt).
+            # This empirical choice worked for both small and large smoothing-length
+            # factors; see https://github.com/trixi-framework/TrixiParticles.jl/pull/834.
+            # It is independent of the change of trajectory in the field equations.
             delta_v_ = -v_max_ * (2 * h)^2 / (2 * dx) * (1 + (kernel / Wdx)^4 * 2 / 10) *
                        m_b / (rho_a + rho_b) * grad_kernel
 
