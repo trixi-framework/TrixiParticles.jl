@@ -19,7 +19,9 @@ function interact!(dv, v_particle_system, u_particle_system,
         p_a = @inbounds current_pressure(v_particle_system, particle_system, particle)
         m_a = @inbounds hydrodynamic_mass(particle_system, particle)
 
-        # Reduce all three equations locally before adding them to the shared RHS.
+        # The former pair loop added each neighbor's rates directly to dv. Summing them
+        # locally avoids repeated writes to the same particle. The final writes still
+        # use += because other neighbor systems may already have contributed to dv.
         init = (zero(v_a), zero(p_a), zero(rho_a))
         acceleration, dp,
         drho = @inbounds mapreduce_neighbor((x, y) -> map(+, x, y), system_coords,
@@ -146,34 +148,34 @@ end
                                     particle, neighbor, pos_diff, distance, sound_speed,
                                     m_a, m_b,
                                     p_a, p_b, rho_a, rho_b, nu_edac)
+    # Ramachandran & Puri (2019), Eq. (7), use V_a = 1/Σ_b W_ab in the damping term.
+    # Use m_a/ρ_a so its volume is consistent with the system's density calculator.
+    # The two agree for equal masses and uncorrected summation density: ρ_a = m_a Σ_b W_ab.
     volume_a = m_a / rho_a
     volume_b = m_b / rho_b
     volume_term = (volume_a^2 + volume_b^2) / m_a
 
-    # EDAC pressure evolution
     pressure_diff = p_a - p_b
 
-    # This is basically the continuity equation times `sound_speed^2`
+    # Standard EDAC (Ramachandran & Puri, Eqs. (2), (10)) evolves the material rate
+    # D_v p = -ρ c² div(v) + ν_EDAC ∇²p. Keep v_diff = v_a - v_b here: using v + δv
+    # for compression would introduce -ρ c² div(δv) even in a fluid at rest.
     artificial_eos = rho_a * sound_speed^2 * volume_b * dot(v_diff, grad_kernel)
 
-    # The two dynamic diffusivities share ν_EDAC. Factor it out of their harmonic
-    # mean so that switching off pressure diffusion gives zero rather than 0/0.
+    # The original harmonic mean is η̃ = 2η_aη_b/(η_a + η_b), η_i = ρ_i ν_EDAC (Eq. (9)).
+    # Both sides of this pair use the same ν_EDAC, so η̃ = 2ν_EDAC ρ_aρ_b/(ρ_a + ρ_b).
+    # For positive densities this has the same value when ν_EDAC > 0 and gives the
+    # continuous limit zero at alpha=0, where evaluating the original mean gives 0/0.
     smoothing_length_average = (smoothing_length(particle_system, particle) +
                                 smoothing_length(neighbor_system, neighbor)) / 2
     tmp = (2 * nu_edac * rho_a * rho_b) /
           ((rho_a + rho_b) * (distance^2 + smoothing_length_average^2 / 100))
 
-    # This formulation was introduced by Hu and Adams (2006). https://doi.org/10.1016/j.jcp.2005.09.001
-    # They argued that the formulation is more flexible because of the possibility to formulate
-    # different inter-particle averages or to assume different inter-particle distributions.
-    # Ramachandran (2019) and Adami (2012) use this formulation also for the pressure acceleration.
-    #
-    # TODO: Is there a better formulation to discretize the Laplace operator?
-    # Because when using this formulation for the pressure acceleration, it is not
-    # energy conserving.
-    # See issue: https://github.com/trixi-framework/TrixiParticles.jl/issues/394
-    #
-    # This is similar to density diffusion in WCSPH
+    # Eq. (10) uses the Hu–Adams volume weighting (doi:10.1016/j.jcp.2005.09.001).
+    # With a decreasing radial kernel, ∇_a W_ab ⋅ (r_a - r_b) ≤ 0, so a lower-pressure
+    # neighbor reduces p_a. This sign check assumes an uncorrected radial gradient.
+    # For the conservation properties of the related pressure force, see
+    # https://github.com/trixi-framework/TrixiParticles.jl/issues/394.
     damping_term = volume_term * tmp * pressure_diff * dot(grad_kernel, pos_diff)
 
     transport = edac_pressure_transport(shifting_technique(particle_system),
@@ -182,10 +184,14 @@ end
     return artificial_eos + damping_term + transport
 end
 
+# No shift, a position-only Sun callback, and Adami TVF retain the baseline pressure RHS.
 @inline edac_pressure_transport(shifting, system, particle, dp, volume_b, grad) = zero(dp)
 
-# Along the integrated Sun trajectory, D_(v+δv)p = D_v p + δv⋅∇p.
-# dp is p_a - p_b, hence the minus sign in the difference gradient.
+# The original pressure update was `artificial_eos + damping_term`, a rate along v.
+# With integrated Sun shifting the sampled value is p(r_a(t), t), with dr_a/dt = v_a + δv_a.
+# Thus D_(v+δv)p = D_v p + δv_a ⋅ ∇p (cf. Adepu & Ramachandran, Sec. 3.1).
+# The difference gradient uses p_b - p_a, whereas dp is p_a - p_b. The minus sign makes
+# the sampled pressure rise for a shift up the gradient; a constant pressure cancels pairwise.
 @inline function edac_pressure_transport(shifting::ParticleShiftingTechnique{true}, system,
                                          particle, dp, volume_b, grad)
     return -volume_b * dp * dot(delta_v(system, shifting, particle), grad)

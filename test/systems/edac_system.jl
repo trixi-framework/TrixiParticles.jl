@@ -24,6 +24,56 @@
             @test rhs[3, 1] ≈ 0.3*0.5
         end
     end
+
+    @trixi_testset "Affine fields transported by a spatially varying Sun shift" begin
+        TP = TrixiParticles
+        n = 16
+        dx = 1 / n
+        h = 2dx
+        c = 10.0
+        coordinates = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0).coordinates
+        coordinates .+= 0.4dx .* (rand(Random.MersenneTwister(319), 2, n^2) .- 0.5)
+        grad_rho = SVector(0.35, -0.27)
+        grad_v = [0.6 0.2; -0.3 0.4]
+        density = x -> 1 + dot(grad_rho, x)
+        ic = InitialCondition(; coordinates, particle_spacing=dx, density,
+                              velocity=x -> grad_v * x,
+                              pressure=x -> 4 + c^2 * (density(x) - 1))
+        system = EntropicallyDampedSPHSystem(ic; density_calculator=ContinuityDensity(),
+                                             smoothing_kernel=WendlandC6Kernel{2}(),
+                                             smoothing_length=h, sound_speed=c, alpha=0.0,
+                                             shifting_technique=ConsistentShiftingSun2019(),
+                                             correction=GradientCorrection(),
+                                             pressure_acceleration=nothing)
+        box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[1.0, 1.0])
+        semi = Semidiscretization(system; parallelization_backend=SerialBackend(),
+                                  neighborhood_search=GridNeighborhoodSearch{2}(periodic_box=box))
+        ode = semidiscretize(semi, (0.0, 1.0); reset_threads=false)
+        v, u = ode.u0.x
+        dv = similar(v)
+        TP.kick!(dv, v, u, ode.p, 0.0)
+
+        # On stencils that don't cross a periodic seam, the corrected difference
+        # gradient reproduces the prescribed affine fields exactly.
+        interior = findall(x -> all(z -> 2h < z < 1 - 2h, x), eachcol(coordinates))
+        shift = system.cache.delta_v[:, interior]
+        @test maximum(shift[1, :]) - minimum(shift[1, :]) > 0.01
+        GC.@preserve dv v begin
+            rhs = TP.wrap_v(dv, system, semi)
+            drho = TP.current_density(rhs, system)
+            dp = TP.current_pressure(rhs, system)
+            @test maximum(abs, dp / c^2 - drho) < 1e-12 # holds even across periodic seams
+            expected = -ic.density[interior] * tr(grad_v) + shift' * grad_rho
+            @test maximum(abs, drho[interior] - expected) < 1e-12
+
+            # At constant zero pressure only the trajectory contribution to dv remains.
+            fill!(TP.current_pressure(TP.wrap_v(v, system, semi), system), 0.0)
+            TP.kick!(dv, v, u, ode.p, 0.0)
+            acceleration = TP.current_velocity(rhs, system)[:, interior]
+            @test maximum(abs, acceleration - grad_v * shift) < 1e-12
+        end
+    end
+
     @trixi_testset "Undamped pressure evolution" begin
         # For a linear EOS the undamped pressure derivative on a pair must equal
         # c² times its physical-velocity continuity contribution, even when p_a ≠ p_b.

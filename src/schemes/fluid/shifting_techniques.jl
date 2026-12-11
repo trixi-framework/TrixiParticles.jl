@@ -66,10 +66,11 @@ end
                               momentum_equation_term=MomentumEquationTermSun2019(),
                               v_max_factor=1, sound_speed_factor=0)
 
-Particle Shifting Technique by [Sun et al. (2017)](@cite Sun2017)
-and [Sun et al. (2019)](@cite Sun2019).
-The keyword arguments allow to choose between the original methods from the two papers
-and variants in between.
+Particle shifting based on [Sun et al. (2017)](@cite Sun2017)
+and [Sun et al. (2019)](@cite Sun2019). The keyword arguments select a position
+correction or an integrated shifting velocity. See the [shift normalization](@ref sun_shift_velocity)
+and the [derivation of the discrete transport terms](@ref sun_field_transport) for the
+differences from the published schemes.
 
 The default values of the keyword arguments provide the version of shifting
 that we recommend based on our experiments.
@@ -83,11 +84,10 @@ We provide the following convenience constructors for common variants of the met
     Shifting is applied as a position correction in a callback after each time step.
     No additional terms are added to the momentum or continuity equations.
 - [`ConsistentShiftingSun2019()`](@ref):
-    Consistent Particle Shifting Technique by [Sun et al. (2019)](@cite Sun2019).
+    Advective discretization of the shifted equations of [Sun et al. (2019)](@cite Sun2019).
     Shifting is applied with a shifting velocity in each stage of the time integration.
-    Additional terms account for transport by the shifting velocity in the momentum
-    and continuity equations. The density transport term preserves uniform density
-    on irregular particle sets.
+    The momentum and continuity equations use difference gradients to transport
+    velocity and density along each particle's shifted trajectory.
 
 # Keywords
 - `integrate_shifting_velocity`: If `true`, the shifting is applied in each stage of the
@@ -104,19 +104,18 @@ We provide the following convenience constructors for common variants of the met
                                 `update_everystage=false` reduces the computational cost,
                                 but may reduce the stability of the scheme and require
                                 a smaller time step.
-- `modify_continuity_equation`: If `true`, the continuity equation is modified to be based
-                                on the transport velocity instead of the physical velocity.
-                                Using transport velocity without the second continuity term
-                                can be unstable at solid walls.
+- `modify_continuity_equation`: If `true`, account for shifting in the continuity equation.
+                                With `second_continuity_equation_term=nothing`, only the
+                                divergence of the transport velocity is used, which can
+                                be unstable at solid walls.
                                 This requires `integrate_shifting_velocity=true`.
                                 It only affects [`ContinuityDensity`](@ref). With
                                 [`SummationDensity`](@ref), density is recomputed from the
                                 shifted particle positions.
-- `second_continuity_equation_term`: Additional term to be added to the
-                                continuity equation to solve the stability problems with
-                                the modified continuity equation at solid wall boundaries.
+- `second_continuity_equation_term`: With [`ContinuityEquationTermSun2019`](@ref), use
+                                physical-velocity compression plus advection of density
+                                by the particle's shifting velocity.
                                 This requires `modify_continuity_equation=true`.
-                                See [`ContinuityEquationTermSun2019`](@ref).
 - `momentum_equation_term`:     Additional term to be added to the momentum equation
                                 to account for the shifting velocity.
                                 This requires `integrate_shifting_velocity=true`.
@@ -209,7 +208,8 @@ end
 """
     ParticleShiftingTechniqueSun2017(; kwargs...)
 
-Particle Shifting Technique by [Sun et al. (2017)](@cite Sun2017).
+Position shifting based on [Sun et al. (2017)](@cite Sun2017), using the
+[spacing-dependent normalization](@ref sun_shift_velocity).
 Following the original paper, the callback is applied in every time step and not
 in every stage of a multi-stage time integration method to reduce the computational cost.
 
@@ -257,7 +257,9 @@ end
 """
     ConsistentShiftingSun2019(; sound_speed_factor=0.1f0, kwargs...)
 
-Consistent Particle Shifting Technique by [Sun et al. (2019)](@cite Sun2019).
+Integrated shifting based on the quasi-Lagrangian equations of [Sun et al. (2019)](@cite Sun2019).
+TrixiParticles.jl discretizes advection by the local shift times a difference gradient.
+See [the stencil comparison and its conservation properties](@ref sun_field_transport).
 
 This is a convenience constructor for:
 ```jldoctest; output = false
@@ -322,9 +324,10 @@ end
 """
     MomentumEquationTermSun2019()
 
-A term by [Sun et al. (2019)](@cite Sun2019) to be added to the momentum equation.
+Account for the shifted trajectory in the momentum equation of [Sun et al. (2019)](@cite Sun2019).
+The advective form uses velocity differences, so shifting cannot accelerate a uniform flow.
 
-See [`ParticleShiftingTechnique`](@ref).
+See [the derivation of the transport terms](@ref sun_field_transport).
 """
 struct MomentumEquationTermSun2019 end
 
@@ -349,18 +352,14 @@ end
                                              v_a, v_b, pos_diff, distance,
                                              grad_kernel, correction)
     delta_v_a = delta_v(system, particle)
-    delta_v_b = delta_v(neighbor_system, neighbor)
-
-    tensor_product = v_a * delta_v_a' + v_b * delta_v_b'
-
-    # Since this is one of the most performance critical functions, using fast divisions
-    # here gives a significant speedup on GPUs.
-    # See the docs page "Development" for more details on `div_fast`.
-    dv_particle += div_fast(m_b, rho_b) *
-                   (tensor_product * grad_kernel +
-                    v_a * dot(delta_v_a - delta_v_b, grad_kernel))
-
-    return dv_particle
+    # For the Sun et al. (2019) trajectory v + w, w = δv, the extra acceleration is
+    # div(v ⊗ w) - v div(w) = (w ⋅ ∇)v. With G = ∇_a W_ab and V_b = m_b/ρ_b,
+    # the former TrixiParticles pair term discretized the two divergences separately:
+    #   V_b [(v_a ⊗ w_a + v_b ⊗ w_b) G + v_a ((w_a - w_b) ⋅ G)].
+    # For uniform v this sums to 2v_a (w_a ⋅ Σ_b V_b G), not necessarily zero on an
+    # irregular stencil. Apply the product rule first: velocity differences vanish for
+    # uniform flow, and w_a differentiates along particle a's own trajectory.
+    return dv_particle + (div_fast(m_b, rho_b) * dot(delta_v_a, grad_kernel)) * (v_b - v_a)
 end
 
 # `ParticleShiftingTechnique{<:Any, <:Any, true}` means `modify_continuity_equation=true`
@@ -384,11 +383,11 @@ end
 """
     ContinuityEquationTermSun2019()
 
-A second term by [Sun et al. (2019)](@cite Sun2019) to be added to the continuity equation.
-The combined shifting terms use density differences so that shifting alone cannot change
-a spatially constant density, even when the discrete kernel gradients do not sum to zero.
+Account for the density flux in the shifted continuity equation of [Sun et al. (2019)](@cite Sun2019).
+The combined shifting terms are discretized in advective form, using density differences
+and the shifting velocity of the particle whose density is being evolved.
 
-See [`ParticleShiftingTechnique`](@ref).
+See [the derivation of the transport terms](@ref sun_field_transport).
 """
 struct ContinuityEquationTermSun2019 end
 
@@ -396,11 +395,15 @@ struct ContinuityEquationTermSun2019 end
                                                              ::ContinuityEquationTermSun2019,
                                                              delta_v_a, delta_v_b,
                                                              rho_a, rho_b)
-    # Combining transport divergence and mass flux gives
-    # (δv_a - δv_b) + (ρ_a δv_a + ρ_b δv_b)/ρ_a = 2δv_a + (ρ_b - ρ_a)δv_b/ρ_a.
-    # The first term multiplies the discrete gradient of a constant. Remove it
-    # analytically instead of relying on Σ_b V_b ∇W_ab = 0 on a deformed stencil.
-    return div_fast(rho_b - rho_a, rho_a) * delta_v_b
+    # Shifted continuity: -ρ div(v + w) + div(ρ w) = -ρ div(v) + w ⋅ ∇ρ, w = δv.
+    # In the former split stencil, the shift inside the continuity sum was
+    #   (w_a - w_b) + (ρ_a w_a + ρ_b w_b)/ρ_a = 2w_a + (ρ_b - ρ_a)w_b/ρ_a.
+    # Dropping 2w_a gave `div_fast(rho_b - rho_a, rho_a) * delta_v_b`: uniform density
+    # is preserved, but w_b is the neighbor's shift. Use w_a to transport density along
+    # the same trajectory as EDAC pressure. The caller multiplies by ρ_a (m_b/ρ_b)
+    # and dots with ∇_a W_ab, hence the division by ρ_a below.
+    # This gives dp/dt = c² dρ/dt for undamped EDAC with p = c²ρ + const on the stencil.
+    return div_fast(rho_b - rho_a, rho_a) * delta_v_a
 end
 
 @inline function second_continuity_equation_term(v_diff, second_continuity_equation_term,
@@ -490,17 +493,12 @@ end
             kernel = smoothing_kernel(system, distance, particle)
             grad_kernel = smoothing_kernel_grad(system, pos_diff, distance, particle)
 
-            # Eq. 7 in Sun et al. (2017). R = 0.2 and n = 4 according to p. 29 below Eq. 9.
-            # According to the paper, CFL * Ma can be rewritten as Δt * v_max / h
-            # (see p. 29, right above Eq. 9), but this does not yield the same amount
-            # of shifting when scaling h.
-            # When setting CFL * Ma = Δt * v_max / (2 * Δx), PST works as expected
-            # for both small and large smoothing length factors.
-            # We need to scale
-            # - quadratically with the smoothing length,
-            # - linearly with the particle spacing,
-            # - linearly with the time step.
-            # See https://github.com/trixi-framework/TrixiParticles.jl/pull/834.
+            # Bulk Sun velocity: -2h U Σ_b V_b B_ab ∇_a W_ab, B_ab = 1 + 0.2(W_ab/Wdx)^4
+            # (Adepu & Ramachandran, Sec. 3.3.1). Here we use the configured speed v_max_
+            # and replace Δt U/h by Δt v_max_/(2Δx) in the displacement. At equal density
+            # and speed this scales the shift by h/(2Δx). This empirical choice regularized
+            # particle layouts across the h/Δx ratios tested in TrixiParticles.jl PR #834;
+            # it is independent of the change of trajectory in the field equations.
             delta_v_ = -v_max_ * (2 * h)^2 / (2 * dx) * (1 + (kernel / Wdx)^4 * 2 / 10) *
                        m_b / (rho_a + rho_b) * grad_kernel
 

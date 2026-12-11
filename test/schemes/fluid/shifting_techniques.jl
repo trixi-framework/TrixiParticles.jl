@@ -1,9 +1,9 @@
 @testset verbose=true "Shifting Techniques" begin
-    @trixi_testset "Sun shifting transports density on a perturbed periodic lattice" begin
+    @trixi_testset "Sun shifting preserves uniform flow on a perturbed periodic lattice" begin
         TP = TrixiParticles
         n = 16
         dx = 1 / n
-        ic = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0,
+        ic = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0, velocity=(1.0, -0.5),
                               pressure=x -> sinpi(2*x[1]))
         ic.coordinates .+= 0.4dx .* (rand(Random.MersenneTwister(2026), 2, n^2) .- 0.5)
         box = PeriodicBox(min_corner=[0.0, 0.0], max_corner=[1.0, 1.0])
@@ -29,13 +29,18 @@
             if !(correction isa MixedKernelGradientCorrection)
                 @test norm(system.cache.delta_v) / n > 0.01 # particles actually shift
             end
-            GC.@preserve dv begin
+            GC.@preserve dv v begin
                 rhs = TP.wrap_v(dv, system, semi)
                 @test maximum(abs, TP.current_density(rhs, system)) < 1e-12
                 if solver == :edac
                     # Pressure diffusion is active even though uniform density is preserved.
                     @test maximum(abs, TP.current_pressure(rhs, system)) > 1e-3
+
+                    # Switch off the physical pressure force for the uniform-flow check.
+                    fill!(TP.current_pressure(TP.wrap_v(v, system, semi), system), 0.0)
+                    TP.kick!(dv, v, u, ode.p, 0.0)
                 end
+                @test iszero(TP.current_velocity(rhs, system))
             end
         end
 

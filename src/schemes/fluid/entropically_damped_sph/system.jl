@@ -20,7 +20,7 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 
 # Keywords
 - `sound_speed`:                Speed of sound.
-- `alpha`:                      Pressure diffusivity coefficient (`ν_EDAC = α h c / 8`);
+- `alpha`:                      Dimensionless pressure diffusivity coefficient (`ν_EDAC = α h c / 8`);
                                 set to zero to disable pressure diffusion.
 - `smoothing_kernel`:           Smoothing kernel to be used for this system.
                                 See [Smoothing Kernels](@ref smoothing_kernel).
@@ -35,7 +35,9 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 - `density_calculator`:         [Density calculator](@ref density_calculator) (default: [`SummationDensity`](@ref))
 - `shifting_technique`:         [Shifting technique](@ref shifting) or [transport velocity
                                 formulation](@ref transport_velocity_formulation) to use
-                                with this system. Default is no shifting.
+                                with this system. Integrated Sun shifting adds
+                                [pressure transport along the particle trajectory](@ref edac_sun_transport).
+                                Default is no shifting.
 - `average_pressure_reduction`: Whether to subtract the average pressure of neighboring particles
                                 from the local pressure (default: `true` when using shifting, `false` otherwise).
 - `buffer_size`:                Number of buffer particles.
@@ -141,6 +143,9 @@ function EntropicallyDampedSPHSystem(initial_condition; smoothing_kernel, smooth
 
     avg_pressure_reduction = Val(average_pressure_reduction)
 
+    # Ramachandran & Puri (2019), Eq. (18): replace the physical kinematic viscosity in
+    # the pressure equation by α h c_s/8 to tune pressure damping independently of viscosity
+    # in the momentum equation. α = 0 switches off only this pressure diffusion.
     nu_edac = (alpha * smoothing_length * sound_speed) / 8
 
     cache = (; create_cache_density(initial_condition, density_calculator)...,
