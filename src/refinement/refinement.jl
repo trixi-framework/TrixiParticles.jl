@@ -81,8 +81,9 @@ A larger `max_points_per_cell` passed to the cell list is kept.
 
 !!! warning "Experimental Implementation"
     This is an experimental feature and may change in any future releases.
-    It is only implemented in 2D. A 3D simulation, corrections and `restart_with` are
-    rejected with particle refinement.
+    It is only implemented in 2D. A 3D simulation, corrections and `restart_with!` are
+    rejected with particle refinement. A simulation with particle refinement can be restarted
+    from its VTK files with `restart_with` in [`semidiscretize`](@ref).
 """
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             smoothing_length_factor=6 // 5, reference_density,
@@ -531,9 +532,42 @@ function create_cache_refinement(initial_condition, refinement)
     pressure_correction = zeros(ELTYPE, n_particles)
     density_correction = zeros(ELTYPE, n_particles)
 
+    # Whether the initial condition still has to be graded by `refinement_startup!`.
+    # `semidiscretize` sets this to `false` when restarting from a graded distribution
+    # (see `restore_previous_state!`).
+    needs_startup = Ref(true)
+
     return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner,
             merge_pair, shift, total_shift, relative_shift, velocity_correction,
-            pressure_correction, density_correction)
+            pressure_correction, density_correction, needs_startup)
+end
+
+# Whether any system of `semi` needs the startup rounds of `refinement_startup!`
+function any_needs_refinement_startup(semi)
+    needs_startup = false
+    foreach_system(semi) do system
+        needs_startup |= needs_refinement_startup(system)
+    end
+
+    return needs_startup
+end
+
+@inline needs_refinement_startup(system) = false
+
+@inline function needs_refinement_startup(system::AbstractFluidSystem)
+    isnothing(get_refinement(system)) && return false
+
+    return system.cache.needs_startup[]
+end
+
+@inline set_needs_refinement_startup!(system, needs_startup) = system
+
+@inline function set_needs_refinement_startup!(system::AbstractFluidSystem, needs_startup)
+    isnothing(get_refinement(system)) && return system
+
+    system.cache.needs_startup[] = needs_startup
+
+    return system
 end
 
 resize_cache_refinement!(cache, ::Nothing, system, n, spacing) = cache

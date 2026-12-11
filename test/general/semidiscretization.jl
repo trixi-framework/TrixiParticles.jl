@@ -317,7 +317,7 @@
                                                                      boundary_system)
         end
 
-        @testset verbose=true "Argument Error with `restart_with` and refinement" begin
+        @testset verbose=true "Restart Files are Checked Before Reading" begin
             ic = RectangularShape(0.1, (6, 6), (0.0, 0.0), density=1000.0)
             state_equation = StateEquationCole(sound_speed=10.0, reference_density=1000.0,
                                                exponent=7)
@@ -331,13 +331,19 @@
                                                        particle_refinement=refinement)
             semi = Semidiscretization(fluid_system)
 
-            error_str = "`restart_with` is not supported with particle refinement " *
-                        "because the particle masses and smoothing lengths cannot be " *
-                        "restored from VTK files"
+            # A system with refinement reads the restart files to be resized,
+            # so the files are checked before
+            error_str = "Filename 'fluid.vtu' for system 1 does not contain expected " *
+                        "name 'fluid_1'. Expected a VTK file for system of type " *
+                        "WeaklyCompressibleSPHSystem."
             @test_throws ArgumentError(error_str) semidiscretize(semi, (0.0, 1.0);
                                                                  restart_with="fluid.vtu")
+
+            error_str = "number of systems in `semi` does not match number of restart " *
+                        "files provided in `restart_with`"
             @test_throws ArgumentError(error_str) semidiscretize(semi, (0.0, 1.0);
-                                                                 restart_with=("fluid.vtu",))
+                                                                 restart_with=("fluid_1.vtu",
+                                                                               "fluid_2.vtu"))
         end
     end
 

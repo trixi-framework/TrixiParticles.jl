@@ -296,6 +296,13 @@ Create an `ODEProblem` from the semidiscretization with the specified `tspan`.
     with the timestamp read from the VTK files. If the provided `tspan[1]` does not match the
     restart time, it is adjusted and an info message is logged. Timestamps in multiple files
     must match.
+    Systems with [`ParticleRefinement`](@ref) can be restarted from files written by a
+    simulation with particle refinement, which contain the masses, smoothing lengths and
+    target spacings of the particles. Such a system is resized when the files contain more
+    particles than it can hold, and the [`ParticleRefinementCallback`](@ref) skips its
+    startup rounds, since the particles are already graded.
+    Callbacks that count time steps, such as the `ParticleRefinementCallback` with
+    `interval`, start counting again at the restart.
 
 # Returns
 A `DynamicalODEProblem` (see [the OrdinaryDiffEq.jl docs](https://docs.sciml.ai/DiffEqDocs/stable/types/dynamical_types/))
@@ -320,13 +327,6 @@ u0: ([...], [...]) *this line is ignored by filter*
 """
 function semidiscretize(semi, tspan; reset_threads=true, restart_with=nothing)
     (; systems) = semi
-
-    if !isnothing(restart_with) &&
-       any(system -> !isnothing(get_refinement(system)), systems)
-        throw(ArgumentError("`restart_with` is not supported with particle refinement " *
-                            "because the particle masses and smoothing lengths cannot be " *
-                            "restored from VTK files"))
-    end
 
     if restart_with isa String
         restart_with = (restart_with,)
@@ -357,6 +357,12 @@ function semidiscretize(semi, tspan; reset_threads=true, restart_with=nothing)
     if reset_threads
         Polyester.reset_threads!()
     end
+
+    # Check the restart files before they are read.
+    # Systems with particle refinement can have more particles in the restart files
+    # than they were created with, so they are resized before the allocation.
+    check_restart_files(semi, restart_with)
+    resize_systems_for_restart!(semi, restart_with)
 
     sizes_u = (u_nvariables(system) * n_integrated_particles(system) for system in systems)
     sizes_v = (v_nvariables(system) * n_integrated_particles(system) for system in systems)
@@ -434,6 +440,9 @@ function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Nothing)
     foreach_system_wrapped(semi, v0_ode, u0_ode) do system, v0_system, u0_system
         write_u0!(u0_system, system)
         write_v0!(v0_system, system)
+
+        # The initial condition is graded by the startup of the refinement callback
+        set_needs_refinement_startup!(system, true)
     end
 end
 
@@ -473,6 +482,12 @@ function restart_with!(semi, sol; reset_threads=true)
     # https://github.com/JuliaSIMD/Polyester.jl/issues/30
     if reset_threads
         Polyester.reset_threads!()
+    end
+
+    if any(system -> !isnothing(get_refinement(system)), semi.systems)
+        throw(ArgumentError("`restart_with!` is not supported with particle refinement. " *
+                            "Restart from the VTK files of the simulation with " *
+                            "`semidiscretize(semi, tspan; restart_with)` instead."))
     end
 
     initialize_neighborhood_searches!(semi)

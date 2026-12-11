@@ -824,6 +824,13 @@ function restore_previous_state!(system::OpenBoundarySystem, file)
     values = vtk2trixi(file; create_initial_condition=false)
     system.boundary_zone_indices[each_integrated_particle(system)] .= values.zone_id
 
+    # With a fluid with particle refinement, the particles carry the masses and smoothing
+    # lengths of the fluid particles that entered the boundary zones
+    if has_variable_smoothing_length(system)
+        check_refinement_restart_data(values, (:mass, :smoothing_length), file)
+        restore_masses_and_smoothing_lengths!(system, values)
+    end
+
     if any(pm -> isa(pm, AbstractPressureModel), system.cache.pressure_reference_values)
         for (i, pressure_model) in enumerate(system.cache.pressure_reference_values)
             if pressure_model isa AbstractPressureModel

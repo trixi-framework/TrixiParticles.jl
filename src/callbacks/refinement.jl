@@ -13,6 +13,9 @@ Without this callback, the systems are not refined.
 
 Before the time integration starts, the callback builds the graded particle distribution
 by applying `n_startup_rounds` refinement rounds to all systems with refinement.
+When the simulation is restarted from files written by a simulation with refinement
+(see `restart_with` in [`semidiscretize`](@ref)), the particles are already graded and
+these rounds are skipped.
 Refinement can add particles to a system, in which case the integrator is resized.
 Therefore, every fluid system with a `ParticleRefinement` needs a `buffer_size`.
 
@@ -85,6 +88,9 @@ end
 function initial_refinement!(cb::ParticleRefinementCallback, u, t, integrator)
     semi = integrator.p.semi
     check_refinement_buffers(semi)
+
+    # After a restart, the particles are already graded and the startup is skipped
+    any_needs_refinement_startup(semi) || return integrator
 
     n_rounds = cb.n_startup_rounds
     if isnothing(n_rounds)

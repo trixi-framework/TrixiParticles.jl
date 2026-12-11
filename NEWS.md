@@ -34,6 +34,9 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   - Refinement works together with an `OpenBoundarySystem` (#1390).
   - Refinement runs on GPUs. The function of a `SolutionRefinementCriterion` is called as
     `target_spacing(system, particle, v, u)`, without `semi` (#TODO).
+  - Simulations with refinement can be restarted from their VTK files with `restart_with`
+    in `semidiscretize`. The VTK files of systems with refinement contain the masses,
+    smoothing lengths and target spacings of the particles (#TODO).
 
 ## Version 0.5.4
 
