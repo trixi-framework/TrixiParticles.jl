@@ -210,7 +210,10 @@ end
     # different inter-particle averages or to assume different inter-particle distributions.
     # Ramachandran & Puri (2019) and Adami et al. (2012) also use it for pressure acceleration.
     #
-    # TODO: Is there a better formulation to discretize the Laplace operator?
+    # Keep Eq. (10) for scalar EDAC damping: the radial stencil smooths pressure extrema
+    # in one neighbor pass. At equal mass and density, volume_term * eta_tilde = 2ν_EDAC V_b,
+    # the prefactor of the regularized Brookshaw Laplacian. On irregular stencils this
+    # does not guarantee exact curvature; see "EDAC pressure diffusion stencil" in the docs.
     # The related `inter_particle_averaged_pressure` force does not in general conserve
     # total energy. For the discussion of alternative Laplacians, see
     # https://github.com/trixi-framework/TrixiParticles.jl/issues/394

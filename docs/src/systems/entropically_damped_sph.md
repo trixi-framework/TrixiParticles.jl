@@ -82,6 +82,53 @@ pressure damps a pressure maximum. This sign check assumes the radial gradient.
     > is typically used as a proxy for the particle volume. The density of the fluids can
     > therefore be computed using the summation density approach. [Ramachandran2019](@cite)
 
+### [EDAC pressure diffusion stencil](@id edac_pressure_laplacian)
+
+EDAC evaluates the diffusion term in one neighbor pass. By default (`correction=nothing`),
+``G_{ab}`` is the radial kernel gradient. The **diffusion contribution alone** is
+```math
+L_a(p)=\sum_b k_{ab}(p_b-p_a),\qquad
+k_{ab}=\frac{V_a^2+V_b^2}{m_a}\,\tilde\eta_{ab}\,
+       \frac{-G_{ab}\cdot r_{ab}}{\|r_{ab}\|^2+0.01 h_{ab}^2}.
+```
+For positive masses and densities, nonnegative diffusivity, and a decreasing radial
+kernel, ``k_{ab}\ge0``. A constant pressure gives zero, and a local maximum cannot
+increase under this semidiscrete term. Forward Euler preserves the pressure range if
+``\Delta t\sum_b k_{ab}\le1`` for every particle. At equal mass and density the volume
+and viscosity factors reduce to ``2\nu_{\rm EDAC} V_b``: this is the regularized
+[Brookshaw](@cite Brookshaw1985) stencil, including its factor of two.
+
+There is a stronger result for a closed cloud with reciprocal neighbors, common kernel,
+smoothing length and diffusivity, and no gradient correction. Then
+``m_a k_{ab}=m_b k_{ba}``: summing each pair in both directions gives
+```math
+\sum_a m_a L_a(p)=0,\qquad
+\sum_a m_a p_a L_a(p)=-\sum_{a<b}m_a k_{ab}(p_a-p_b)^2\le0.
+```
+This is decay of a **pressure norm**, distinct from mechanical energy conservation of
+the pressure force. Target-dependent gradient corrections can break reciprocity, and
+some can also change the sign of a weight. Prescribed boundary values can contribute
+a flux to the fluid-only sum; a [`PressureMirroring`](@ref) pair instead has ``p_b=p_a``
+and contributes zero diffusion.
+
+**When pointwise accuracy matters**, let ``s_{ab}=r_b-r_a``. At an interior particle,
+Taylor expansion gives two tests for reproducing ``\nu_{\rm EDAC}\nabla^2 p``
+on affine and quadratic fields:
+```math
+\sum_b k_{ab}s_{ab}=0,\qquad
+\sum_b k_{ab}s_{ab}s_{ab}^{T}=2\nu_{\rm EDAC}I.
+```
+The pair stencil does not enforce these moments. For example, take a square lattice with
+unit spacing, masses and densities, a Wendland C2 kernel, and ``h=1.5``. Move the neighbor
+at ``(1,0)`` to ``(1.25,0)``. At the origin, the uncorrected stencil then gives
+``L(x)/\nu_{\rm EDAC}\approx-0.0497`` for the linear field ``p=x``; the exact value is zero.
+[`GradientCorrection`](@ref) fits a *first derivative*; its moment condition is not
+either of these Laplacian conditions.
+
+Two alternatives are not implemented in EDAC: [curvature reconstruction](@cite Fatehi2011)
+targets accuracy on irregular particle clouds, and an [adjoint gradient–divergence pair](@cite Biriukov2019)
+targets pressure-norm decay. See the [proposed comparison in the correction study](https://github.com/trixi-framework/TrixiParticles.jl/pull/1286#issuecomment-7621242688).
+
 ## [Pressure transport for an integrated Sun shift](@id edac_sun_transport)
 
 In the barotropic model of [Sun et al. (2019)](@cite Sun2019), pressure is obtained

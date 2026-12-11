@@ -123,6 +123,33 @@
         end
     end
 
+    @trixi_testset "EDAC pressure diffusion on a closed particle cloud" begin
+        # All pairs are within support. Unequal masses distinguish mass-weighted
+        # reciprocity from ordinary matrix symmetry. Zero velocity isolates diffusion.
+        coords = [0.0 0.1 0.05 0.24; 0.0 0.03 0.2 0.07]
+        ic = InitialCondition(; coordinates=coords, density=[1.0, 1.02, 0.98, 1.04],
+                              mass=[0.009, 0.013, 0.010, 0.015])
+        system = EntropicallyDampedSPHSystem(ic; smoothing_kernel=WendlandC2Kernel{2}(),
+                                             smoothing_length=0.15, sound_speed=10.0,
+                                             density_calculator=ContinuityDensity())
+        v = vcat(ic.velocity, ic.pressure', ic.density')
+        p = TrixiParticles.current_pressure(v, system)
+        dv = zero(v)
+        L = zeros(length(p), length(p))
+        for b in eachindex(p)
+            p[b] = 1
+            fill!(dv, 0)
+            TrixiParticles.interact!(dv, v, coords, v, coords, system, system,
+                                     DummySemidiscretization())
+            L[:, b] = TrixiParticles.current_pressure(dv, system)
+            p[b] = 0
+        end
+        @test all(L[a, b] > 0 for a in axes(L, 1), b in axes(L, 2) if a != b)
+        @test maximum(abs, sum(L; dims=2)) <= 16eps() * maximum(abs, L)
+        M = Diagonal(ic.mass)
+        @test isapprox(M * L, L' * M; rtol=16eps())
+    end
+
     @trixi_testset "Accumulation of EDAC pressure and continuity rates" begin
         TP = TrixiParticles
         dx = 0.1
