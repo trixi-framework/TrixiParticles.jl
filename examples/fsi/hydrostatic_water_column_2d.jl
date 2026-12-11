@@ -81,6 +81,10 @@ boundary_density_calculator = AdamiPressureExtrapolation()
 
 # ==========================================================================================
 # ==== Run Simulations
+fluid_density_calculator = use_edac ? SummationDensity() : ContinuityDensity()
+density_correction = use_edac && fluid_density_calculator isa SummationDensity ?
+                     ShepardKernelCorrection() : nothing
+gradient_correction = nothing
 state_equation = use_edac ? nothing :
                  StateEquationCole(; sound_speed, reference_density=fluid_density,
                                    exponent=7, clip_negative_pressure=false)
@@ -97,17 +101,19 @@ if use_edac
                                                smoothing_length=smoothing_length_fluid,
                                                sound_speed,
                                                acceleration=(0.0, -gravity),
-                                               density_correction=ShepardKernelCorrection(),
+                                               density_calculator=fluid_density_calculator,
+                                               density_correction, gradient_correction,
                                                source_terms=SourceTermDamping(;
                                                                               damping_coefficient=0.05))
 else
-    fluid_density_calculator = ContinuityDensity()
-    density_diffusion = DensityDiffusionMolteniColagrossi(delta=0.1)
+    density_diffusion = fluid_density_calculator isa ContinuityDensity ?
+                        DensityDiffusionMolteniColagrossi(delta=0.1) : nothing
     # density_diffusion = DensityDiffusionAntuono(delta=0.1)
     fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
                                                smoothing_length=smoothing_length_fluid,
                                                density_calculator=fluid_density_calculator,
                                                state_equation, density_diffusion,
+                                               density_correction, gradient_correction,
                                                acceleration=(0.0, -gravity),
                                                source_terms=SourceTermDamping(;
                                                                               damping_coefficient=0.05))
@@ -122,7 +128,7 @@ boundary_model_structure = BoundaryModelDummyParticles(hydrodynamic_densities,
                                                        boundary_density_calculator,
                                                        smoothing_kernel,
                                                        smoothing_length_fluid;
-                                                       state_equation)
+                                                       state_equation, gradient_correction)
 structure_system = TotalLagrangianSPHSystem(structure_geometry;
                                             smoothing_kernel,
                                             smoothing_length=smoothing_length_structure,

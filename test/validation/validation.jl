@@ -125,6 +125,39 @@
         @test length(axs_wcsph[1].scene.plots) >= 2
     end
 
+    @trixi_testset "Corrected hydrostatic fluid–plate coupling" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(),
+                                                  "hydrostatic_water_column_2d",
+                                                  "validation_plate_corrections.jl");
+                                         resolutions=(3,), density_modes=(:summation,),
+                                         summation_shepard=(true,),
+                                         gradient_corrections=(true,), t_end=0.005,
+                                         output_directory=mktempdir()) [
+            r"\[ Info: To create the self-interaction neighborhood search.*\n"
+        ]
+        @test length(summaries) == 4 && allunique(r.history_file for r in summaries)
+        plate_gradient = TrixiParticles.correction_gradient(boundary_model_structure.correction)
+        @test plate_gradient isa MixedKernelGradientCorrection
+        for r in summaries
+            data = CSV.File(joinpath(output_directory, r.history_file))
+            @test first(data.t) == 0 && last(data.t) == t_end && length(data) == 3
+            @test first(data.deflection) == 0 && r.final_deflection < 0
+            @test first(data.plate_load) > 1e4 && first(data.clamp_load) > 0
+            @test maximum(data.residual) < 2e-12
+            @test ismissing(r.late_deflection_error) # not a static error at startup
+            if r.reversed
+                @test max(r.order_pressure, r.order_density, r.order_deflection) < 1e-6
+            end
+            if r.solver === :edac
+                @test 0.95 < r.initial_load_ratio < 1.05 && r.final_pressure_error < 0.06
+                @test ismissing(r.eos_error)
+            else
+                @test r.eos_error < 1e-12
+            end
+        end
+    end
+
     @trixi_testset "hydrostatic_water_column_2d" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(),
