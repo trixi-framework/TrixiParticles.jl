@@ -240,4 +240,26 @@
         @test isapprox(dv[1], -5.3174381515989315e-9, atol=6e-15)
         @test isapprox(dv[2], 1.7724793838663105e-8, atol=6e-15)
     end
+
+    @testset verbose=true "Constructor Arguments" begin
+        # `epsilon` prevents singularities and must be positive.
+        @test_throws ArgumentError("`epsilon` must be positive") ViscosityMorris(nu=1e-3,
+                                                                                 epsilon=0.0)
+        @test_throws ArgumentError("`epsilon` must be positive") ViscosityAdami(nu=1e-3,
+                                                                                epsilon=0.0)
+        @test_throws ArgumentError("`epsilon` must be positive") ViscosityMorrisSGS(nu=1e-3,
+                                                                                    epsilon=0.0)
+        @test_throws ArgumentError("`epsilon` must be positive") ViscosityAdamiSGS(nu=1e-3,
+                                                                                   epsilon=0.0)
+        @test_throws ArgumentError("`epsilon` must be positive") ViscosityCarreauYasuda(nu0=1e-3,
+                                                                                        nu_inf=1e-4,
+                                                                                        lambda=1.0,
+                                                                                        a=2.0,
+                                                                                        n=0.5,
+                                                                                        epsilon=0.0)
+
+        # The harmonic mean of the dynamic viscosities requires a positive `nu`.
+        @test_throws ArgumentError("`nu` must be positive") ViscosityAdami(nu=0.0)
+        @test_throws ArgumentError("`nu` must be positive") ViscosityAdamiSGS(nu=0.0)
+    end
 end

@@ -66,9 +66,13 @@ end
     distance_from_singularity = max(boundary_particle_spacing / 100,
                                     distance - boundary_particle_spacing)
 
+    h = smoothing_length(particle_system, particle)
+
+    # `clamp_distance` makes this safe for a fluid particle at the same position as
+    # a boundary particle. The result is then exactly zero (see `clamp_distance`).
     return K / beta^(ndims(particle_system) - 1) * pos_diff /
-           (distance * distance_from_singularity) *
-           boundary_kernel(distance, smoothing_length(particle_system, particle))
+           (clamp_distance(distance, h) * distance_from_singularity) *
+           boundary_kernel(distance, h)
 end
 
 # Disambiguation for corrections with asymmetric kernel gradients
