@@ -37,6 +37,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
+- Added `correct_properties=true` to `ParticleShiftingTechnique` to correct the velocity
+  for the displacement applied in `UpdateCallback` (#1399).
 - Added GPU support for particle packing (#1296).
 - `StepsizeCallback` now applies a capillary timestep limit at interfaces between fluid
   systems that use the same Morris surface-tension model (#1024).

@@ -170,6 +170,25 @@ The constants are fixed to ``R = 0.2`` and ``n = 4``.
 The ``\delta``-SPH method (WCSPH with density diffusion) together with this formulation
 of PST is commonly referred to as ``\delta^+``-SPH.
 
+With `integrate_shifting_velocity=false`, [`UpdateCallback`](@ref) applies the particle
+displacement. With `correct_properties=true`, the callback also evaluates the velocity
+at the shifted position using a first-order Taylor expansion, as in
+[Skillen et al. (2013)](@cite Skillen2013).
+```math
+\bm{v}_a' = \bm{v}_a + \sum_b \frac{m_b}{\rho_b}
+    \left( \delta \bm{r}_a \cdot \nabla_a W_{ab} \right) \left( \bm{v}_b - \bm{v}_a \right).
+```
+Here, ``\bm{v}_a'`` is the corrected velocity and ``\delta \bm{r}_a`` is the displacement.
+The sum uses the particle velocities of fluids and open boundaries. Walls and structures
+(TLSPH and rigid bodies) contribute only to the displacement when their boundary model uses
+free slip. At no-slip boundaries, the correction uses the ghost velocity where
+`AdamiPressureExtrapolation`, `BernoulliPressureExtrapolation`, or `PressureMirroring`
+has extrapolated one. For other cases, including the Monaghan–Kajtar model, it uses the
+physical boundary velocity as an approximation.
+
+With `integrate_shifting_velocity=true`, `momentum_equation_term` controls how the momentum
+equation accounts for the shifting velocity during time integration.
+
 To apply particle shifting, use the keyword argument `shifting_technique` in the constructor
 of a system that supports it.
 

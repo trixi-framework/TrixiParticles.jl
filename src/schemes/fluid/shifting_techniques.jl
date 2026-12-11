@@ -11,17 +11,17 @@ end
 requires_update_callback(::Nothing) = false
 requires_update_callback(::AbstractShiftingTechnique) = false
 
-# This is called from the `UpdateCallback`
-particle_shifting_from_callback!(u_ode, shifting, system, v_ode, semi, integrator) = u_ode
-
 create_cache_shifting(initial_condition, ::Nothing) = (;)
 
-function create_cache_shifting(initial_condition, ::AbstractShiftingTechnique)
+function create_cache_shifting(initial_condition, shifting::AbstractShiftingTechnique)
     delta_v = zeros(eltype(initial_condition), ndims(initial_condition),
                     nparticles(initial_condition))
 
-    return (; delta_v)
+    return (; delta_v, create_cache_property_correction(initial_condition, shifting)...)
 end
+
+# No correction of the particle properties by default
+create_cache_property_correction(initial_condition, shifting) = (;)
 
 # `δv` is the correction to the particle velocity due to the shifting.
 # Particles are advected with the velocity `v + δv`.
@@ -64,7 +64,8 @@ end
                               modify_continuity_equation=true,
                               second_continuity_equation_term=ContinuityEquationTermSun2019(),
                               momentum_equation_term=MomentumEquationTermSun2019(),
-                              v_max_factor=1, sound_speed_factor=0)
+                              v_max_factor=1, sound_speed_factor=0,
+                              correct_properties=false)
 
 Particle Shifting Technique by [Sun et al. (2017)](@cite Sun2017)
 and [Sun et al. (2019)](@cite Sun2019).
@@ -133,6 +134,15 @@ We provide the following convenience constructors for common variants of the met
                                 `sound_speed_factor * c`, where `c` is the speed of sound.
                                 Only one of `v_max_factor` and `sound_speed_factor`
                                 can be non-zero.
+- `correct_properties`:         If `true`, the particle properties are corrected with a
+                                first-order Taylor expansion for the displacement applied
+                                in [`UpdateCallback`](@ref).
+                                Currently, only the velocity is corrected.
+                                Density and pressure are not corrected.
+                                This requires `integrate_shifting_velocity=false`.
+                                With `integrate_shifting_velocity=true`, the configured
+                                `momentum_equation_term` accounts for the corresponding
+                                effect during time integration.
 
 !!! warning
     The Particle Shifting Technique needs to be disabled close to the free surface
@@ -143,6 +153,7 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                  update_everystage,
                                  modify_continuity_equation,
                                  compute_v_max,
+                                 correct_properties,
                                  ELTYPE, S, M} <: AbstractShiftingTechnique
     v_factor                        :: ELTYPE
     second_continuity_equation_term :: S
@@ -153,7 +164,8 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                        modify_continuity_equation=true,
                                        second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                        momentum_equation_term=MomentumEquationTermSun2019(),
-                                       v_max_factor=1, sound_speed_factor=0)
+                                       v_max_factor=1, sound_speed_factor=0,
+                                       correct_properties=false)
         if !integrate_shifting_velocity && update_everystage
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "integrate_shifting_velocity=false requires " *
@@ -178,6 +190,12 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
                                 "integrate_shifting_velocity=true"))
         end
 
+        if integrate_shifting_velocity && correct_properties
+            throw(ArgumentError("ParticleShiftingTechnique: " *
+                                "correct_properties=true requires " *
+                                "integrate_shifting_velocity=false"))
+        end
+
         if v_max_factor > 0 && sound_speed_factor > 0
             throw(ArgumentError("ParticleShiftingTechnique: " *
                                 "Only one of v_max_factor and sound_speed_factor " *
@@ -196,7 +214,8 @@ struct ParticleShiftingTechnique{integrate_shifting_velocity,
         new{integrate_shifting_velocity,
             update_everystage,
             modify_continuity_equation,
-            compute_v_max, typeof(v_factor),
+            compute_v_max,
+            correct_properties, typeof(v_factor),
             typeof(second_continuity_equation_term),
             typeof(momentum_equation_term)}(v_factor,
                                             second_continuity_equation_term,
@@ -218,10 +237,11 @@ ParticleShiftingTechnique(integrate_shifting_velocity=false,
                           modify_continuity_equation=false,
                           second_continuity_equation_term=nothing,
                           momentum_equation_term=nothing,
-                          v_max_factor=1, sound_speed_factor=0)
+                          v_max_factor=1, sound_speed_factor=0,
+                          correct_properties=false)
 
 # output
-ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, true, false, Int64, Nothing, Nothing}(1, nothing, nothing)
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -234,7 +254,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ParticleShiftingTechniqueSun2017()
 
 # output
-ParticleShiftingTechnique{false, false, false, true, Int64, Nothing, Nothing}(1, nothing, nothing)
+ParticleShiftingTechnique{false, false, false, true, false, Int64, Nothing, Nothing}(1, nothing, nothing)
 ```
 
 !!! warning
@@ -249,6 +269,7 @@ function ParticleShiftingTechniqueSun2017(; kwargs...)
                                      second_continuity_equation_term=nothing,
                                      momentum_equation_term=nothing,
                                      v_max_factor=1, sound_speed_factor=0,
+                                     correct_properties=false,
                                      kwargs...)
 end
 
@@ -264,10 +285,11 @@ ParticleShiftingTechnique(integrate_shifting_velocity=true,
                           modify_continuity_equation=true,
                           second_continuity_equation_term=ContinuityEquationTermSun2019(),
                           momentum_equation_term=MomentumEquationTermSun2019(),
-                          v_max_factor=0, sound_speed_factor=0.1f0)
+                          v_max_factor=0, sound_speed_factor=0.1f0,
+                          correct_properties=false)
 
 # output
-ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, false, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
 ```
 
 See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all available options.
@@ -287,7 +309,7 @@ See [ParticleShiftingTechnique](@ref ParticleShiftingTechnique) for all availabl
 shifting_technique = ConsistentShiftingSun2019()
 
 # output
-ParticleShiftingTechnique{true, true, true, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
+ParticleShiftingTechnique{true, true, true, false, false, Float32, ContinuityEquationTermSun2019, MomentumEquationTermSun2019}(0.1f0, ContinuityEquationTermSun2019(), MomentumEquationTermSun2019())
 ```
 
 !!! warning
@@ -302,6 +324,7 @@ function ConsistentShiftingSun2019(; kwargs...)
                                      second_continuity_equation_term=ContinuityEquationTermSun2019(),
                                      momentum_equation_term=MomentumEquationTermSun2019(),
                                      v_max_factor=0, sound_speed_factor=0.1f0,
+                                     correct_properties=false,
                                      kwargs...)
 end
 
@@ -309,10 +332,19 @@ end
 # so the `UpdateCallback` is required to update the shifting velocity.
 requires_update_callback(::ParticleShiftingTechnique{<:Any, false}) = true
 
+# `ParticleShiftingTechnique{<:Any, <:Any, <:Any, <:Any, true}`
+# means `correct_properties=true`.
+function create_cache_property_correction(initial_condition,
+                                          ::ParticleShiftingTechnique{<:Any, <:Any, <:Any,
+                                                                      <:Any, true})
+    velocity_correction = zeros(eltype(initial_condition), ndims(initial_condition),
+                                nparticles(initial_condition))
+
+    return (; velocity_correction)
+end
+
 # `ParticleShiftingTechnique{false}` means `integrate_shifting_velocity=false`.
-# Zero if PST is applied in a callback as a position correction
-# and not with a shifting velocity in the time integration stages
-# (which would be `integrate_shifting_velocity=false`).
+# The callback applies the shift directly, so the time integrator uses zero shifting velocity.
 @inline function delta_v(system, ::ParticleShiftingTechnique{false}, particle)
     return zero(SVector{ndims(system), eltype(system)})
 end
@@ -462,6 +494,7 @@ end
     dx = particle_spacing(system, 1)
     Wdx = smoothing_kernel(system, dx, 1)
     h = smoothing_length(system, 1)
+    system_coords = current_coordinates(u, system)
 
     foreach_system_wrapped(semi, v_ode,
                            u_ode) do neighbor_system, v_neighbor, u_neighbor
@@ -470,7 +503,6 @@ end
             return
         end
 
-        system_coords = current_coordinates(u, system)
         neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
 
         foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords,
@@ -512,31 +544,49 @@ end
     return system
 end
 
-# `ParticleShiftingTechnique{<:Any, false}` means `update_everystage=false`.
-# Only update shifting from callback if `update_everystage=false`.
-# Only apply shifting from callback if PST is to be applied in a callback
-# (`integrate_shifting_velocity=false`), but this also requires `update_everystage=false`.
-function particle_shifting_from_callback!(u_ode,
-                                          shifting::ParticleShiftingTechnique{<:Any, false},
-                                          system, v_ode, semi, integrator)
-    # Update the shifting velocity
-    update_shifting_from_callback!(system, shifting, v_ode, u_ode, semi)
-
-    @trixi_timeit timer() "apply particle shifting" begin
-        # Update the particle positions with the shifting velocity
-        apply_particle_shifting!(u_ode, shifting, system, semi, integrator.dt)
+function particle_shifting_from_callback!(v_ode, u_ode, semi, integrator)
+    # Neighborhood searches, densities and velocity gradients refer to the unshifted
+    # state. Compute all shifts and corrections before mutating any system's state.
+    foreach_system(semi) do system
+        cache_shifting_from_callback!(system, shifting_technique(system), v_ode, u_ode,
+                                      semi)
     end
 
-    # Particle shifting updates the ODE state and introduces a derivative discontinuity.
-    derivative_discontinuity!(integrator, true)
+    foreach_system(semi) do system
+        apply_shifting_from_callback!(system, shifting_technique(system),
+                                      v_ode, u_ode, semi, integrator)
+    end
 
     return u_ode
 end
 
+@inline cache_shifting_from_callback!(system, shifting, v_ode, u_ode, semi) = nothing
+
+# `ParticleShiftingTechnique{<:Any, false}` means `update_everystage=false`.
+function cache_shifting_from_callback!(system,
+                                       shifting::ParticleShiftingTechnique{<:Any, false},
+                                       v_ode, u_ode, semi)
+    update_shifting_from_callback!(system, shifting, v_ode, u_ode, semi)
+    cache_property_correction!(v_ode, u_ode, shifting, system, semi)
+end
+
+@inline apply_shifting_from_callback!(system, shifting, v_ode, u_ode, semi,
+                                      integrator) = nothing
+
+function apply_shifting_from_callback!(system,
+                                       shifting::ParticleShiftingTechnique{<:Any, false},
+                                       v_ode, u_ode, semi, integrator)
+    @trixi_timeit timer() "apply particle shifting" begin
+        apply_property_correction!(v_ode, shifting, system, semi, integrator.dt)
+        apply_particle_shifting!(u_ode, shifting, system, semi, integrator.dt)
+    end
+
+    # An explicit shift changes the ODE state. An integrated shift changes the RHS.
+    derivative_discontinuity!(integrator, true)
+end
+
 # `ParticleShiftingTechnique{false}` means `integrate_shifting_velocity=false`.
-# Only apply shifting from callback if PST is to be applied in a callback
-# and not with a shifting velocity in the time integration stages
-# (which would be `integrate_shifting_velocity=false`).
+# Apply the shift directly to the coordinates in the callback.
 function apply_particle_shifting!(u_ode, ::ParticleShiftingTechnique{false},
                                   system, semi, dt)
     (; cache) = system
@@ -557,6 +607,120 @@ end
 function apply_particle_shifting!(u_ode, ::ParticleShiftingTechnique{true},
                                   system, semi, dt)
     return u_ode
+end
+
+# No correction of the particle properties by default.
+@inline cache_property_correction!(v_ode, u_ode, shifting, system, semi) = nothing
+@inline apply_property_correction!(v_ode, shifting, system, semi, dt) = nothing
+
+# The properties of the shifted particle are approximated with a first-order
+# Taylor expansion around its unshifted position,
+#   ϕ(r_a + δr_a) ≈ ϕ_a + (∇ϕ)_a ⋅ δr_a,
+# where δr_a = Δt δv_a is the shift and
+#   (∇ϕ)_a = Σ_b m_b / ρ_b (ϕ_b - ϕ_a) ∇W_ab.
+# The sum uses hydrodynamic mass and density, and the shifted system's kernel
+# gradient, including any kernel gradient correction.
+#
+# TODO: Only the velocity is corrected so far. Correct density and pressure as well.
+function cache_property_correction!(v_ode, u_ode,
+                                    ::ParticleShiftingTechnique{false, <:Any, <:Any,
+                                                                <:Any, true},
+                                    system, semi)
+    (; velocity_correction, delta_v) = system.cache
+
+    v = wrap_v(v_ode, system, semi)
+    u = wrap_u(u_ode, system, semi)
+    system_coords = current_coordinates(u, system)
+
+    @trixi_timeit timer() "cache property correction" begin
+        # Cache (∇v)_a ⋅ δv_a. The callback applies the time step after this pass.
+        set_zero!(velocity_correction)
+
+        foreach_system_wrapped(semi, v_ode,
+                               u_ode) do neighbor_system, v_neighbor, u_neighbor
+            if !has_system_interaction(system, neighbor_system, semi) ||
+               !contributes_to_velocity_correction(neighbor_system)
+                return
+            end
+
+            neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
+
+            foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords,
+                                   semi;
+                                   points=each_integrated_particle(system)) do particle,
+                                                                               neighbor,
+                                                                               pos_diff,
+                                                                               distance
+                m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
+                rho_b = @inbounds current_density(v_neighbor, neighbor_system, neighbor)
+                v_a = @inbounds current_velocity(v, system, particle)
+                v_b = @inbounds correction_velocity(v_neighbor, neighbor_system, neighbor)
+
+                # Read δv from the cache directly, since `delta_v(system, particle)`
+                # returns zero with `integrate_shifting_velocity=false`.
+                delta_v_a = @inbounds extract_svector(delta_v, system, particle)
+                grad_kernel = smoothing_kernel_grad(system, pos_diff, distance, particle)
+
+                correction = m_b / rho_b * dot(grad_kernel, delta_v_a) * (v_b - v_a)
+
+                for i in eachindex(correction)
+                    @inbounds velocity_correction[i, particle] += correction[i]
+                end
+            end
+        end
+    end
+end
+
+function apply_property_correction!(v_ode,
+                                    ::ParticleShiftingTechnique{false, <:Any, <:Any,
+                                                                <:Any, true},
+                                    system, semi, dt)
+    (; velocity_correction) = system.cache
+    v = wrap_v(v_ode, system, semi)
+
+    @threaded semi for particle in each_integrated_particle(system)
+        # The velocity is stored in the first `ndims(system)` rows of `v`.
+        for i in axes(velocity_correction, 1)
+            @inbounds v[i, particle] += dt * velocity_correction[i, particle]
+        end
+    end
+
+    return v_ode
+end
+
+@inline contributes_to_velocity_correction(system) = true
+
+# Free-slip walls and structures still contribute to particle displacement.
+@inline function contributes_to_velocity_correction(system::Union{WallBoundarySystem,
+                                                                  TotalLagrangianSPHSystem,
+                                                                  RigidBodySystem})
+    (; boundary_model) = system
+    return !isnothing(boundary_model) && !isnothing(boundary_model.viscosity)
+end
+
+# Fluids and open boundaries contribute their physical particle velocities.
+@propagate_inbounds function correction_velocity(v, system, particle)
+    return current_velocity(v, system, particle)
+end
+
+@propagate_inbounds function correction_velocity(v,
+                                                 system::Union{WallBoundarySystem,
+                                                               TotalLagrangianSPHSystem,
+                                                               RigidBodySystem},
+                                                 particle)
+    model = system.boundary_model
+    v_boundary = current_velocity(v, system, particle)
+
+    # These calculators extrapolate ghost velocities where fluid neighbors contribute.
+    if model isa BoundaryModelDummyParticles &&
+       model.density_calculator isa Union{AdamiPressureExtrapolation,
+             BernoulliPressureExtrapolation, PressureMirroring} &&
+       model.cache.volume[particle] > eps()
+        return viscous_velocity(v, system, particle, v_boundary)
+    end
+
+    # Approximate with the physical velocity when there is no valid ghost velocity.
+    return v_boundary
 end
 
 """
