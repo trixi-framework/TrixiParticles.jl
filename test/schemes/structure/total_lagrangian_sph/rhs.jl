@@ -255,8 +255,8 @@
         end
 
         @testset "$(typeof(r0)), r0 = $r0" for r0 in (1.2f-6, 1.0f0, 1.2e-6, 1.0)
-            force_a, force_b, dv_self = penalty_forces(r0, oftype(r0, 1.1) * r0,
-                                                       oftype(r0, 1000))
+            (force_a, force_b,
+             dv_self) = penalty_forces(r0, oftype(r0, 1.1) * r0, oftype(r0, 1000))
             @test !iszero(force_a)
             @test isapprox(force_a, -force_b, rtol=sqrt(eps(typeof(r0))))
             @test iszero(dv_self)

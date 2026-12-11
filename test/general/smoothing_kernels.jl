@@ -116,8 +116,9 @@
                     radii = collect(0:(compact_support_ / 10):(compact_support_ * 3 / 2))
                     # Also test the end of the compact support and a very large radius,
                     # for which no factor of the kernel may overflow.
-                    append!(radii, (prevfloat(compact_support_), compact_support_,
-                                    nextfloat(compact_support_), floatmax(h) / 2))
+                    append!(radii,
+                            (prevfloat(compact_support_), compact_support_,
+                             nextfloat(compact_support_), floatmax(h) / 2))
 
                     if kernel_ isa SpikyKernel
                         # The Spiky kernel is not differentiable at r=0,

@@ -999,9 +999,9 @@
                        MixedKernelGradientCorrection())
 
         @testset "`$(nameof(typeof(density_diffusion)))`, `$(nameof(typeof(correction)))`" for density_diffusion in
-                                                                                                density_diffusions,
-                                                                                                correction in
-                                                                                                corrections
+                                                                                               density_diffusions,
+                                                                                               correction in
+                                                                                               corrections
 
             # The first two particles are at the same position. The other particles
             # make sure that the correction matrices are not singular.
