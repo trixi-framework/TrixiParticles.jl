@@ -322,7 +322,7 @@ function semidiscretize(semi, tspan; reset_threads=true, restart_with=nothing)
     (; systems) = semi
 
     if !isnothing(restart_with) &&
-       any(system -> !isnothing(get_refinement(system)), semi.systems)
+       any(system -> !isnothing(get_refinement(system)), systems)
         throw(ArgumentError("`restart_with` is not supported with particle refinement " *
                             "because the particle masses and smoothing lengths cannot be " *
                             "restored from VTK files"))

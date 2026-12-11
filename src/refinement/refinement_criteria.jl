@@ -20,7 +20,8 @@ Refinement criterion that sets the target spacing of fluid particles based on th
 The function `target_spacing(system, particle, v, u, semi)` returns the requested target
 spacing of `particle` as a number of type `eltype(system)`, where `system` is the fluid
 system, `v` and `u` are its velocity and coordinate arrays (as returned by `wrap_v` and
-`wrap_u`), and `semi` is the [`Semidiscretization`](@ref). The criterion is only active where
+`wrap_u`; the first `ndims` rows of `u` are the coordinates, e.g., `u[1, particle]` is the
+x-coordinate), and `semi` is the [`Semidiscretization`](@ref). The criterion is only active where
 the requested spacing is smaller than `max_spacing` of the [`ParticleRefinement`](@ref).
 
 # Example

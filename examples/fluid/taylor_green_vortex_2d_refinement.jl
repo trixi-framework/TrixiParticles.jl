@@ -83,8 +83,9 @@ fluid = RectangularShape(particle_spacing, (n_particles_xy, n_particles_xy), (0.
 function box_logic(x_min, x_max, y_min, y_max, min_spacing, max_spacing)
     return (system, particle, v, u,
             semi) -> begin
-        pos = TrixiParticles.current_coords(u, system, particle)
-        if (x_min < pos[1] < x_max) && (y_min < pos[2] < y_max)
+        x = u[1, particle]
+        y = u[2, particle]
+        if (x_min < x < x_max) && (y_min < y < y_max)
             return min_spacing
         else
             return max_spacing

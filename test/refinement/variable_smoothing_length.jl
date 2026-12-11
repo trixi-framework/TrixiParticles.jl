@@ -145,6 +145,18 @@
         @test any(!iszero, dv_ode)
     end
 
+    @testset "`show` of the Systems Mentions the Refinement" for (name, create_system) in
+                                                                 ("WCSPH" => wcsph,
+                                                                  "EDAC" => edac)
+        line = "particle refinement"
+
+        box = repr("text/plain", create_system(; particle_refinement=refinement))
+        @test occursin(line, box)
+        @test occursin("spacing 0.05 to 0.1", box)
+
+        @test !occursin(line, repr("text/plain", create_system()))
+    end
+
     @testset "Buffer Particles Have a Smoothing Length" begin
         system = wcsph(; particle_refinement=refinement, buffer_size=2)
 

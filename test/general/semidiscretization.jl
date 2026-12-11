@@ -336,6 +336,8 @@
                         "restored from VTK files"
             @test_throws ArgumentError(error_str) semidiscretize(semi, (0.0, 1.0);
                                                                  restart_with="fluid.vtu")
+            @test_throws ArgumentError(error_str) semidiscretize(semi, (0.0, 1.0);
+                                                                 restart_with=("fluid.vtu",))
         end
     end
 

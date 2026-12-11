@@ -50,6 +50,7 @@ See [Entropically Damped Artificial Compressibility for SPH](@ref edac) for more
 - `particle_refinement`:        [`ParticleRefinement`](@ref) for adaptive particle refinement
                                 (default: no refinement). This requires a `buffer_size` and the
                                 [`ParticleRefinementCallback`](@ref).
+                                See [Particle Refinement](@ref particle_refinement).
 - `correction`:                 Correction method used for this system. (default: no correction, see [Corrections](@ref corrections))
 - `source_terms`:               Additional source terms for this system. Has to be either `nothing`
                                 (by default), or a function of `(coords, velocity, density, pressure, t)`
@@ -314,6 +315,11 @@ function Base.show(io::IO, ::MIME"text/plain", system::EntropicallyDampedSPHSyst
         summary_line(io, "acceleration", system.acceleration)
         summary_line(io, "surface tension", system.surface_tension)
         summary_line(io, "surface normal method", system.surface_normal_method)
+        if !isnothing(system.particle_refinement)
+            (; min_spacing, max_spacing) = system.particle_refinement
+            summary_line(io, "particle refinement",
+                         "spacing $min_spacing to $max_spacing")
+        end
         summary_footer(io)
     end
 end

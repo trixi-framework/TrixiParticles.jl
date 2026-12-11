@@ -11,9 +11,16 @@ to an [`EntropicallyDampedSPHSystem`](@ref) or a [`WeaklyCompressibleSPHSystem`]
 and adding a [`ParticleRefinementCallback`](@ref) to the callbacks.
 Since splitting adds particles, the fluid system needs a `buffer_size`.
 
+The smoothing length of the system must be `smoothing_length_factor * particle_spacing`,
+where `smoothing_length_factor` is the keyword of [`ParticleRefinement`](@ref)
+(default: 1.2). Other values throw an error.
+
 ```julia
+smoothing_length_factor = 1.2
+smoothing_length = smoothing_length_factor * particle_spacing
+
 refinement = ParticleRefinement(; spacing_ratio=1.2, min_spacing=particle_spacing / 2,
-                                max_spacing=particle_spacing,
+                                max_spacing=particle_spacing, smoothing_length_factor,
                                 reference_density=fluid_density)
 
 fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel, smoothing_length,
@@ -34,6 +41,7 @@ See `examples/fluid/taylor_green_vortex_2d_refinement.jl` and
 ```@autodocs
 Modules = [TrixiParticles]
 Pages = [joinpath("refinement", "refinement.jl")]
+Private = false
 ```
 
 ## Refinement Criteria
@@ -43,8 +51,8 @@ The target spacing of all other particles is graded from there.
 
 ```@autodocs
 Modules = [TrixiParticles]
-Pages = [joinpath("refinement", "refinement_criteria.jl"),
-         joinpath("refinement", "spacing.jl")]
+Pages = [joinpath("refinement", "refinement_criteria.jl")]
+Private = false
 ```
 
 ## Splitting and Merging
@@ -53,8 +61,8 @@ Pages = [joinpath("refinement", "refinement_criteria.jl"),
 Modules = [TrixiParticles]
 Pages = [joinpath("refinement", "split_pattern.jl"),
          joinpath("refinement", "splitting.jl"),
-         joinpath("refinement", "merging.jl"),
-         joinpath("refinement", "resize.jl")]
+         joinpath("refinement", "merging.jl")]
+Private = false
 ```
 
 ## Shifting
@@ -64,4 +72,5 @@ After splitting and merging, the particles are shifted to a more regular distrib
 ```@autodocs
 Modules = [TrixiParticles]
 Pages = [joinpath("refinement", "shifting.jl")]
+Private = false
 ```
