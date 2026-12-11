@@ -53,6 +53,52 @@ include("pressure_model.jl")
     @test open_boundary.cache.delta_v[:, 4] == unmodified_delta_v
 end
 
+@trixi_testset "Sun transport of evolved Zhang buffer velocities" begin
+    TP = TrixiParticles
+    dx = 1 / 16
+    h = 2dx
+    kernel = WendlandC6Kernel{2}()
+    profile(x) = SVector(x[1], 0.0)
+    fluid = RectangularShape(dx, (16, 16), (0.0, 0.0); density=1.0, velocity=profile)
+    system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel=kernel, smoothing_length=h,
+                                         sound_speed=10.0,
+                                         density_calculator=ContinuityDensity(),
+                                         shifting_technique=ConsistentShiftingSun2019(),
+                                         buffer_size=0)
+    coords = RectangularShape(dx, (12, 16), (-12dx, 0.0); density=1.0).coordinates
+    coords[1, -2dx .< coords[1, :] .< -dx] .+= 0.18dx
+    for prescribed in (false, true)
+        ic = InitialCondition(; coordinates=coords, density=1.0, velocity=profile,
+                              particle_spacing=dx)
+        zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 1.0]),
+                            face_normal=[1.0, 0.0],
+                            open_boundary_layers=12, initial_condition=ic, density=1.0,
+                            particle_spacing=dx,
+                            reference_velocity=prescribed ? ((x, t) -> profile(x)) :
+                                               nothing)
+        boundary = OpenBoundarySystem(zone; fluid_system=system, buffer_size=0,
+                                      boundary_model=BoundaryModelDynamicalPressureZhang())
+        semi = Semidiscretization(system, boundary; parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 1.0); reset_threads=false)
+        v, u = ode.u0.x
+        dv = zero(v)
+        TP.update_systems_and_nhs(v, u, semi, 0.0)
+        TP.system_interaction!(dv, v, u, semi)
+        # This buffer stencil has full support and includes particles across the transition face.
+        a = findfirst(x -> -dx < x[1] < 0 && 2h < x[2] < 1-2h, eachcol(coords))
+        w = boundary.cache.delta_v[:, a]
+        expected = sum(eachcol(hcat(fluid.coordinates, coords))) do x
+            r = SVector{2}(coords[:, a] - x)
+            dx^2 * (x[1] - coords[1, a]) * dot(w, TP.kernel_grad(kernel, r, norm(r), h))
+        end
+        @test abs(expected) > 0.01
+        GC.@preserve dv begin
+            acceleration = TP.wrap_v(dv, boundary, semi)[1, a]
+            @test acceleration ≈ (prescribed ? 0.0 : expected)
+        end
+    end
+end
+
 @testset verbose=true "Calculate Flow Rate" begin
     particle_spacing = 0.01
 

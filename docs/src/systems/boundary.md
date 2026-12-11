@@ -442,6 +442,10 @@ inside this region, shifting is set to zero because the kernel support is incomp
 From one to two compact supports away from the free surface, the shifting velocity is ramped
 from zero to the unmodified value using a kernel-weighted transition.
 Particles farther away from the free surface use the unmodified shifting velocity.
+With integrated Sun shifting and `MomentumEquationTermSun2019()`, the buffer uses this
+local shift to [transport its evolved velocity](@ref sun_field_transport), just as the
+fluid does. A zone with a prescribed velocity samples the supplied profile instead and
+does not add the Sun momentum term.
 
 # Pressure Models
 ```@autodocs

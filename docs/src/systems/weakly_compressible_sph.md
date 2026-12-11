@@ -128,59 +128,124 @@ At higher resolutions, PST alone is not effective anymore; see the figure in
 We recommend using PST and Tensile Instability Control together
 in such simulations.
 
-### Mathematical formulation
+### [How the shifting velocity is chosen](@id sun_shift_velocity)
 
-We use the following formulation by [Sun et al. (2018)](@cite Sun2018).
-The relation ``\text{CFL} \cdot \text{Ma} = \Delta t \, v_\text{max} / h``
-is stated there on page 29, immediately above Equation 9, and gives the
-dimensional form below.
-After each time step, a correction term ``\delta \bm{r}_a`` is added to the position ``\bm{r}_a``
-of particle ``a``, which is given by
+[Sun et al. (2017)](@cite Sun2017) introduce a displacement after a time step;
+[Sun et al. (2019)](@cite Sun2019), Section 2, incorporate a shifting velocity
+``\bm w`` in the trajectory ``\dot{\bm r}=\bm v+\bm w``. These are distinct from the
+choice of spatial discretization for the quantities carried by that trajectory.
+Let ``h`` be the smoothing length and ``\Delta x`` the reference particle spacing.
+For a single resolution, write ``V_b=m_b/\rho_b``, ``G_{ab}=\nabla_a W_{ab}``, and
+``B_{ab}=1+0.2[W_{ab}/W(\Delta x)]^4``. The bulk Sun velocity is commonly written as
+``-2hU\sum_b V_b B_{ab}G_{ab}``, where ``U=\mathrm{Ma}\,c`` (see the Sun PST in
+[Adepu and Ramachandran](@cite Adepu2024), [manuscript, Eq. (35)](https://arxiv.org/abs/2106.00756)).
+TrixiParticles.jl instead evaluates
 ```math
-\delta \bm{r}_a = -4 \Delta t \, v_\text{max} h
-    \sum_b \left( 1 + R \left( \frac{W_{ab}}{W(\Delta x_a)} \right)^n \right) \nabla_a W_{ab}
-    \frac{m_b}{\rho_a + \rho_b},
+\bm w_a=-v_*\frac{(2h)^2}{2\Delta x}\sum_b
+       \frac{m_b}{\rho_a+\rho_b} B_{ab}G_{ab}.
 ```
-where:
-- ``\Delta t`` is the time step,
-- ``v_\text{max}`` is the maximum velocity over all particles,
-- ``h`` is the smoothing length,
-- ``R`` and ``n`` are constants, which are set to ``0.2`` and ``4`` respectively,
-- ``\Delta x_a`` is the target particle spacing associated with particle ``a``,
-- ``W(\Delta x_a)`` is the smoothing kernel evaluated at that target particle spacing,
-- ``\nabla_a W_{ab}`` is the gradient of the smoothing kernel with respect to particle ``a``,
-- ``m_b`` is the mass of particle ``b``,
-- ``\rho_a, \rho_b`` is the density of particles ``a`` and ``b``, respectively.
+Here ``G_{ab}`` is the radial kernel gradient even when the fluid equations use a
+gradient correction. This allows the geometric shift to detect local imbalances in
+particle concentration. Using the
+arithmetic mean of the two densities replaces ``V_b`` by
+``2m_b/(\rho_a+\rho_b)=V_b\,2\rho_b/(\rho_a+\rho_b)``. At equal densities,
+the same speed scale and the same gradient, the ratio of the two velocity prefactors
+is therefore ``h/(2\Delta x)`` (unity for ``h=2\Delta x``). Equivalently, the
+displacement uses ``\Delta t\,v_* /(2\Delta x)`` in place of
+``\mathrm{CFL}\,\mathrm{Ma}=\Delta t\,U/h``. This is an empirical normalization
+for varying ``h/\Delta x`` ([comparison at different resolutions and time steps](https://github.com/trixi-framework/TrixiParticles.jl/pull/834)),
+not a consequence of the transport equations. Both prefactors have the same dimensions:
+``V_b G_{ab}`` has units of inverse length and ``h^2/\Delta x`` has units of length.
 
-TrixiParticles.jl applies this correction through a shifting velocity
-```math
-\delta \bm{r}_a = \Delta t \, \delta \bm{v}_a,
-```
-with
-```math
-\delta \bm{v}_a = - v_* \frac{(2h)^2}{2\Delta x}
-    \sum_b \left( 1 + \frac{2}{10} \left( \frac{W_{ab}}{W(\Delta x)} \right)^4 \right)
-    \frac{m_b}{\rho_a + \rho_b} \nabla_a W_{ab}.
-```
-Here, ``v_*`` is the velocity scale configured by the shifting technique. It is either
-``v_\text{factor}\max_a \Vert \bm{v}_a \Vert`` when `v_max_factor` is used, or
-``v_\text{factor} c`` when `sound_speed_factor` is used.
-The constants are fixed to ``R = 0.2`` and ``n = 4``.
-The gradient in this geometric shift is the derivative of the radial kernel, even
-when corrected gradients are used in the fluid equations. This allows shifting to
-detect a local imbalance in particle concentration.
+`v_max_factor` scales the current maximum physical speed; `sound_speed_factor` scales
+the sound speed instead. [`ConsistentShiftingSun2019`](@ref) defaults to ``v_*=0.1c``
+and updates the shift each stage. [`ParticleShiftingTechniqueSun2017`](@ref) uses
+``\Delta t\,\bm w_a`` as a position correction after the step, with no in-stage field
+transport. This bulk formula does not implement the multi-resolution construction of
+[Sun et al. (2018)](@cite Sun2018) or the papers' free-surface treatment (see the
+warning in the constructors).
 
-With `ContinuityDensity()` and `ConsistentShiftingSun2019()`, the shifting contribution
-to the density rate is evaluated in difference form:
+### [Why the Sun transport terms use field differences](@id sun_field_transport)
+
+Let ``D_{\bm v}=\partial_t+\bm v\cdot\nabla`` be the physical material derivative
+and ``\tilde{\bm v}=\bm v+\bm w`` the particle velocity. For a smooth field ``q``,
+the chain rule gives ``D_{\tilde{\bm v}}q=D_{\bm v}q+\bm w\cdot\nabla q``.
+For density and a velocity component ``v_i`` with physical acceleration ``f_i``,
+the flux and advective forms of the same continuum equations are
 ```math
-\left.\frac{\mathrm d\rho_a}{\mathrm dt}\right|_{\rm shift}
-= \sum_b \frac{m_b}{\rho_b}(\rho_b-\rho_a)\,\delta\bm v_b\cdot\nabla_a W_{ab}.
+\begin{aligned}
+D_{\tilde{\bm v}}\rho
+ &= -\rho\nabla\cdot\tilde{\bm v}+\nabla\cdot(\rho\bm w)
+  = -\rho\nabla\cdot\bm v+\bm w\cdot\nabla\rho,\\
+D_{\tilde{\bm v}}v_i
+ &= f_i+\nabla\cdot(v_i\bm w)-v_i\nabla\cdot\bm w
+  = f_i+\bm w\cdot\nabla v_i.
+\end{aligned}
 ```
-This removes the constant-field residual
-``2\rho_a\,\delta\bm v_a\cdot\sum_b (m_b/\rho_b)\nabla_a W_{ab}`` from the combined
-transport-divergence and density-flux terms. The two forms agree when the discrete
-kernel gradients sum to zero with particle-volume weights. The difference form also
-preserves uniform density on irregular particle sets where this cancellation fails.
+These identities express the quasi-Lagrangian change of trajectory in
+[Sun et al. (2019)](@cite Sun2019); see also [Adepu and Ramachandran](@cite Adepu2024),
+Section 3, for the product-rule derivation. No assumption that ``\nabla\cdot\bm w=0``
+is needed. The implementation discretizes the **rightmost** expressions, with the same
+shift operator for ``q=\rho``, ``v_i``, and [EDAC pressure](@ref edac_sun_transport),
+using the fluid's configured gradient for field transport:
+```math
+A_a(q)=\bm w_a\cdot\sum_b V_b(q_b-q_a)G_{ab}.
+```
+This density term applies with [`ContinuityDensity`](@ref) and
+[`ContinuityEquationTermSun2019`](@ref); [`SummationDensity`](@ref) instead
+recomputes density from the shifted positions.
+
+The difference gradient assumes that the field is smooth across the stencil. At a
+free-slip wall, velocity transport uses fluid-side samples: the wall's tangential
+velocity need not match the fluid's. A no-slip dummy wall with `PressureMirroring`,
+`AdamiPressureExtrapolation`, or `BernoulliPressureExtrapolation` additionally supplies
+its extrapolated ghost velocity where available. This also applies to structures with
+dummy boundary models. Density and pressure use the usual hydrodynamic neighbor values.
+
+**Why applying the product rule before discretizing matters.** For a single fluid with
+the same neighbors in both sums, consider the
+[former TrixiParticles.jl stencil](https://github.com/trixi-framework/TrixiParticles.jl/pull/888)
+for ``\nabla\cdot(q\bm w)-q\nabla\cdot\bm w``: it used
+a symmetric flux for the first divergence and a velocity difference for the second.
+Its shift contribution was
+```math
+F_a(q)=\sum_b V_b\big[q_a\bm w_a+q_b\bm w_b-q_a(\bm w_b-\bm w_a)\big]\cdot G_{ab}.
+```
+Subtracting the implemented ``A_a`` and collecting terms gives the exact difference
+```math
+F_a(q)-A_a(q)
+ = 2q_a\,\bm w_a\cdot\underbrace{\sum_b V_b G_{ab}}_{S_a}
+ + \sum_b V_b(q_b-q_a)(\bm w_b-\bm w_a)\cdot G_{ab}.
+```
+On an irregular stencil ``S_a`` need not vanish: the first term can accelerate a
+uniformly translating fluid or change a uniform density under shifting alone.
+Removing just that term still advects field differences with the *neighbors'* shifts.
+On a balanced stencil with a constant shift, both remainders vanish. For smooth ``q``
+and ``\bm w``, the second remainder is ``O(h)`` or smaller if the support is ``O(h)``
+and ``\sum_b V_b\lVert G_{ab}\rVert=O(1/h)``: each field difference contributes a
+factor of ``h``. This estimate need not hold for shifts varying on the particle-spacing scale.
+For example, on a centered one-dimensional stencil with derivative weights
+``V_b G_{ab}=\pm1/(2\Delta x)`` and ``q(x)=s x+C``, one has ``S_a=0``. Even then
+``F_a(q)=s(w_-+w_+)/2`` whereas the derivative along particle ``a`` is ``s w_a``.
+In contrast, ``A_a`` vanishes for a constant field or a zero local shift ``\bm w_a=0``.
+For affine ``q(\bm r)=C+\bm s\cdot\bm r`` it gives exactly ``\bm w_a\cdot\bm s``
+if ``\sum_b V_bG_{ab}(\bm r_b-\bm r_a)^T=I``, the first-moment condition enforced
+when [`GradientCorrection`](@ref) inverts the moment matrix for those same samples.
+Affine exactness is not assumed for a raw gradient, a fluid-side stencil that omits
+wall samples, or when the correction falls back to the identity.
+
+**Conservation tradeoff.** ``A_a`` transports primitive fields along a trajectory;
+it is not an equal-and-opposite force. Even if ``G_{ba}=-G_{ab}``, the two contributions
+of a pair to the time derivative of total momentum from shifting alone sum to
+```math
+(\bm v_b-\bm v_a)\big[(m_aV_b\bm w_a+m_bV_a\bm w_b)\cdot G_{ab}\big],
+```
+which need not be zero. Particle masses stay fixed, but constant-field preservation
+does not imply exact conservation of total momentum, kinetic energy, or the estimated
+volume ``\sum_a m_a/\rho_a``. Sun et al. also distinguish quasi-Lagrangian consistency
+from exact momentum conservation. The perturbed-lattice regressions in
+`test/schemes/fluid/shifting_techniques.jl` and `test/systems/edac_system.jl` check
+uniform translation and affine transport, respectively, rather than a global conservation law.
 
 The ``\delta``-SPH method (WCSPH with density diffusion) together with this formulation
 of PST is commonly referred to as ``\delta^+``-SPH.

@@ -113,9 +113,11 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- Integrated Sun shifting now preserves uniform continuity density and transports EDAC
-  pressure along the shifted trajectory. Setting EDAC `alpha=0` disables pressure
-  diffusion without producing a non-finite pressure rate.
+- `ConsistentShiftingSun2019()` and the default `ParticleShiftingTechnique()` use each
+  particle's shift to transport momentum and evolved density in WCSPH and EDAC, preserving
+  uniform fields on single-fluid stencils. Integrated Sun shifting also transports EDAC
+  pressure. Setting EDAC `alpha=0` disables pressure diffusion while retaining compression
+  and shift transport (#1419).
 - The Taylor–Green reference uses the configured box length, density, and physical
   viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
   Validation now compares pressure up to one global offset and exports the pressure
