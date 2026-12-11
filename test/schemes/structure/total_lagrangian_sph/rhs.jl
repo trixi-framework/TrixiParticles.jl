@@ -205,4 +205,69 @@
             end
         end
     end
+
+    @testset verbose=true "Penalty Force" begin
+        # Two particles with unequal masses. The forces (not the accelerations) must be
+        # equal and opposite, also when the denominator of the penalty force is
+        # subnormal in single precision.
+        function penalty_forces(initial_distance, current_distance, density; mass_ratio=2)
+            ELTYPE = typeof(initial_distance)
+            mass = density * initial_distance^3
+            coordinates = ELTYPE[0 initial_distance; 0 0; 0 0]
+            ic = InitialCondition(; coordinates, velocity=zero(coordinates),
+                                  particle_spacing=initial_distance,
+                                  mass=[mass, mass_ratio * mass], density=fill(density, 2))
+            system = TotalLagrangianSPHSystem(ic;
+                                              smoothing_kernel=WendlandC2Kernel{3}(),
+                                              smoothing_length=initial_distance,
+                                              young_modulus=ELTYPE(1e6),
+                                              poisson_ratio=ELTYPE(0.3),
+                                              penalty_force=PenaltyForceGanzenmueller(alpha=ELTYPE(0.1)))
+            F = one(TrixiParticles.SMatrix{3, 3, ELTYPE})
+            initial_pos_diff = SVector(-initial_distance, 0, 0)
+            current_pos_diff = SVector(-current_distance, 0, 0)
+            m_a, m_b = ic.mass
+
+            dv_a = TrixiParticles.add_penalty_force(zero(initial_pos_diff),
+                                                    system.penalty_force, 1, 2,
+                                                    initial_pos_diff, initial_distance,
+                                                    current_pos_diff, current_distance,
+                                                    system, m_a, m_b, density, density,
+                                                    F, F)
+            dv_b = TrixiParticles.add_penalty_force(zero(initial_pos_diff),
+                                                    system.penalty_force, 2, 1,
+                                                    -initial_pos_diff, initial_distance,
+                                                    -current_pos_diff, current_distance,
+                                                    system, m_b, m_a, density, density,
+                                                    F, F)
+
+            # The particle itself, where both distances are exactly zero.
+            dv_self = TrixiParticles.add_penalty_force(zero(initial_pos_diff),
+                                                       system.penalty_force, 1, 1,
+                                                       zero(initial_pos_diff),
+                                                       zero(ELTYPE),
+                                                       zero(current_pos_diff),
+                                                       zero(ELTYPE),
+                                                       system, m_a, m_a, density,
+                                                       density, F, F)
+
+            return m_a * dv_a, m_b * dv_b, dv_self
+        end
+
+        @testset "$(typeof(r0)), r0 = $r0" for r0 in (1.2f-6, 1.0f0, 1.2e-6, 1.0)
+            force_a, force_b, dv_self = penalty_forces(r0, oftype(r0, 1.1) * r0,
+                                                       oftype(r0, 1000))
+            @test !iszero(force_a)
+            @test isapprox(force_a, -force_b, rtol=sqrt(eps(typeof(r0))))
+            @test iszero(dv_self)
+        end
+
+        @testset "Automatic Differentiation" begin
+            # The penalty force of a regular pair must be differentiable.
+            fun = s -> penalty_forces(1.0, s * 1.1, 1000.0)[1][1]
+            derivative = TrixiParticles.ForwardDiff.derivative(fun, 1.0)
+            @test isfinite(derivative)
+            @test !iszero(derivative)
+        end
+    end
 end;
