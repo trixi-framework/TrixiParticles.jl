@@ -187,6 +187,45 @@
         @test density_errors[:relaxed] < density_errors[:perturbed] / 2
     end
 
+    @trixi_testset "2D slip-wall vortex" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "slip_wall_2d",
+                                                  "validation_slip_wall_2d.jl");
+                                         resolutions=(16,), t_end=0.05, n_intervals=5,
+                                         output_directory=mktempdir())
+        @test length(summaries) == 8
+        @test allunique(r.history_file for r in summaries)
+        for r in summaries
+            data = CSV.File(joinpath(output_directory, r.history_file))
+            @test first(data.time) == 0 && last(data.time) == t_end && length(data) == 6
+            @test data.wall_count + data.interior_count == fill(16^2, length(data))
+            @test first(data.wall_count) == 2 * 5 * 16 # a kernel radius at both walls
+            @test first(data.wall_tangential_error) == first(data.wall_normal_error) == 0
+            @test r.min_clearance_dx > 0.2
+            summed_eos = r.solver === :wcsph && r.density_mode === :summation
+            @test r.wall_force_error < (summed_eos ? 0.72 : 0.32)
+            @test r.max_normal < 0.05 && r.max_tangential < 0.05
+        end
+        # A slip wall admits nonzero tangential flow. The analytical solution
+        # extends evenly in its tangential component and oddly in its normal one.
+        for y in (0.0, 1.0)
+            @test SlipWallVortex.velocity((0.25, y), 0.0, nu) == SVector(1.0, 0.0)
+            plus = SlipWallVortex.velocity((0.125, y + 0.01), t_end, nu)
+            minus = SlipWallVortex.velocity((0.125, y - 0.01), t_end, nu)
+            @test plus ≈ SVector(minus[1], -minus[2])
+        end
+        fine = SlipWallVortex.problem(32, :edac, :summation, :gradient, nu, sound_speed,
+                                      t_end; frozen=true)
+        @test isnothing(last(fine.p.semi.systems).boundary_model.viscosity)
+        probe = SlipWallVortex.measure_force(fine)
+        coarse = only(filter(r -> r.solver === :edac && r.density_mode === :summation &&
+                                  r.gradient === :gradient, summaries))
+        @test probe.wall_force_error < coarse.wall_force_error / 3
+        @test probe.interior_force_error < coarse.interior_force_error / 3
+        crossed = merge(coarse, (; min_clearance_dx=-0.01))
+        @test_throws ErrorException SlipWallVortex.check_case(crossed, nothing)
+    end
+
     @trixi_testset "LDC_2D" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(),
