@@ -24,6 +24,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Features
 
+- Added `correct_properties=true` to `ParticleShiftingTechnique` to correct the velocity
+  for the displacement applied in `UpdateCallback` (#1399).
 - Added the `ThrustCalculator` custom quantity to calculate the hydrodynamic force exerted by
   interacting fluid systems on a `TotalLagrangianSPHSystem` along a given `direction` (#1229).
 - Added `StructureMotionCalculator`, a custom quantity for the `PostprocessCallback`

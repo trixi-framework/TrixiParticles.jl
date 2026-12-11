@@ -110,10 +110,7 @@ function (update_callback!::UpdateCallback)(integrator)
             update_transport_velocity!(system, v_ode, semi, integrator)
         end
 
-        foreach_system(semi) do system
-            particle_shifting_from_callback!(u_ode, shifting_technique(system), system,
-                                             v_ode, semi, integrator)
-        end
+        particle_shifting_from_callback!(v_ode, u_ode, semi, integrator)
 
         # If TLSPH is not integrated, the averaged velocity will be updated in the
         # split integration.
