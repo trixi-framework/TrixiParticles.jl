@@ -3,7 +3,7 @@ function interact!(dv, v_particle_system, u_particle_system,
                    v_neighbor_system, u_neighbor_system,
                    particle_system::OpenBoundarySystem{<:BoundaryModelDynamicalPressureZhang},
                    neighbor_system, semi)
-    (; fluid_system, cache) = particle_system
+    (; fluid_system, cache, shifting_technique) = particle_system
 
     sound_speed = system_sound_speed(fluid_system)
 
@@ -11,6 +11,8 @@ function interact!(dv, v_particle_system, u_particle_system,
     neighbor_system_coords = current_coordinates(u_neighbor_system, neighbor_system)
 
     h = initial_smoothing_length(particle_system)
+    zero_distance_threshold = almostzero(h)
+    zero_distance_mode = zero_distance_gradient_mode(particle_system, neighbor_system)
 
     # Loop over all pairs of particles and neighbors within the kernel cutoff
     foreach_point_neighbor(particle_system, neighbor_system,
@@ -19,15 +21,14 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                                                 neighbor,
                                                                                 pos_diff,
                                                                                 distance
-        # Skip neighbors with (almost) the same position because the kernel gradient
-        # is zero, but computing it would divide by zero (see `almostzero`).
+        # Skip neighbors with the same position when both endpoint gradients are zero.
         # Note that `return` only exits the closure, i.e., skips the current neighbor.
-        skip_zero_distance(particle_system) && distance < almostzero(h) && return
+        skip_zero_distance(zero_distance_mode, distance, zero_distance_threshold) && return
 
-        # Now that we know that `distance` is not zero, we can safely call the unsafe
-        # version of the kernel gradient to avoid redundant zero checks.
-        grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff,
-                                                   distance, particle)
+        grad_kernel = local_smoothing_kernel_grad_unsafe(zero_distance_mode,
+                                                         particle_system, pos_diff,
+                                                         distance, particle,
+                                                         zero_distance_threshold)
 
         # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
         # in bounds of the respective system. For performance reasons, we use `@inbounds`
@@ -69,12 +70,25 @@ function interact!(dv, v_particle_system, u_particle_system,
 
         dv_particle = dv_pressure + dv_viscosity_ + dv_pressure_boundary
 
+        # A Zhang buffer follows its own (possibly ramped) shift. Only evolved
+        # velocities need this term; prescribed velocities come from the supplied profile.
+        if shifting_technique isa ParticleShiftingTechnique &&
+           !isnothing(shifting_technique.momentum_equation_term) &&
+           !current_boundary_zone(particle_system, particle).prescribed_velocity
+            dv_particle = @inbounds add_dv_shifting(dv_particle, shifting_technique,
+                                                    particle_system, neighbor_system,
+                                                    v_particle_system, v_neighbor_system,
+                                                    particle, neighbor, m_a, m_b, rho_a,
+                                                    rho_b,
+                                                    v_a, v_b, pos_diff, distance,
+                                                    grad_kernel,
+                                                    system_correction(particle_system))
+        end
+
         for i in 1:ndims(particle_system)
             @inbounds dv[i, particle] += dv_particle[i]
         end
 
-        v_a = current_velocity(v_particle_system, particle_system, particle)
-        v_b = current_velocity(v_neighbor_system, neighbor_system, neighbor)
         v_diff = v_a - v_b
 
         # Propagate `@inbounds` to the continuity equation, which accesses particle data

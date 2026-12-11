@@ -3,6 +3,10 @@
     return v_particle
 end
 
+# Bound the viscous denominator only for near-coincident particles. An additive
+# epsilon*h^2 weakens even well-separated pairs at fixed h/Δx.
+@inline regularized_distance2(distance, epsilon, h) = max(distance^2, epsilon * h^2)
+
 # Unpack the neighboring systems viscosity to dispatch on the viscosity type.
 # This function is only necessary to allow `nothing` as viscosity.
 # Otherwise, we could just apply the viscosity as a function directly.
@@ -23,12 +27,33 @@ end
                             viscosity_correction)
 end
 
+@inline viscosity_kernel_gradient(system, neighbor_system, particle, neighbor,
+                                  pos_diff, distance, grad_kernel) = grad_kernel
+
+# External boundary/structure forces keep their existing gradient: structure
+# reactions already use the exact opposite fluid force. Reciprocal fluid pairs
+# need one antisymmetric gradient even when only one endpoint is corrected.
+@inline function viscosity_kernel_gradient(system::AbstractFluidSystem,
+                                           neighbor_system::AbstractFluidSystem,
+                                           particle, neighbor, pos_diff, distance,
+                                           grad_kernel)
+    if has_asymmetric_gradient(system_correction(system)) ||
+       has_asymmetric_gradient(system_correction(neighbor_system))
+        other_gradient = smoothing_kernel_grad(neighbor_system, -pos_diff, distance,
+                                               neighbor)
+        return (grad_kernel - other_gradient) / 2
+    end
+    return grad_kernel
+end
+
 @propagate_inbounds function add_dv_viscosity(dv_particle,
                                               viscosity, particle_system, neighbor_system,
                                               v_particle_system, v_neighbor_system,
                                               particle, neighbor, pos_diff, distance,
                                               sound_speed, m_a, m_b, rho_a, rho_b,
                                               v_a, v_b, grad_kernel, viscosity_correction=1)
+    grad_kernel = viscosity_kernel_gradient(particle_system, neighbor_system, particle,
+                                            neighbor, pos_diff, distance, grad_kernel)
     return viscosity(dv_particle, particle_system, neighbor_system,
                      v_particle_system, v_neighbor_system,
                      particle, neighbor, pos_diff, distance,
@@ -137,7 +162,9 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `epsilon=0.01`: Parameter to prevent singularities. The squared pair distance in the
+                  denominator is bounded below by `epsilon * h^2`, so only pairs closer
+                  than `sqrt(epsilon) * h` are regularized.
 """
 struct ViscosityMorris{ELTYPE}
     nu::ELTYPE
@@ -188,7 +215,8 @@ end
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
     dv_viscosity = div_fast(m_b * (mu_a + mu_b) * dot(pos_diff, grad_kernel),
-                            rho_a * rho_b * (distance^2 + epsilon * h^2)) * v_diff
+                            rho_a * rho_b * regularized_distance2(distance, epsilon, h)) *
+                   v_diff
     dv_particle += viscosity_correction * dv_viscosity
 
     return dv_particle
@@ -203,7 +231,9 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `epsilon=0.01`: Parameter to prevent singularities. The squared pair distance in the
+                  denominator is bounded below by `epsilon * h^2`, so only pairs closer
+                  than `sqrt(epsilon) * h` are regularized.
 """
 struct ViscosityAdami{ELTYPE}
     nu::ELTYPE
@@ -228,8 +258,9 @@ end
     volume_b = div_fast(m_b, rho_b)
 
     # eta_tilde = 2 * (eta_a * eta_b) / (eta_a + eta_b)
-    # tmp = eta_tilde / (distance^2 + epsilon * h^2) / m_a
-    tmp = div_fast(2 * eta_a * eta_b, (eta_a + eta_b) * (distance^2 + epsilon * h^2) * m_a)
+    # tmp = eta_tilde / max(distance^2, epsilon * h^2) / m_a
+    tmp = div_fast(2 * eta_a * eta_b,
+                   (eta_a + eta_b) * regularized_distance2(distance, epsilon, h) * m_a)
 
     # This formulation was introduced by Hu and Adams (2006). https://doi.org/10.1016/j.jcp.2005.09.001
     # They argued that the formulation is more flexible because of the possibility to formulate
@@ -322,7 +353,9 @@ This model is appropriate for turbulent flows where unresolved scales contribute
 # Keywords
 - `nu`:      Standard kinematic viscosity.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities. It regularizes the strain-rate
+                   estimate above and bounds the squared pair distance in the viscous
+                   denominator below by `epsilon * h^2`.
 """
 struct ViscosityAdamiSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -444,7 +477,9 @@ This model is appropriate for turbulent flows where unresolved scales contribute
 # Keywords
 - `nu`:      Standard kinematic viscosity.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities. It regularizes the strain-rate
+                   estimate above and bounds the squared pair distance in the viscous
+                   denominator below by `epsilon * h^2`.
 """
 struct ViscosityMorrisSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -503,7 +538,8 @@ end
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
     dv_viscosity = div_fast(m_b * (mu_a + mu_b) * dot(pos_diff, grad_kernel),
-                            rho_a * rho_b * (distance^2 + epsilon * h^2)) * v_diff
+                            rho_a * rho_b * regularized_distance2(distance, epsilon, h)) *
+                   v_diff
     dv_particle += viscosity_correction * dv_viscosity
 
     return dv_particle
@@ -528,7 +564,8 @@ See [the docs on viscosity](@ref viscosity_sph) for an overview and comparison o
 - `lambda`:  Time constant of the Carreau-Yasuda law.
 - `a`:       Yasuda parameter controlling the transition shape.
 - `n`:       Power-law index (shear-thinning/thickening behavior).
-- `epsilon`: Dimensionless regularization in the Adami viscous-force denominator.
+- `epsilon`: Dimensionless regularization in the Adami viscous-force denominator:
+             the squared pair distance is bounded below by `epsilon * h^2`.
 - `shear_rate_epsilon`: Dimensionless lower bound for the distance used in the
                         pairwise shear-rate estimate, scaled by the smoothing length.
 """

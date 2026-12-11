@@ -1,9 +1,11 @@
 using TrixiParticles
+using Statistics: mean
+using LinearAlgebra: norm
 
 # ==========================================================================================
 # ==== Resolution
 # P. Ramachandran, K. Puri
-# "Entropically damped artiﬁcial compressibility for SPH".
+# "Entropically damped artificial compressibility for SPH".
 # In: Computers and Fluids, Volume 179 (2019), pages 579-594.
 # https://doi.org/10.1016/j.compfluid.2018.11.023
 # The paper provides reference data for particle spacings particle_spacings = [0.02, 0.01, 0.005]
@@ -13,86 +15,45 @@ particle_spacing = 0.02
 # ==== Experiment Setup
 tspan = (0.0, 5.0)
 reynolds_number = 100.0
+box_length = 1.0
+output_root = "out_tgv"
 
-density_calculators = [ContinuityDensity(), SummationDensity()]
-perturb_coordinates = [false, true]
+density_calculators = (ContinuityDensity(), SummationDensity())
+# Every selected layout is run with both density calculators and both solvers.
+# Set to (:lattice, :perturbed, :relaxed) to compare the three initial placements.
+particle_layouts = (:relaxed,)
 
-# Define `average_pressure` for WCSPH, so that we can use the same code below for WCSPH
-@inline function TrixiParticles.average_pressure(system::WeaklyCompressibleSPHSystem,
-                                                 particle)
-    return zero(eltype(system))
+# Relative L1 error in speed.
+function compute_l1v_error(system, data, t)
+    exact_speed = [norm(velocity_function(x, t)) for x in eachcol(data.coordinates)]
+    speed = norm.(eachcol(data.velocity))
+    return sum(abs, speed .- exact_speed) / sum(exact_speed)
 end
 
-function compute_l1v_error(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
-    v_analytical_avg = 0.0
-    v_avg = 0.0
-
-    v = TrixiParticles.wrap_v(v_ode, system, semi)
-    u = TrixiParticles.wrap_u(u_ode, system, semi)
-
-    for particle in TrixiParticles.eachparticle(system)
-        position = TrixiParticles.current_coords(u, system, particle)
-
-        v_mag = TrixiParticles.norm(TrixiParticles.current_velocity(v, system, particle))
-        v_analytical = TrixiParticles.norm(velocity_function(position, t))
-
-        v_analytical_avg += abs(v_analytical)
-        v_avg += abs(v_mag - v_analytical)
-    end
-    v_analytical_avg /= nparticles(system)
-
-    v_avg /= nparticles(system)
-
-    return v_avg /= v_analytical_avg
+function compute_l1p_error(system, data, t)
+    exact_pressure = [pressure_function(x, t) for x in eachcol(data.coordinates)]
+    difference = data.pressure .- exact_pressure
+    # Pressure is defined up to one spatially constant offset, even on an irregular cloud.
+    return mean(abs, difference .- mean(difference)) / maximum(abs, exact_pressure)
 end
 
-function compute_l1p_error(system, dv_ode, du_ode, v_ode, u_ode, semi, t)
-    p_max_exact = 0.0
-
-    L1p = 0.0
-
-    v = TrixiParticles.wrap_v(v_ode, system, semi)
-    u = TrixiParticles.wrap_u(u_ode, system, semi)
-
-    for particle in TrixiParticles.eachparticle(system)
-        position = TrixiParticles.current_coords(u, system, particle)
-
-        # compute pressure error
-        p_analytical = pressure_function(position, t)
-        p_max_exact = max(p_max_exact, abs(p_analytical))
-
-        # p_computed - p_average
-        p_computed = TrixiParticles.current_pressure(v, system, particle) -
-                     TrixiParticles.average_pressure(system, particle)
-        L1p += abs(p_computed - p_analytical)
-    end
-
-    L1p /= nparticles(system)
-
-    return L1p /= p_max_exact
+function pressure_fluctuation(system, data, t)
+    return data.pressure .- mean(data.pressure)
 end
 
-# The pressure plotted in the paper is the difference of the local pressure minus
-# the average of the pressure of all particles.
-function diff_p_loc_p_avg(system, dv_ode, du_ode, v, u, semi, t)
-    p_avg_tot = avg_pressure(system, dv_ode, du_ode, v, u, semi, t)
-
-    return v[end, :] .- p_avg_tot
-end
-
-for density_calculator in density_calculators, perturbation in perturb_coordinates,
-    wcsph in [false, true]
-    n_particles_xy = round(Int, 1.0 / particle_spacing)
+for layout in particle_layouts, density_calculator in density_calculators,
+    wcsph in (false, true)
+    n_particles_xy = round(Int, box_length / particle_spacing)
 
     name_density_calculator = density_calculator isa SummationDensity ?
                               "summation_density" : "continuity_density"
-    name_perturbation = perturbation ? "_perturbed" : ""
+    layout_suffix = layout === :lattice ? "" : "_$layout"
 
-    output_directory = joinpath("out_tgv", name_density_calculator * name_perturbation,
+    output_directory = joinpath(output_root, name_density_calculator * layout_suffix,
                                 wcsph ? "wcsph" : "edac",
                                 "validation_run_taylor_green_vortex_2d_nparticles_$(n_particles_xy)x$(n_particles_xy)")
     saving_callback = SolutionSavingCallback(; dt=0.02, output_directory,
-                                             p_avg=diff_p_loc_p_avg)
+                                             p_avg=pressure_fluctuation)
 
     pp_callback = PostprocessCallback(; dt=0.02, L1v=compute_l1v_error,
                                       L1p=compute_l1p_error, output_directory,
@@ -102,6 +63,7 @@ for density_calculator in density_calculators, perturbation in perturb_coordinat
     # Import variables into scope
     trixi_include(@__MODULE__,
                   joinpath(examples_dir(), "fluid", "taylor_green_vortex_2d.jl");
-                  density_calculator, perturb_coordinates=perturbation, wcsph,
-                  particle_spacing, reynolds_number, tspan, saving_callback, pp_callback)
+                  density_calculator, particle_layout=layout, wcsph,
+                  particle_spacing, box_length, reynolds_number, tspan, saving_callback,
+                  pp_callback)
 end

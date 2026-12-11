@@ -112,7 +112,7 @@ An additional force term ``\tilde{\bm{f}}_{ab}`` is introduced in the momentum e
 ```math
 \tilde{\bm{f}}_{ab} =
 m_a m_b \frac{(\mu_a + \mu_b)\, \bm{r}_{ab} \cdot \nabla_a W_{ab}}
-{\rho_a \rho_b (\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2)}\, \bm{v}_{ab},
+{\rho_a \rho_b \max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h^2)}\, \bm{v}_{ab},
 ```
 
 where:
@@ -122,7 +122,11 @@ where:
 - ``\bm{v}_{ab} = \bm{v}_a - \bm{v}_b`` represents the relative velocity between particles,
 - `` h `` is the smoothing length,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter to prevent singularities.
+- `` \epsilon `` is a small positive, dimensionless parameter. The distance floor only
+  affects pairs closer than ``\sqrt{\epsilon}\,h``. By contrast, the additive denominator
+  ``r^2 + \epsilon h^2``, with ``r = \Vert \bm{r}_{ab} \Vert > 0``, reduces the force
+  magnitude by a fraction ``\epsilon h^2/(r^2 + \epsilon h^2)`` relative to using ``r^2``.
+  For a pair at ``r=\Delta x``, that fraction stays constant under refinement at fixed ``h/\Delta x``.
 
 #### ViscosityAdami
 
@@ -139,7 +143,7 @@ The viscous interaction is modeled through the following pairwise force:
 \left( V_a^2 + V_b^2 \right)\,
 \bar{\eta}_{ab}\,
 \frac{\nabla_a W_{ab} \cdot \bm{r}_{ab}}
-{\Vert \bm{r}_{ab} \Vert^2 + \epsilon h_{ab}^2}\,
+{\max(\Vert \bm{r}_{ab} \Vert^2, \epsilon h_{ab}^2)}\,
 \bm{v}_{ab}.
 ```
 
@@ -150,7 +154,8 @@ where:
 - `` V_a = m_a / \rho_a`` and `` V_b = m_b / \rho_b`` are the particle volumes,
 - `` h_{ab} = \frac{1}{2}(h_a + h_b) `` is the arithmetic mean of the smoothing lengths,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter that prevents singularities (see [Ramachandran (2019)](@cite Ramachandran2019)).
+- `` \epsilon `` is a small parameter that prevents singularities for near-coincident
+  particles (see [Ramachandran (2019)](@cite Ramachandran2019) and `ViscosityMorris` above).
 
 The inter-particle-averaged shear stress is defined as:
 
@@ -211,10 +216,34 @@ Pages = [joinpath("schemes", "fluid", "viscosity.jl")]
 
 ## [Corrections](@id corrections)
 
+Gradient corrections generally make the two kernel gradients of a particle pair asymmetric.
+The corresponding eight-argument pressure formulations are therefore selected when either
+particle's hydrodynamic correction can produce an asymmetric gradient, even when a particular
+pair happens to satisfy
+``\nabla W_b = -\nabla W_a``. In that symmetric case, the asymmetric formulation reduces to
+the standard symmetric formulation.
+
+Both directed evaluations of a pair use the same two gradients with reversed roles. This
+antisymmetric combination preserves pairwise linear momentum.
+Since corrected gradients are generally not parallel to the particle separation, the resulting
+force is not necessarily central and does not in general preserve angular momentum. The usual
+linear- and angular-momentum guarantee applies to symmetric radial kernel gradients.
+
+When EDAC average-pressure reduction is enabled, two interacting EDAC particles use the
+arithmetic mean of their local pressure offsets. The shared pair offset ensures that both
+directed evaluations use identical reduced pair pressures, which is required for the
+antisymmetric corrected-gradient formulation to preserve linear momentum. Interactions between
+schemes using different pressure formulations do not gain a conservation guarantee from this
+construction.
+
+For fluid-structure interaction, a `TotalLagrangianSPHSystem` keeps its structural smoothing
+kernel independent from the hydrodynamic kernel stored in its boundary model. Hydrodynamic
+correction caches and fluid pressure interactions use the boundary-model kernel and smoothing
+length.
 For fluid-structure interaction with a [`TotalLagrangianSPHSystem`](@ref) or a
-[`RigidBodySystem`](@ref), the structure's [`BoundaryModelDummyParticles`](@ref) must use
-`correction=nothing`. See [Boundary Corrections](@ref boundary_corrections) for how
-the corrected fluid gradient and the boundary gradient enter the pressure acceleration.
+[`RigidBodySystem`](@ref), the structure's [`BoundaryModelDummyParticles`](@ref) can specify
+its own `gradient_correction`. See [Boundary Corrections](@ref boundary_corrections) for
+how the fluid and boundary gradients enter the pressure acceleration.
 
 ```@autodocs
 Modules = [TrixiParticles]
@@ -227,9 +256,9 @@ Pages = [joinpath("general", "corrections.jl")]
 
 ### Overview of surface normal calculation in SPH
 
-Surface normals are essential for modeling surface tension as they provide the directionality
-of forces acting at the fluid interface. They are calculated based on the particle properties and
-their spatial distribution.
+Surface normals provide the directionality of forces acting at the fluid interface. They are
+used by the full Akinci model and both Morris models, but not by the cohesion-only Akinci model.
+They are calculated based on the particle properties and their spatial distribution.
 
 #### Color field and gradient-based surface normals
 
@@ -303,6 +332,17 @@ In the following table some values are shown for reference. The values marked wi
 | **Water**       | 0.07288  [Lange](@cite Lange2005)               |
 | **Mercury**     | 0.486502 [Lange](@cite Lange2005)               |
 
+### Model configuration
+
+All surface tension coefficients must be finite and non-negative. A zero coefficient disables
+the fluid-fluid surface force. Wall adhesion is controlled independently by the boundary's
+`adhesion_coefficient`.
+
+`CohesionForceAkinci` only evaluates the pairwise cohesion and optional wall-adhesion forces.
+It does not require surface normals or `reference_particle_spacing`. The full
+`SurfaceTensionAkinci` model and both Morris models require a surface-normal method. When one
+of these models is selected without an explicit method, `ColorfieldSurfaceNormal()` is used.
+
 ### [Akinci-based intra-particle force surface tension and wall adhesion model](@id akinci_ipf)
 
 The [Akinci](@cite Akinci2013) model divides surface tension into distinct force components,
@@ -365,6 +405,10 @@ A(r) = \frac{0.007}{h_c^{3.25}}
 0, & \text{otherwise.}
 \end{cases}
 ```
+
+The published adhesion kernel uses a three-dimensional normalization. In two-dimensional
+simulations, `adhesion_coefficient` is therefore an empirical numerical parameter and may need
+to be adjusted when changing the particle spacing or smoothing length.
 
 ---
 
