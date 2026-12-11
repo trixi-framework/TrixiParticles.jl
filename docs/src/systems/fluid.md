@@ -122,11 +122,11 @@ where:
 - ``\bm{v}_{ab} = \bm{v}_a - \bm{v}_b`` represents the relative velocity between particles,
 - `` h `` is the smoothing length,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter to prevent singularities. It only affects pairs
-  closer than ``\sqrt{\epsilon}\, h``. The frequently used additive form
-  ``\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2`` weakens every pair by the relative amount
-  ``\epsilon h^2 / \Vert \bm{r}_{ab} \Vert^2``, which does not vanish under refinement
-  at a fixed ratio ``h/\Delta x``.
+- `` \epsilon `` is a small positive, dimensionless parameter. The distance floor only
+  affects pairs closer than ``\sqrt{\epsilon}\,h``. By contrast, the additive denominator
+  ``r^2 + \epsilon h^2``, with ``r = \Vert \bm{r}_{ab} \Vert > 0``, reduces the force
+  magnitude by a fraction ``\epsilon h^2/(r^2 + \epsilon h^2)`` relative to using ``r^2``.
+  For a pair at ``r=\Delta x``, that fraction stays constant under refinement at fixed ``h/\Delta x``.
 
 #### ViscosityAdami
 
