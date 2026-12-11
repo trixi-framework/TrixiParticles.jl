@@ -38,6 +38,26 @@
                    for file in files)
     end
 
+    @trixi_testset "No-slip Stokes decay" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(validation_dir(), "no_slip_2d",
+                                                  "validation_no_slip_2d.jl");
+                                         resolutions=(16,), t_end=0.12, n_intervals=4,
+                                         output_directory=mktempdir())
+        @test length(summaries) == 8 && allunique(r.history_file for r in summaries)
+        for r in summaries
+            history = CSV.File(joinpath(output_directory, r.history_file))
+            @test first(history.t) == 0 && last(history.t) == t_end && length(history) == 5
+            @test 0.96 < r.drag_ratio < 1.02
+            @test last(history.momentum) ≈ exp(-nu * pi^2 * t_end) atol=0.002
+            @test r.wall_error < 0.008 && r.interior_error < 0.004
+        end
+        # Loss of tangential momentum must come from the no-slip wall traction.
+        control = NoSlipStokesMode.channel(16, :edac, :continuity, true, nu, t_end;
+                                           no_slip=false)
+        @test abs(NoSlipStokesMode.initial_drag(control, nu)) < 1e-10
+    end
+
     @trixi_testset "general" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(), "general",
