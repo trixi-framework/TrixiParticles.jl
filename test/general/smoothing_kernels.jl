@@ -96,8 +96,12 @@
             LaguerreGaussKernel
         ]
 
-        # Test 4 different smoothing lengths
-        smoothing_lengths = 0.25:0.25:1
+        # Truncated kernels are not zero at the end of the compact support
+        truncated_kernels = [GaussianKernel, LaguerreGaussKernel]
+
+        # Test 4 smoothing lengths that are exactly representable in binary
+        # and 2 that are not.
+        smoothing_lengths = (0.25, 0.5, 0.75, 1.0, 0.09, 0.11)
 
         for ndims in 1:3
             kernels_ndims = ndims == 1 ? kernels_1d : kernels
@@ -105,16 +109,21 @@
             @testset "$kernel_type{$ndims}" for kernel_type in kernels_ndims
                 kernel_ = kernel_type{ndims}()
 
-                for h in smoothing_lengths
+                for ELTYPE in (Float64, Float32), h in ELTYPE.(smoothing_lengths)
                     compact_support_ = TrixiParticles.compact_support(kernel_, h)
                     # Test 16 different radii, including radii outside of the compact
                     # support, where the kernel and its derivative must be exactly zero.
-                    radii = 0:(0.1 * compact_support_):(compact_support_ * 1.5)
+                    radii = collect(0:(compact_support_ / 10):(compact_support_ * 3 / 2))
+                    # Also test the end of the compact support and a very large radius,
+                    # for which no factor of the kernel may overflow.
+                    append!(radii, (prevfloat(compact_support_), compact_support_,
+                                    nextfloat(compact_support_), floatmax(h) / 2))
 
                     if kernel_ isa SpikyKernel
                         # The Spiky kernel is not differentiable at r=0,
                         # but its derivative must not divide by zero.
-                        @test isfinite(TrixiParticles.kernel_deriv_div_r(kernel_, 0.0, h))
+                        @test isfinite(TrixiParticles.kernel_deriv_div_r(kernel_, zero(h),
+                                                                         h))
                         radii = radii[2:end]
                     end
 
@@ -126,11 +135,17 @@
                         # Analytical derivative with `kernel_deriv`
                         analytic_deriv = TrixiParticles.kernel_deriv(kernel_, r, h)
 
-                        # This should work with very tight tolerances
+                        # This should work with very tight tolerances.
+                        # The kernel derivative scales with `h^-(ndims + 1)`.
                         @test isapprox(analytic_deriv, automatic_deriv,
-                                       rtol=5e-15, atol=4 * eps())
+                                       rtol=25 * eps(ELTYPE),
+                                       atol=4 * eps(ELTYPE) / h^(ndims + 1))
 
-                        if r >= compact_support_
+                        # At the end of the compact support, the other kernels are
+                        # continuous and can be nonzero in the order of the rounding
+                        # error of `r / h`.
+                        if r > compact_support_ ||
+                           (r == compact_support_ && kernel_type in truncated_kernels)
                             @test iszero(TrixiParticles.kernel(kernel_, r, h))
                             @test iszero(analytic_deriv)
                         end
@@ -178,6 +193,16 @@
 
                     result = TrixiParticles.kernel_deriv(kernel_, h / 2, h)
                     @test typeof(result) == typeof(h)
+
+                    # Integer radii are valid inputs.
+                    result = TrixiParticles.kernel_deriv(kernel_, 0, h)
+                    @test typeof(result) == typeof(h)
+
+                    # The gradient of a particle with itself is exactly zero.
+                    pos_diff = zero(SVector{ndims, typeof(h)})
+                    result = TrixiParticles.kernel_grad(kernel_, pos_diff, zero(h), h)
+                    @test iszero(result)
+                    @test eltype(result) == typeof(h)
                 end
             end
         end
