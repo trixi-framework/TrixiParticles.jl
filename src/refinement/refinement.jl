@@ -26,7 +26,7 @@ end
                        refinement_criteria=SpatialRefinementCriterion(),
                        splitting_pattern=HexagonalSplitting(),
                        max_mass_factor=1.05, min_mass_factor=0.5,
-                       shifting_technique=ShiftingHaftu())
+                       refinement_shifting=ShiftingHaftu())
 
 Adaptive particle refinement for fluid systems following
 [Haftu et al. (2022)](@cite Haftu2022), to be passed as `particle_refinement` to an
@@ -75,7 +75,7 @@ A larger `max_points_per_cell` passed to the cell list is kept.
                              lighter than this can merge (see `min_mass_factor`).
 - `min_mass_factor`:         After splitting, particles lighter than `min_mass_factor`
                              times the reference mass of their target spacing are merged.
-- `shifting_technique`:      Shifting of the particles after splitting and merging, see
+- `refinement_shifting`:     Shifting of the particles after splitting and merging, see
                              [`ShiftingHaftu`](@ref). With `nothing`, the particles are
                              not shifted, but their smoothing lengths are still updated.
 
@@ -411,7 +411,7 @@ function Base.show(io::IO, ::MIME"text/plain", refinement::ParticleRefinement)
             "splitting pattern" => nameof(typeof(refinement.splitting_pattern)),
             "max mass factor" => refinement.max_mass_factor,
             "min mass factor" => refinement.min_mass_factor,
-            "shifting technique" => refinement.shifting_technique
+            "shifting technique" => refinement.refinement_shifting
         ]
         summary_box(io, "ParticleRefinement", setup)
     end
