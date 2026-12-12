@@ -25,34 +25,12 @@ function create_cache_shifting(initial_condition, ::AbstractShiftingTechnique)
     return (; delta_v)
 end
 
-resize_cache_shifting!(cache, ::Nothing, NDIMS, n) = cache
+resize_cache_shifting!(cache, ::Nothing, system, n) = cache
 
-function resize_cache_shifting!(cache, ::AbstractShiftingTechnique, NDIMS, n)
-    resize_and_fill!(cache.delta_v, NDIMS * n, zero(eltype(cache.delta_v)))
+function resize_cache_shifting!(cache, ::AbstractShiftingTechnique, system, n)
+    resize_and_fill!(cache.delta_v, ndims(system) * n, zero(eltype(cache.delta_v)))
 
     return cache
-end
-
-# Index of the `i`-th component of `particle` in a flat vector with `NDIMS` entries
-# per particle
-@inline linear_index_vector(i, particle, NDIMS) = (particle - 1) * NDIMS + i
-
-# Return the entries of `particle` in a flat vector with `NDIMS` entries per particle
-# as an `SVector`
-@propagate_inbounds function extract_svector_flat(A, ::Val{NDIMS},
-                                                  particle) where {NDIMS}
-    return SVector(ntuple(@inline(i->A[linear_index_vector(i, particle, NDIMS)]), NDIMS))
-end
-
-# Add `value` to the entries of `particle` in a flat vector with `length(value)` entries
-# per particle
-@propagate_inbounds function add_svector_flat!(A, value, particle)
-    NDIMS = length(value)
-    for i in 1:NDIMS
-        A[linear_index_vector(i, particle, NDIMS)] += value[i]
-    end
-
-    return A
 end
 
 # `δv` is the correction to the particle velocity due to the shifting.
@@ -601,7 +579,9 @@ end
 # As in the shifting of Haftu et al. (Eq. 15), the kernel is evaluated with the averaged
 # smoothing length `h_ab` of the pair, and `Wdx` with the corresponding particle spacing.
 # The scaling with the smoothing length and the particle spacing uses the values
-# of `particle`. With equal smoothing lengths, this is the method above.
+# of `particle`, where the particle spacing is the smoothing length divided by
+# `smoothing_length_factor`, as for `Wdx`. With equal smoothing lengths, this is the
+# method above.
 @fastpow function update_shifting_inner!(::Val{true}, system,
                                          shifting::ParticleShiftingTechnique,
                                          v, u, v_ode, u_ode, semi)
@@ -638,7 +618,7 @@ end
 
             h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
             h_ab = (h_a + h_b) / 2
-            dx_a = particle_spacing(system, particle)
+            dx_a = h_a / smoothing_length_factor
 
             W = kernel(smoothing_kernel, distance, h_ab)
             Wdx = kernel(smoothing_kernel, h_ab / smoothing_length_factor, h_ab)

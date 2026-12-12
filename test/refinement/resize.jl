@@ -127,6 +127,18 @@
         end
         delta_v_old = has_shifting ? copy(fluid_system.cache.delta_v) : nothing
 
+        # The caches of the shifting after splitting and merging (flat vectors with
+        # `NDIMS` entries per particle or one entry per particle).
+        shifting_caches = (shift=2, total_shift=2, relative_shift=1,
+                           velocity_correction=2, pressure_correction=1,
+                           density_correction=1)
+        for name in keys(shifting_caches)
+            cache_ = getproperty(fluid_system.cache, name)
+            cache_ .= 0.1 .* cos.(eachindex(cache_))
+        end
+        shifting_caches_old = map(name -> copy(getproperty(fluid_system.cache, name)),
+                                  keys(shifting_caches))
+
         v_fluid_old = copy(v_fluid)
         u_fluid_old = copy(u_fluid)
         v_other_old = copy(TrixiParticles.wrap_v(v_ode, other_system, semi))
@@ -185,6 +197,22 @@
                 @test length(delta_v) == 2 * n_new
                 @test delta_v[1:(2 * n_old)] == delta_v_old
                 @test iszero(delta_v[(2 * n_old + 1):end])
+            end
+
+            @testset "Caches of the Refinement" begin
+                for (name, n_components, old) in zip(keys(shifting_caches),
+                        values(shifting_caches),
+                        shifting_caches_old)
+                    cache_ = getproperty(fluid_system.cache, name)
+                    @test length(cache_) == n_components * n_new
+                    @test cache_[1:(n_components * n_old)] == old
+                    @test iszero(cache_[(n_components * n_old + 1):end])
+                end
+
+                for name in (:target_spacing, :target_spacing_tmp, :is_fixed,
+                     :split_candidate, :merge_partner, :merge_pair)
+                    @test length(getproperty(fluid_system.cache, name)) == n_new
+                end
             end
         end
 

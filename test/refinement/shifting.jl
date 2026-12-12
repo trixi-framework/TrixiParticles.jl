@@ -179,7 +179,7 @@
                 @test isapprox(rho_new - rho_old, dot(grad_rho, shift), rtol=0.05)
             else
                 # The summation density is computed from the shifted positions
-                # in the next evaluation of the right-hand side
+                # in the next evaluation of the right-hand side.
                 @test rho_new == rho_old
             end
         end
@@ -219,16 +219,16 @@
         @test isapprox(h[far_away], smoothing_length, rtol=1e-12)
     end
 
-    @testset verbose=true "Shifting Technique of the Refinement" begin
+    @testset verbose=true "Shifting of the Refinement" begin
         offset = [0.2, -0.1] * particle_spacing
 
         # Shift the perturbed fluid and return the shifted position of `center`
-        function shifted_center(shifting_technique)
+        function shifted_center(refinement_shifting)
             particle_refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2,
                                                                     min_spacing=0.025,
                                                                     max_spacing=0.05,
                                                                     reference_density,
-                                                                    shifting_technique)
+                                                                    refinement_shifting)
             fluid = perturbed_fluid(offset)
             v_ode, u_ode,
             semi = semidiscretize_systems(edac(fluid; particle_refinement))
@@ -247,12 +247,12 @@
         end
 
         @testset "Default" begin
-            (; shifting_technique) = refinement
-            @test shifting_technique isa TrixiParticles.ShiftingHaftu
-            @test shifting_technique.max_iterations == 100
-            @test shifting_technique.tolerance == 2e-3
-            @test shifting_technique.theta == 0.5
-            @test shifting_technique.max_shift_factor == 0.05
+            (; refinement_shifting) = refinement
+            @test refinement_shifting isa TrixiParticles.ShiftingHaftu
+            @test refinement_shifting.max_iterations == 100
+            @test refinement_shifting.tolerance == 2e-3
+            @test refinement_shifting.theta == 0.5
+            @test refinement_shifting.max_shift_factor == 0.05
         end
 
         @testset "Without Shifting" begin
@@ -266,6 +266,62 @@
             # One iteration shifts by `theta` times Eq. 15, but at most `0.05 h`
             @test 0 < norm(shift_single) <= (1 + 1e-12) * 0.05 * smoothing_length
             @test norm(shift_single) < norm(shift_default)
+        end
+
+        @testset "Maximum Number of Iterations" begin
+            @test_throws ArgumentError TrixiParticles.ShiftingHaftu(max_iterations=0)
+            @test_throws ArgumentError TrixiParticles.ShiftingHaftu(max_iterations=-1)
+            @test TrixiParticles.ShiftingHaftu(max_iterations=1).max_iterations == 1
+        end
+
+        @testset "Cap of the Iterations" begin
+            # Without a tolerance, all iterations are done. Each iteration shifts a particle
+            # by at most `max_shift_factor * h`, so the total shift grows with the number
+            # of iterations until the particle reaches its equilibrium.
+            max_shift = 0.05 * smoothing_length
+            shifts = map(1:3) do max_iterations
+                shifted_center(TrixiParticles.ShiftingHaftu(; max_iterations,
+                                                            tolerance=0.0))
+            end
+
+            for (max_iterations, shift) in enumerate(shifts)
+                @test norm(shift) <= (1 + 1e-12) * max_iterations * max_shift
+            end
+            @test norm(shifts[1]) < norm(shifts[2]) < norm(shifts[3])
+        end
+
+        @testset "Early Exit" begin
+            # With a huge tolerance, the first iteration is the last one
+            shift_single = shifted_center(TrixiParticles.ShiftingHaftu(max_iterations=1))
+            shift_early = shifted_center(TrixiParticles.ShiftingHaftu(max_iterations=100,
+                                                                      tolerance=1e10))
+            shift_all = shifted_center(TrixiParticles.ShiftingHaftu(max_iterations=100,
+                                                                    tolerance=0.0))
+
+            @test shift_early == shift_single
+            @test !isapprox(shift_all, shift_early, rtol=1e-3)
+        end
+    end
+
+    @testset verbose=true "Transport Velocity Formulation Is Rejected" begin
+        shifting_technique = TransportVelocityAdami(background_pressure=1.0)
+        error_str = "`TransportVelocityAdami` is not supported with particle refinement"
+
+        @testset "WCSPH" begin
+            system = wcsph(tank.fluid; shifting_technique)
+            @test_throws "$error_str" Semidiscretization(system)
+        end
+
+        @testset "EDAC" begin
+            system = edac(tank.fluid; shifting_technique)
+            @test_throws "$error_str" Semidiscretization(system)
+        end
+
+        @testset "Without Refinement Next to a Refined System" begin
+            system = wcsph(tank.fluid)
+            system_tvf = wcsph(tank.fluid; shifting_technique,
+                               particle_refinement=nothing, buffer_size=nothing)
+            @test_throws "$error_str" Semidiscretization(system, system_tvf)
         end
     end
 
@@ -300,6 +356,92 @@
             @test any(!iszero, delta_v_constant)
             @test isapprox(delta_v_uniform, delta_v_constant, rtol=1e-12)
         end
+    end
+
+    @testset verbose=true "Spacing From the Smoothing Length" begin
+        # The particle spacing in the shifting velocity is `h_a / smoothing_length_factor`,
+        # the same as in `Wdx`, and not computed from the mass.
+        # The masses are not consistent with the smoothing lengths on purpose.
+        coordinates = [0.0 0.07
+                       0.0 0.02]
+        mass = [2.5, 1.5]
+        rho_a, rho_b = 1010.0, 990.0
+        pair = InitialCondition(; coordinates, mass, density=[rho_a, rho_b],
+                                particle_spacing)
+        pos_diff = SVector(-0.07, -0.02)
+        distance = norm(pos_diff)
+        h_a, h_b = 0.05, 0.065
+        shifting = ParticleShiftingTechnique(v_max_factor=0.5)
+        factor = refinement.smoothing_length_factor
+
+        system = WeaklyCompressibleSPHSystem(pair; smoothing_kernel, smoothing_length,
+                                             state_equation,
+                                             density_calculator=ContinuityDensity(),
+                                             shifting_technique=shifting,
+                                             particle_refinement=refinement)
+        semi = Semidiscretization(system; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        system = semi.systems[1]
+        TrixiParticles.set_particle_smoothing_length!(system, 1, h_a)
+        TrixiParticles.set_particle_smoothing_length!(system, 2, h_b)
+        v = TrixiParticles.wrap_v(v_ode, system, semi)
+        u = TrixiParticles.wrap_u(u_ode, system, semi)
+        TrixiParticles.set_particle_velocity!(v, system, 1, [1.0, 0.0])
+
+        TrixiParticles.update_shifting_inner!(system, shifting, v, u, v_ode, u_ode, semi)
+        delta_v = TrixiParticles.extract_svector_flat(system.cache.delta_v, Val(2), 1)
+
+        h_ab = (h_a + h_b) / 2
+        W = TrixiParticles.kernel(smoothing_kernel, distance, h_ab)
+        Wdx = TrixiParticles.kernel(smoothing_kernel, h_ab / factor, h_ab)
+        grad_kernel = TrixiParticles.kernel_grad(smoothing_kernel, pos_diff, distance, h_ab)
+        v_max = TrixiParticles.v_max(shifting, v, system)
+        dx_a = h_a / factor
+        expected = -v_max * (2 * h_a)^2 / (2 * dx_a) * (1 + (W / Wdx)^4 * 2 / 10) *
+                   mass[2] / (rho_a + rho_b) * grad_kernel
+
+        @test !iszero(expected)
+        @test isapprox(delta_v, expected, rtol=1e-12)
+    end
+
+    @testset verbose=true "`Float32`" begin
+        # The shifting stays in `Float32` and agrees with `Float64`
+        fluid = perturbed_fluid([0.2, -0.1] * particle_spacing)
+        fluid32 = InitialCondition(; coordinates=Float32.(fluid.coordinates),
+                                   mass=Float32.(fluid.mass),
+                                   density=Float32.(fluid.density),
+                                   particle_spacing=Float32(particle_spacing))
+
+        function shifted(fluid, ELTYPE)
+            system = WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
+                                                 smoothing_length=ELTYPE(smoothing_length),
+                                                 state_equation,
+                                                 density_calculator=ContinuityDensity(),
+                                                 particle_refinement=refinement,
+                                                 buffer_size=4)
+            semi = Semidiscretization(system; neighborhood_search,
+                                      parallelization_backend=SerialBackend())
+            ode = semidiscretize(semi, (0.0, 0.1))
+            v_ode, u_ode = ode.u0.x
+            semi = ode.p.semi
+            system = semi.systems[1]
+
+            TrixiParticles.shift_particles!(semi, v_ode, u_ode)
+            u = TrixiParticles.wrap_u(u_ode, system, semi)
+
+            return system, copy(u[:, center])
+        end
+
+        system32, position32 = shifted(fluid32, Float32)
+        _, position64 = shifted(fluid, Float64)
+
+        @test eltype(position32) == Float32
+        @test eltype(TrixiParticles.smoothing_length(system32)) == Float32
+        @test eltype(system32.cache.total_shift) == Float32
+        @test isapprox(position32, position64, rtol=1e-4)
     end
 
     @testset verbose=true "Momentum Equation Term (Eq. 12 and 13)" begin

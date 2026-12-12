@@ -19,7 +19,7 @@ struct ParticleRefinement{ELTYPE, RC, SP, SC}
     # that corresponds to the target spacing of the particle (see `reference_mass`)
     max_mass_factor::ELTYPE
     min_mass_factor::ELTYPE # Merge limit after splitting, see `merge_particles!`
-    shifting_technique::SC # Shifting after splitting and merging, see `shift_particles!`
+    refinement_shifting::SC # Shifting after splitting and merging, see `shift_particles!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
@@ -27,7 +27,7 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
                             refinement_criteria=SpatialRefinementCriterion(),
                             splitting_pattern=HexagonalSplitting(),
                             max_mass_factor=21 // 20, min_mass_factor=1 // 2,
-                            shifting_technique=ShiftingHaftu())
+                            refinement_shifting=ShiftingHaftu())
     if !(refinement_criteria isa Tuple)
         refinement_criteria = (refinement_criteria,)
     end
@@ -62,7 +62,7 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     return ParticleRefinement(spacing_ratio, min_spacing, max_spacing,
                               smoothing_length_factor, reference_density,
                               refinement_criteria, splitting_pattern, max_mass_factor,
-                              min_mass_factor, shifting_technique)
+                              min_mass_factor, refinement_shifting)
 end
 
 # Convert all values to the element type of the fluid system. Otherwise, a `Float64`
@@ -73,7 +73,7 @@ convert_refinement_eltype(::Nothing, ELTYPE) = nothing
 function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
     (; spacing_ratio, min_spacing, max_spacing, smoothing_length_factor,
      reference_density, refinement_criteria, splitting_pattern, max_mass_factor,
-     min_mass_factor, shifting_technique) = refinement
+     min_mass_factor, refinement_shifting) = refinement
 
     return ParticleRefinement(convert(ELTYPE, spacing_ratio), convert(ELTYPE, min_spacing),
                               convert(ELTYPE, max_spacing),
@@ -81,7 +81,7 @@ function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
                               convert(ELTYPE, reference_density), refinement_criteria,
                               convert_splitting_eltype(splitting_pattern, ELTYPE),
                               convert(ELTYPE, max_mass_factor),
-                              convert(ELTYPE, min_mass_factor), shifting_technique)
+                              convert(ELTYPE, min_mass_factor), refinement_shifting)
 end
 
 # `x^(1 / NDIMS)`, e.g., to convert a particle volume into a particle spacing.
@@ -163,6 +163,7 @@ function create_cache_refinement(initial_condition, refinement)
 
     # Shifting after splitting and merging (see `shift_particles!`).
     # Vectors are stored as flat vectors with `NDIMS` entries per particle.
+
     # The shift of the current iteration
     shift = zeros(ELTYPE, NDIMS * n_particles)
     # The sum of the shifts of all iterations
@@ -180,14 +181,15 @@ function create_cache_refinement(initial_condition, refinement)
             pressure_correction, density_correction)
 end
 
-resize_cache_refinement!(cache, ::Nothing, NDIMS, n, spacing) = cache
+resize_cache_refinement!(cache, ::Nothing, system, n, spacing) = cache
 
 # The new particles get the target spacing `spacing`
-function resize_cache_refinement!(cache, refinement, NDIMS, n, spacing)
+function resize_cache_refinement!(cache, refinement, system, n, spacing)
     (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner,
      merge_pair, shift, total_shift, relative_shift, velocity_correction,
      pressure_correction, density_correction) = cache
     ELTYPE = eltype(target_spacing)
+    NDIMS = ndims(system)
 
     resize_and_fill!(target_spacing, n, spacing)
     resize_and_fill!(target_spacing_tmp, n, spacing)

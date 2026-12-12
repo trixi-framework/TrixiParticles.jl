@@ -52,6 +52,31 @@ end
     apply_ith_function(Base.tail(functions), index - 1, args...)
 end
 
+# Flat vectors with `NDIMS` entries per particle, e.g. the shifting velocity with
+# particle refinement. Unlike a matrix, a vector can be resized.
+
+# Index of the `i`-th component of `particle`
+@inline function linear_index_vector(i, particle, ::Val{NDIMS}) where {NDIMS}
+    return (particle - 1) * NDIMS + i
+end
+
+# Return the entries of `particle` as an `SVector`
+@propagate_inbounds function extract_svector_flat(A, ::Val{NDIMS},
+                                                  particle) where {NDIMS}
+    return SVector(ntuple(@inline(i->A[linear_index_vector(i, particle, Val(NDIMS))]),
+                          NDIMS))
+end
+
+# Add the `SVector` `value` to the entries of `particle`
+@propagate_inbounds function add_svector_flat!(A, value::SVector{NDIMS},
+                                               particle) where {NDIMS}
+    for i in 1:NDIMS
+        A[linear_index_vector(i, particle, Val(NDIMS))] += value[i]
+    end
+
+    return A
+end
+
 # Print informative message at startup
 function print_startup_message()
     s = """

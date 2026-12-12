@@ -2,13 +2,24 @@
     ShiftingHaftu(; max_iterations=100, tolerance=2e-3, theta=0.5, max_shift_factor=0.05)
 
 Shifting of the particles after splitting and merging by Haftu et al. (Eq. 15 and 36),
-to be passed as `shifting_technique` to `ParticleRefinement`.
+to be passed as `refinement_shifting` to [`ParticleRefinement`](@ref).
 The particle properties are corrected with a Taylor series expansion (Eq. 37).
 
 The particles are shifted iteratively. In each iteration, they are shifted by `theta`
 times the shift of Eq. 15, but by at most `max_shift_factor` times their smoothing length.
-The iteration stops when the largest shift of Eq. 15 is smaller than `tolerance` times
-the smoothing length of its particle, or after `max_iterations` iterations.
+The iteration stops when the largest shift of Eq. 15 in an iteration is smaller than
+`tolerance` times the smoothing length of its particle, or after `max_iterations`
+iterations.
+
+# Keywords
+- `max_iterations=100`:    Maximum number of iterations (at least 1).
+- `tolerance=2e-3`:        Stop when the largest shift of Eq. 15 is smaller than
+                           `tolerance` times the smoothing length of its particle.
+                           With `tolerance=0`, all `max_iterations` iterations are done.
+- `theta=0.5`:             Fraction of the shift of Eq. 15 that is applied in each iteration.
+- `max_shift_factor=0.05`: Maximum shift of a particle in each iteration, as a multiple of
+                           its smoothing length.
+
 The code of Haftu et al. instead uses three iterations with `theta=1` and a maximum shift
 of `0.00625` times the smoothing length.
 
@@ -25,17 +36,17 @@ end
 
 function ShiftingHaftu(; max_iterations=100, tolerance=2e-3, theta=0.5,
                        max_shift_factor=0.05)
+    if max_iterations < 1
+        throw(ArgumentError("`max_iterations` must be at least 1"))
+    end
+
     return ShiftingHaftu(max_iterations, promote(tolerance, theta, max_shift_factor)...)
 end
 
-"""
-    shift_particles!(semi, v_ode, u_ode)
-
-Shift the particles of fluid systems with particle refinement after splitting and merging
-with the `shifting_technique` of their `ParticleRefinement` (see [`ShiftingHaftu`](@ref)).
-After shifting, the smoothing lengths are updated with the average mass of the neighbors
-(Eq. 35 in Haftu et al.). This is also done with `shifting_technique=nothing`.
-"""
+# Shift the particles of fluid systems with particle refinement after splitting and merging
+# with the `refinement_shifting` of their `ParticleRefinement` (see `ShiftingHaftu`).
+# After shifting, the smoothing lengths are updated with the average mass of the neighbors
+# (Eq. 35 in Haftu et al.). This is also done with `refinement_shifting=nothing`.
 function shift_particles!(semi, v_ode, u_ode)
     foreach_system(semi) do system
         shift_particles!(system, v_ode, u_ode, semi)
@@ -56,12 +67,12 @@ end
 @inline shift_particles!(system, ::Nothing, v_ode, u_ode, semi) = system
 
 @inline function shift_particles!(system, refinement, v_ode, u_ode, semi)
-    return apply_refinement_shifting!(system, refinement.shifting_technique,
+    return apply_refinement_shifting!(system, refinement.refinement_shifting,
                                       v_ode, u_ode, semi)
 end
 
 # Without shifting, only the smoothing lengths are updated to match the masses
-# after splitting and merging
+# after splitting and merging.
 function apply_refinement_shifting!(system, ::Nothing, v_ode, u_ode, semi)
     u = wrap_u(u_ode, system, semi)
     update_smoothing_lengths!(system, u, semi)
@@ -86,7 +97,7 @@ function apply_refinement_shifting!(system, shifting::ShiftingHaftu, v_ode, u_od
     update_smoothing_lengths!(system, u, semi)
 
     for _ in 1:max_iterations
-        compute_shift!(system, u, u_ode, semi)
+        compute_shift!(system, u, v_ode, u_ode, semi)
         max_relative_shift = apply_shift!(system, u, semi, theta, max_shift_factor)
 
         max_relative_shift < tolerance && break
@@ -102,7 +113,7 @@ end
 
 # The shift of Eq. 15 in Haftu et al. As in their code, all systems are included,
 # so that particles are also shifted away from boundaries.
-@fastpow function compute_shift!(system, u, u_ode, semi)
+@fastpow function compute_shift!(system, u, v_ode, u_ode, semi)
     (; shift) = system.cache
     (; reference_density) = get_refinement(system)
     smoothing_kernel = system_smoothing_kernel(system)
@@ -112,10 +123,10 @@ end
 
     system_coords = current_coordinates(u, system)
 
-    foreach_system(semi) do neighbor_system
+    foreach_system_wrapped(semi, v_ode,
+                           u_ode) do neighbor_system, _, u_neighbor
         has_system_interaction(system, neighbor_system, semi) || return
 
-        u_neighbor = wrap_u(u_ode, neighbor_system, semi)
         neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
 
         foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords,
@@ -191,11 +202,10 @@ function correct_properties!(system, v, u, v_ode, u_ode, semi)
 
     system_coords = current_coordinates(u, system)
 
-    foreach_system(semi) do neighbor_system
+    foreach_system_wrapped(semi, v_ode,
+                           u_ode) do neighbor_system, v_neighbor, u_neighbor
         has_system_interaction(system, neighbor_system, semi) || return
 
-        v_neighbor = wrap_v(v_ode, neighbor_system, semi)
-        u_neighbor = wrap_u(u_ode, neighbor_system, semi)
         neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
 
         foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords,
@@ -280,7 +290,7 @@ function update_smoothing_lengths!(system, u, semi)
 
         # The particle itself is always a neighbor
         mass_avg = mass_sum / n_neighbors
-        spacing = (mass_avg / reference_density)^(1 / ndims(system))
+        spacing = root_ndims(mass_avg / reference_density, Val(ndims(system)))
         set_particle_smoothing_length!(system, particle,
                                        spacing_to_smoothing_length(system, spacing))
     end
@@ -289,7 +299,7 @@ function update_smoothing_lengths!(system, u, semi)
 end
 
 # The point of inflection `ξ` of the kernel in units of the smoothing length,
-# where the second derivative of the kernel is zero (see Eq. 15 in Haftu et al.)
+# where the second derivative of the kernel is zero (see Eq. 15 in Haftu et al.).
 function kernel_inflection_point(smoothing_kernel)
     throw(ArgumentError("shifting with particle refinement is not supported for the " *
                         "kernel `$(nameof(typeof(smoothing_kernel)))`"))

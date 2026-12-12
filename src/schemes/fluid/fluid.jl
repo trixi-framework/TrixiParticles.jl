@@ -484,6 +484,17 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
             end
         end
 
+        # The transport velocity formulation has no variable smoothing length formulation
+        foreach_system(systems) do system
+            if shifting_technique(system) isa TransportVelocityAdami
+                throw(ArgumentError("`TransportVelocityAdami` is not supported with " *
+                                    "particle refinement, but the system " *
+                                    "`$(nameof(typeof(system)))` uses it. " *
+                                    "Use `ParticleShiftingTechnique` or " *
+                                    "`ConsistentShiftingSun2019` instead."))
+            end
+        end
+
         check_boundary_spacing(fluid_system, get_refinement(fluid_system), systems)
         check_splitting_pattern(fluid_system, get_refinement(fluid_system))
 
