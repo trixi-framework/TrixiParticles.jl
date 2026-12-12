@@ -123,6 +123,16 @@ function skip_splitting_near_boundary!(system,
     return system
 end
 
+# Shared by splitting and merging, which both activate or deactivate particles
+function require_system_buffer(system, action)
+    if !(system.buffer isa SystemBuffer)
+        throw(ArgumentError("$action requires a `SystemBuffer`. " *
+                            "Pass `buffer_size` to the fluid system."))
+    end
+
+    return system
+end
+
 # Grow the buffer when the new particles would fill more than this fraction of it,
 # by this factor (or more, see below)
 const SPLIT_BUFFER_FILL_LIMIT = 0.95
@@ -136,11 +146,8 @@ function capacity_after_split(system::AbstractFluidSystem, n_new_particles)
     # The refinement callback checks this before the simulation starts (#1389). The fluid
     # system constructors don't, so that systems with particle refinement can be built
     # without a buffer when they are never split (e.g. in unit tests).
+    require_system_buffer(system, "splitting particles")
     (; buffer) = system
-    if !(buffer isa SystemBuffer)
-        throw(ArgumentError("splitting particles requires a `SystemBuffer`. " *
-                            "Pass `buffer_size` to the fluid system."))
-    end
 
     capacity = nparticles(system)
     n_required = buffer.active_particle_count[] + n_new_particles

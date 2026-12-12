@@ -43,11 +43,11 @@
                                            kwargs...)
     end
 
-    function semidiscretize_systems(fluid_system)
+    function semidiscretize_systems(fluid_system; backend=SerialBackend())
         semi = Semidiscretization(fluid_system,
                                   WallBoundarySystem(tank.boundary, boundary_model);
                                   neighborhood_search,
-                                  parallelization_backend=SerialBackend())
+                                  parallelization_backend=backend)
         ode = semidiscretize(semi, (0.0, 0.1))
         v_ode, u_ode = ode.u0.x
 
@@ -109,6 +109,7 @@
         p_a = TrixiParticles.current_pressure(v, fluid_system, particle_a)
         p_b = TrixiParticles.current_pressure(v, fluid_system, particle_b)
         density_a = TrixiParticles.current_density(v, fluid_system, particle_a)
+        density_b = TrixiParticles.current_density(v, fluid_system, particle_b)
 
         # Only the two light particles are candidates
         TrixiParticles.merge_particles!(semi, v_ode, u_ode)
@@ -143,7 +144,11 @@
                   (m_a * vel_a + m_b * vel_b) / m
             @test TrixiParticles.current_pressure(v, fluid_system, merged) ≈
                   (m_a * p_a + m_b * p_b) / m
-            @test TrixiParticles.current_density(v, fluid_system, merged) == density_a
+
+            # The merged particle keeps the volume of both particles
+            density = TrixiParticles.current_density(v, fluid_system, merged)
+            @test density ≈ m / (m_a / density_a + m_b / density_b)
+            @test m / density ≈ m_a / density_a + m_b / density_b
 
             # Eq. 34
             h = smoothing_length
@@ -179,6 +184,8 @@
 
             dv_ode = rhs(v_ode, u_ode, p)
             dv = TrixiParticles.wrap_v(dv_ode, fluid_system, semi)
+            @test all(isfinite, dv_ode)
+            @test all(iszero, dv[:, deleted])
             @test any(!iszero, dv[:, merged])
         end
     end
@@ -304,6 +311,170 @@
         @test fluid_system.buffer.active_particle_count[] == nparticles(fluid) - 1
         @test TrixiParticles.current_coords(u, fluid_system, merged) ≈ [0.025, 0.45]
         @test TrixiParticles.smoothing_length(fluid_system, merged) ≈ h_expected
+    end
+
+    @testset "Mass Factors Are Checked" begin
+        refinement_kwargs = (; spacing_ratio=1.2, min_spacing=0.05, max_spacing=0.1,
+                             reference_density)
+
+        for min_mass_factor in (0, -1 // 2, 11 // 10)
+            @test_throws ArgumentError TrixiParticles.ParticleRefinement(;
+                                                                         refinement_kwargs...,
+                                                                         min_mass_factor)
+        end
+
+        @test TrixiParticles.ParticleRefinement(; refinement_kwargs...,
+                                                min_mass_factor=21 // 20) isa
+              TrixiParticles.ParticleRefinement
+    end
+
+    @testset verbose=true "Merged Density Does Not Depend on the Particle Order" begin
+        function merged_density(mass_a, mass_b, density_a, density_b)
+            v_ode, u_ode, p = semidiscretize_systems(wcsph())
+            (; semi) = p
+            fluid_system = semi.systems[1]
+            v = TrixiParticles.wrap_v(v_ode, fluid_system, semi)
+
+            TrixiParticles.set_particle_mass!(fluid_system, particle_a, mass_a)
+            TrixiParticles.set_particle_mass!(fluid_system, particle_b, mass_b)
+            TrixiParticles.set_particle_density!(v, fluid_system, particle_a, density_a)
+            TrixiParticles.set_particle_density!(v, fluid_system, particle_b, density_b)
+            TrixiParticles.merge_particles!(semi, v_ode, u_ode)
+
+            merged = min(particle_a, particle_b)
+            return TrixiParticles.current_density(v, fluid_system, merged),
+                   fluid_system.mass[merged]
+        end
+
+        density, mass = merged_density(3.0, 4.0, 900.0, 1100.0)
+        @test mass == 7.0
+        @test mass / density ≈ 3.0 / 900.0 + 4.0 / 1100.0
+
+        # The same two particles with the roles of the particle indices exchanged
+        @test merged_density(4.0, 3.0, 1100.0, 900.0) == (density, mass)
+    end
+
+    @testset verbose=true "Different Reference Masses" begin
+        # `particle_b` has the target spacing `particle_spacing / 2`, so its reference mass
+        # is 2.5 instead of 10. The pair is limited by the smaller reference mass:
+        # merged mass < 1.05 * 2.5 = 2.625
+        function merge_masses(mass_a, mass_b)
+            v_ode, u_ode, p = semidiscretize_systems(wcsph())
+            (; semi) = p
+            fluid_system = semi.systems[1]
+            fluid_system.cache.target_spacing[particle_b] = particle_spacing / 2
+            TrixiParticles.set_particle_mass!(fluid_system, particle_a, mass_a)
+            TrixiParticles.set_particle_mass!(fluid_system, particle_b, mass_b)
+            n_active = fluid_system.buffer.active_particle_count[]
+            TrixiParticles.merge_particles!(semi, v_ode, u_ode, before_splitting=true)
+
+            return n_active - fluid_system.buffer.active_particle_count[]
+        end
+
+        @test merge_masses(1.0, 1.2) == 1
+        # Below the limit of `particle_a` (10.5), but above the one of `particle_b`
+        @test merge_masses(1.5, 1.2) == 0
+        # `particle_b` is not below `0.5 * m_ref_b` after splitting. Before splitting,
+        # it is below `1.05 * m_ref_b`.
+        @test merge_masses(1.0, 2.0) == 0
+    end
+
+    # Particles on a line, where each pair of neighbors is the nearest neighbor of the other
+    # particle in the first round, each pair of pairs in the second round, and so on.
+    # The distances grow faster than the particle distances inside of the pairs,
+    # but stay below the smoothing length.
+    function setup_chain(; backend=SerialBackend())
+        v_ode, u_ode, p = semidiscretize_systems(wcsph(); backend)
+        (; semi) = p
+        fluid_system = semi.systems[1]
+        u = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+
+        offsets = [0.0]
+        for gap in (0.002, 0.008, 0.026, 0.08)
+            offsets = vcat(offsets .- gap / 2, offsets .+ gap / 2)
+        end
+
+        chain = 1:length(offsets)
+        for (particle, offset) in zip(chain, offsets)
+            TrixiParticles.set_particle_position!(u, fluid_system, particle,
+                                                  [0.45 + offset, 0.45])
+            TrixiParticles.set_particle_mass!(fluid_system, particle, 0.1)
+        end
+        TrixiParticles.update_nhs!(semi, u_ode)
+
+        return v_ode, u_ode, semi, fluid_system, chain
+    end
+
+    @testset verbose=true "Round Cap" begin
+        # 16 particles need 4 rounds to merge into one
+        v_ode, u_ode, semi, fluid_system, chain = setup_chain()
+        (; active_particle, active_particle_count) = fluid_system.buffer
+        n_active = active_particle_count[]
+        TrixiParticles.merge_particles!(semi, v_ode, u_ode)
+
+        # 3 rounds after splitting: 16 -> 8 -> 4 -> 2
+        @test active_particle_count[] == n_active - 14
+        @test count(active_particle[chain]) == 2
+        @test all(≈(0.8), fluid_system.mass[chain][active_particle[chain]])
+
+        # 1 round before splitting: 16 -> 8
+        v_ode, u_ode, semi, fluid_system, chain = setup_chain()
+        (; active_particle, active_particle_count) = fluid_system.buffer
+        TrixiParticles.merge_particles!(semi, v_ode, u_ode, before_splitting=true)
+
+        @test active_particle_count[] == n_active - 8
+        @test count(active_particle[chain]) == 8
+        @test all(≈(0.2), fluid_system.mass[chain][active_particle[chain]])
+    end
+
+    @testset verbose=true "Threads" begin
+        function merge_chain(backend)
+            v_ode, u_ode, semi, fluid_system, _ = setup_chain(; backend)
+            TrixiParticles.merge_particles!(semi, v_ode, u_ode)
+
+            return copy(v_ode), copy(u_ode), copy(fluid_system.mass),
+                   copy(TrixiParticles.smoothing_length(fluid_system)),
+                   copy(fluid_system.buffer.active_particle)
+        end
+
+        # The merged particles do not depend on the order of the threads
+        serial = merge_chain(SerialBackend())
+        for backend in (PolyesterBackend(), ThreadsStaticBackend())
+            @test merge_chain(backend) == serial
+        end
+    end
+
+    @testset verbose=true "`Float32`" begin
+        fluid32 = InitialCondition(; coordinates=Float32.(tank.fluid.coordinates),
+                                   mass=Float32.(tank.fluid.mass),
+                                   density=Float32.(tank.fluid.density),
+                                   particle_spacing=Float32(particle_spacing))
+        system32 = WeaklyCompressibleSPHSystem(fluid32; smoothing_kernel,
+                                               smoothing_length=Float32(smoothing_length),
+                                               state_equation,
+                                               density_calculator=ContinuityDensity(),
+                                               particle_refinement=refinement,
+                                               buffer_size=10)
+        semi = Semidiscretization(system32; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        system32 = semi.systems[1]
+
+        TrixiParticles.set_particle_mass!(system32, particle_a, 3.0f0)
+        TrixiParticles.set_particle_mass!(system32, particle_b, 4.0f0)
+        TrixiParticles.merge_particles!(semi, v_ode, u_ode)
+
+        merged = min(particle_a, particle_b)
+        u = TrixiParticles.wrap_u(u_ode, system32, semi)
+        v = TrixiParticles.wrap_v(v_ode, system32, semi)
+
+        @test eltype(u_ode) == Float32
+        @test system32.mass[merged] == 7.0f0
+        @test TrixiParticles.smoothing_length(system32, merged) isa Float32
+        @test TrixiParticles.current_density(v, system32, merged) isa Float32
+        @test system32.buffer.active_particle_count[] == nparticles(fluid32) - 1
     end
 
     @testset verbose=true "Splitting Reuses the Free Slot" begin

@@ -17,8 +17,8 @@ struct ParticleRefinement{ELTYPE, RC, SP}
     splitting_pattern   :: SP     # How a particle is split (e.g., `HexagonalSplitting`)
     # Particles heavier than `max_mass_factor * m_ref` are split, where `m_ref` is the mass
     # that corresponds to the target spacing of the particle (see `reference_mass`)
-    max_mass_factor         :: ELTYPE
-    min_mass_factor         :: ELTYPE # Merge limit after splitting, see `merge_particles!`
+    max_mass_factor::ELTYPE
+    min_mass_factor::ELTYPE # Merge limit after splitting, see `merge_particles!`
 end
 
 function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
@@ -32,6 +32,12 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
 
     if !(max_mass_factor > 1)
         throw(ArgumentError("`max_mass_factor` must be larger than 1"))
+    end
+
+    # Merging after splitting only merges particles below `min_mass_factor * m_ref`
+    if !(0 < min_mass_factor <= max_mass_factor)
+        throw(ArgumentError("`min_mass_factor` must be positive and not larger than " *
+                            "`max_mass_factor`"))
     end
 
     # An empty tuple or another type would fail inside the refinement kernel
@@ -147,20 +153,27 @@ function create_cache_refinement(initial_condition, refinement)
     # The merge partner of each particle in the current merge round, 0 without a partner
     merge_partner = zeros(Int, n_particles)
 
-    return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner)
+    # The particles that merge with their partner in this round (the one with the smaller
+    # index of each pair)
+    merge_pair = zeros(Bool, n_particles)
+
+    return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner,
+            merge_pair)
 end
 
 resize_cache_refinement!(cache, ::Nothing, n, spacing) = cache
 
 # The new particles get the target spacing `spacing`
 function resize_cache_refinement!(cache, refinement, n, spacing)
-    (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner) = cache
+    (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner,
+     merge_pair) = cache
 
     resize_and_fill!(target_spacing, n, spacing)
     resize_and_fill!(target_spacing_tmp, n, spacing)
     resize_and_fill!(is_fixed, n, false)
     resize_and_fill!(split_candidate, n, false)
     resize_and_fill!(merge_partner, n, 0)
+    resize_and_fill!(merge_pair, n, false)
 
     return cache
 end

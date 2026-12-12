@@ -1,33 +1,38 @@
-"""
-    merge_particles!(semi, v_ode, u_ode; before_splitting=false)
-
-Merge pairs of particles of fluid systems with particle refinement (Alg. 3 in Haftu et al.).
-A particle merges with its nearest neighbor if both particles choose each other, if their
-distance is smaller than `(h_a + h_b) / 2` and if the merged mass is smaller than
-`max_mass_factor` times the smaller reference mass of both particles.
-
-As in the code of Haftu et al., merging is done in two phases:
-- Before splitting (`before_splitting=true`), all particles below `max_mass_factor` times
-  their reference mass can merge. This is done in one round.
-- After splitting, only particles below `min_mass_factor` times their reference mass
-  can merge, so that new particles of a split are only merged back if they are
-  too light for their target spacing. This is done in up to three rounds.
-
-The particle with the smaller index takes the merged properties, the other particle
-is deactivated, so that its slot in the `SystemBuffer` can be reused.
-"""
+# Merge pairs of particles of fluid systems with particle refinement
+# (Alg. 3 in Haftu et al. [Haftu2022](@cite)).
+# `merge_particles!(semi, v_ode, u_ode; before_splitting=false)` merges a particle with its
+# nearest neighbor if both particles choose each other, if their distance is smaller than
+# `(h_a + h_b) / 2` and if the merged mass is smaller than `max_mass_factor` times the
+# smaller reference mass of both particles.
+#
+# As in the code of Haftu et al., merging is done in two phases:
+# - Before splitting (`before_splitting=true`), all particles below `max_mass_factor`
+#   times their reference mass can merge. This is done in one round.
+# - After splitting, only particles below `min_mass_factor` times their reference mass
+#   can merge, so that the new particles of a split are only merged back if they are
+#   too light for their target spacing. This is done in up to three rounds.
+#
+# The particle with the smaller index takes the merged properties, and the other particle
+# is deactivated, so that its slot in the `SystemBuffer` can be reused.
 function merge_particles!(semi, v_ode, u_ode; before_splitting=false)
-    n_merged = 0
+    n_merged = zeros(Int, length(semi.systems))
 
     foreach_system(semi) do system
-        n_merged += merge_particles!(system, v_ode, u_ode, semi; before_splitting)
+        n_merged[system_indices(system, semi)] = merge_particles!(system, v_ode, u_ode,
+                                                                  semi; before_splitting)
     end
 
     # The neighborhood searches must not find the deactivated particles
-    n_merged > 0 && update_nhs!(semi, u_ode)
+    sum(n_merged) > 0 && update_nhs!(semi, u_ode)
 
     return semi
 end
+
+# Number of merge rounds before and after splitting. Each round merges the pairs that
+# choose each other, so a particle that merged in one round can merge again in the next
+# round. The code of Haftu et al. does the same, with a fixed number of rounds.
+const MERGE_ROUNDS_BEFORE_SPLITTING = 1
+const MERGE_ROUNDS_AFTER_SPLITTING = 3
 
 # Return the number of merged pairs
 @inline merge_particles!(system, v_ode, u_ode, semi; before_splitting) = 0
@@ -45,10 +50,10 @@ function merge_particles!(system, refinement, v_ode, u_ode, semi; before_splitti
 
     if before_splitting
         mass_limit_factor = max_mass_factor
-        n_rounds = 1
+        n_rounds = MERGE_ROUNDS_BEFORE_SPLITTING
     else
         mass_limit_factor = min_mass_factor
-        n_rounds = 3
+        n_rounds = MERGE_ROUNDS_AFTER_SPLITTING
     end
 
     v = wrap_v(v_ode, system, semi)
@@ -56,24 +61,25 @@ function merge_particles!(system, refinement, v_ode, u_ode, semi; before_splitti
     neighborhood_search = get_neighborhood_search(system, semi)
 
     n_merged = 0
-    for _ in 1:n_rounds
+    for round in 1:n_rounds
         collect_merge_partners!(system, u, semi, mass_limit_factor)
 
-        n_pairs = count_merge_pairs(system)
+        n_pairs = count_merge_pairs!(system, semi)
         # Without new pairs, the following rounds would find the same partners
         n_pairs == 0 && break
 
-        if !(system.buffer isa SystemBuffer)
-            throw(ArgumentError("merging particles requires a `SystemBuffer`. " *
-                                "Pass `buffer_size` to the fluid system."))
-        end
+        # This is only checked when there is something to merge, so that systems without
+        # a buffer can be used as long as no particles merge.
+        require_system_buffer(system, "merging particles")
 
         apply_merging!(system, v, u, semi)
         n_merged += n_pairs
 
-        # The next round must not find the deactivated particles
+        # The next round must not find the deactivated particles.
+        # After the last round, `merge_particles!(semi, ...)` updates all
+        # neighborhood searches.
         update_system_buffer!(system.buffer)
-        update_nhs!(neighborhood_search, system, system, u, u, semi)
+        round < n_rounds && update_nhs!(neighborhood_search, system, system, u, u, semi)
     end
 
     return n_merged
@@ -105,7 +111,7 @@ function collect_merge_partners!(system, u, semi, mass_limit_factor)
         partner,
         _ = mapreduce_neighbor(nearest, system_coords, system_coords,
                                neighborhood_search, semi.parallelization_backend,
-                               particle; init) do particle, neighbor, _, distance
+                               particle; init) do _, neighbor, _, distance
             neighbor == particle && return init
 
             h_b = smoothing_length(system, neighbor)
@@ -127,37 +133,38 @@ function collect_merge_partners!(system, u, semi, mass_limit_factor)
     return system
 end
 
-# A pair is merged if both particles chose each other
-@inline function is_merge_pair(merge_partner, particle)
-    partner = merge_partner[particle]
+# A pair is merged if both particles chose each other.
+# Flag the particle with the smaller index of each pair, which merges the pair, and return
+# the number of pairs. The flags are set in a threaded loop and counted afterwards, so that
+# no device array is indexed in a closure on the host (which does not work on GPUs).
+function count_merge_pairs!(system, semi)
+    (; merge_partner, merge_pair) = system.cache
 
-    return partner > 0 && merge_partner[partner] == particle
-end
+    set_zero!(merge_pair)
 
-function count_merge_pairs(system)
-    (; merge_partner) = system.cache
+    @threaded semi for particle in each_integrated_particle(system)
+        partner = merge_partner[particle]
+        merge_pair[particle] = partner > particle && merge_partner[partner] == particle
+    end
 
-    # Count each pair once, from the particle with the smaller index
-    return count(particle -> particle < merge_partner[particle] &&
-                             is_merge_pair(merge_partner, particle),
-                 each_integrated_particle(system))
+    return count(merge_pair)
 end
 
 function apply_merging!(system, v, u, semi)
-    (; merge_partner) = system.cache
+    (; merge_partner, merge_pair) = system.cache
     (; smoothing_kernel) = system
     ELTYPE = eltype(system)
 
     periodic_box = get_neighborhood_search(system, semi).periodic_box
     kernel_0 = kernel(smoothing_kernel, zero(ELTYPE), one(ELTYPE))
 
-    # Each pair is merged by the thread of the particle with the smaller index.
-    # This thread is the only one that reads or writes the data of both particles.
+    # Each pair is merged by the thread of the particle with the smaller index (see
+    # `count_merge_pairs!`). This thread is the only one that reads or writes the data
+    # of both particles.
     @threaded semi for particle in each_integrated_particle(system)
-        is_merge_pair(merge_partner, particle) || return
+        merge_pair[particle] || return
 
         partner = merge_partner[particle]
-        particle < partner || return
 
         m_a = hydrodynamic_mass(system, particle)
         m_b = hydrodynamic_mass(system, partner)
@@ -181,20 +188,27 @@ function apply_merging!(system, v, u, semi)
         h_b = smoothing_length(system, partner)
         w_a = m_a * kernel(smoothing_kernel, m_b / m_merged * distance, h_a)
         w_b = m_b * kernel(smoothing_kernel, m_a / m_merged * distance, h_b)
-        h_merged = (m_merged * kernel_0 / (w_a + w_b))^(1 / ndims(system))
+        h_merged = root_ndims(m_merged * kernel_0 / (w_a + w_b), Val(ndims(system)))
 
         # Conserve the momentum (Eq. 33)
         velocity = (m_a * current_velocity(v, system, particle) +
                     m_b * current_velocity(v, system, partner)) / m_merged
 
-        # As in the code of Haftu et al., the pressure is averaged by mass and
-        # the density of `particle` is kept.
-        # TODO: Averaging the density by mass as well is an option.
+        # The pressure is averaged by mass, as in the code of Haftu et al.
         pressure = (m_a * current_pressure(v, system, particle) +
                     m_b * current_pressure(v, system, partner)) / m_merged
 
+        # The merged particle keeps the volume of both particles, so that its density
+        # does not depend on which particle has the smaller index. The code of
+        # Haftu et al. keeps the density of the particle with the smaller index, but
+        # it computes the density by summation, which overwrites it in the next step.
+        density_a = current_density(v, system, particle)
+        density_b = current_density(v, system, partner)
+        density = m_merged / (m_a / density_a + m_b / density_b)
+
         set_particle_position!(u, system, particle, position)
         set_particle_velocity!(v, system, particle, velocity)
+        set_particle_density!(v, system, particle, density)
         set_particle_pressure!(v, system, particle, pressure)
         set_particle_mass!(system, particle, m_merged)
         set_particle_smoothing_length!(system, particle, h_merged)
@@ -205,6 +219,9 @@ function apply_merging!(system, v, u, semi)
     return system
 end
 
+# The minimum image of `pos_diff` in a periodic box.
+# PointNeighbors only has this inside of its neighbor loops (`compute_periodic_distance`,
+# which only wraps a `pos_diff` that is beyond the search radius), so it is repeated here.
 @inline periodic_pos_diff(pos_diff, ::Nothing) = pos_diff
 
 @inline function periodic_pos_diff(pos_diff, periodic_box)
