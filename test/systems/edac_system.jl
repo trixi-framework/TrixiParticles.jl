@@ -110,6 +110,24 @@
                                                                               sound_speed,
                                                                               acceleration=(0.0))
         end
+
+        # corrections whose values EDAC never computes
+        @testset "Unsupported correction `$(nameof(typeof(correction)))`" for correction in
+                                                                              (KernelCorrection(),
+                                                                               GradientCorrection(),
+                                                                               BlendedGradientCorrection(0.5),
+                                                                               MixedKernelGradientCorrection())
+            smoothing_kernel = Val(:smoothing_kernel)
+            TrixiParticles.ndims(::Val{:smoothing_kernel}) = 2
+
+            error_str = "`$(nameof(typeof(correction)))` is not supported by " *
+                        "`EntropicallyDampedSPHSystem`"
+            @test_throws ArgumentError(error_str) EntropicallyDampedSPHSystem(setups[1];
+                                                                              smoothing_kernel,
+                                                                              smoothing_length=0.362,
+                                                                              sound_speed=10.0,
+                                                                              correction)
+        end
     end
 
     # Use `@trixi_testset` to isolate the mock functions in a separate namespace
