@@ -22,10 +22,13 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Note that `return` only exits the closure, i.e., skips the current neighbor.
         skip_zero_distance(particle_system) && distance < almostzero(h) && return
 
-        # Now that we know that `distance` is not zero, we can safely call the unsafe
-        # version of the kernel gradient to avoid redundant zero checks.
-        grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff,
-                                                   distance, particle)
+        # With variable smoothing lengths, the kernel gradients of both particles are
+        # computed once here and passed on to all equations (`kernel_grads`).
+        grad_kernel,
+        kernel_grads = symmetric_kernel_grad_and_pair_grads(particle_system,
+                                                            neighbor_system,
+                                                            pos_diff, distance,
+                                                            particle, neighbor)
 
         # `foreach_point_neighbor` makes sure that `particle` and `neighbor` are
         # in bounds of the respective system. For performance reasons, we use `@inbounds`
@@ -49,7 +52,7 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                       particle, neighbor,
                                                       pos_diff, distance, grad_kernel,
                                                       sound_speed, m_a, m_b, p_a, p_b,
-                                                      rho_a, rho_b, v_a, v_b)
+                                                      rho_a, rho_b, v_a, v_b, kernel_grads)
 
         # Extra terms in the momentum equation when using a shifting technique.
         # These are not included in `add_momentum_equation` because they must not be
@@ -72,17 +75,20 @@ function interact!(dv, v_particle_system, u_particle_system,
 
         pressure_evolution!(dv, particle_system, neighbor_system, v_diff, grad_kernel,
                             particle, neighbor, pos_diff, distance,
-                            sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, nu_edac)
+                            sound_speed, m_a, m_b, p_a, p_b, rho_a, rho_b, nu_edac,
+                            kernel_grads)
 
         drho_particle = zero(rho_a)
 
-        # TODO If variable smoothing_length is used, this should use the neighbor smoothing length
         # Propagate `@inbounds` to the continuity equation, which accesses particle data
         drho_particle = @inbounds add_continuity_equation(drho_particle, density_calculator,
                                                           particle_system, neighbor_system,
                                                           particle, neighbor, pos_diff,
                                                           distance, m_b, rho_a, rho_b,
-                                                          v_a, v_b, grad_kernel)
+                                                          v_a, v_b,
+                                                          continuity_kernel_grad(particle_system,
+                                                                                 kernel_grads,
+                                                                                 grad_kernel))
 
         @inbounds write_drho_particle!(dv, density_calculator, drho_particle, particle)
     end
@@ -120,11 +126,15 @@ end
     # Note that the return value is zero when not using average pressure reduction.
     p_avg = average_pressure(particle_system, particle)
 
-    dv_particle += pressure_acceleration(particle_system, neighbor_system,
-                                         particle, neighbor,
-                                         m_a, m_b, p_a - p_avg, p_b - p_avg, rho_a,
-                                         rho_b, pos_diff, distance, grad_kernel,
-                                         correction, grad_kernel_neighbor)
+    # With variable smoothing lengths, each pressure is divided by the `beta` of its own
+    # particle and multiplied by the kernel gradient of its own particle
+    # (see `pressure_acceleration_variable_h`).
+    dv_particle += pressure_acceleration_variable_h(particle_system, neighbor_system,
+                                                    particle, neighbor, m_a, m_b,
+                                                    p_a - p_avg, p_b - p_avg,
+                                                    rho_a, rho_b, pos_diff, distance,
+                                                    grad_kernel, correction,
+                                                    grad_kernel_neighbor)
 
     dv_particle = add_dv_viscosity(dv_particle, particle_system, neighbor_system,
                                    v_particle_system, v_neighbor_system,
@@ -144,10 +154,201 @@ end
     return dv_particle
 end
 
+# The continuity equation of a particle with variable smoothing length uses the kernel
+# gradient of the particle only (see `edac_continuity_equation`), and a particle without
+# it uses the symmetric kernel gradient `grad_kernel` of the pair.
+@inline function continuity_kernel_grad(particle_system, kernel_grads, grad_kernel)
+    return continuity_kernel_grad(Val(has_variable_smoothing_length(particle_system)),
+                                  kernel_grads, grad_kernel)
+end
+
+@inline continuity_kernel_grad(::Val{false}, kernel_grads, grad_kernel) = grad_kernel
+@inline continuity_kernel_grad(::Val{true}, kernel_grads, grad_kernel) = first(kernel_grads)
+
+@propagate_inbounds function add_continuity_equation(drho_particle,
+                                                     ::ContinuityDensity,
+                                                     particle_system::EntropicallyDampedSPHSystem,
+                                                     neighbor_system,
+                                                     particle, neighbor, pos_diff,
+                                                     distance, m_b, rho_a, rho_b, v_a, v_b,
+                                                     grad_kernel)
+    return edac_continuity_equation(Val(has_variable_smoothing_length(particle_system)),
+                                    drho_particle, particle_system, neighbor_system,
+                                    particle, neighbor, pos_diff, distance,
+                                    m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
+end
+
+@propagate_inbounds function edac_continuity_equation(::Val{false}, drho_particle,
+                                                      particle_system, neighbor_system,
+                                                      particle, neighbor, pos_diff,
+                                                      distance, m_b, rho_a, rho_b,
+                                                      v_a, v_b, grad_kernel)
+    return add_continuity_equation(drho_particle, particle_system, neighbor_system,
+                                   particle, neighbor, pos_diff, distance,
+                                   m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
+end
+
+# `ContinuityEquation` in the code of Haftu et al. This uses the kernel gradient of
+# `particle` only, like the gather formulation of the summation density.
+# Here, `grad_kernel` is the kernel gradient of `particle` (see `continuity_kernel_grad`).
+@propagate_inbounds function edac_continuity_equation(::Val{true}, drho_particle,
+                                                      particle_system, neighbor_system,
+                                                      particle, neighbor, pos_diff,
+                                                      distance, m_b, rho_a, rho_b,
+                                                      v_a, v_b, grad_kernel_a)
+    v_diff = continuity_equation_shifting_term(v_a - v_b,
+                                               shifting_technique(particle_system),
+                                               particle_system, neighbor_system,
+                                               particle, neighbor, rho_a, rho_b)
+
+    return drho_particle + m_b * dot(v_diff, grad_kernel_a)
+end
+
+# Without the kernel gradients of the pair (`kernel_grads`), they are computed if needed
 @inline function pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
                                      grad_kernel, particle, neighbor,
                                      pos_diff, distance, sound_speed, m_a, m_b,
                                      p_a, p_b, rho_a, rho_b, nu_edac)
+    return pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
+                               grad_kernel, particle, neighbor,
+                               pos_diff, distance, sound_speed, m_a, m_b,
+                               p_a, p_b, rho_a, rho_b, nu_edac, nothing)
+end
+
+@inline function pressure_evolution!(dv, particle_system, neighbor_system, v_diff,
+                                     grad_kernel, particle, neighbor,
+                                     pos_diff, distance, sound_speed, m_a, m_b,
+                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+    return pressure_evolution!(Val(has_variable_smoothing_length(particle_system)),
+                               dv, particle_system, neighbor_system, v_diff,
+                               grad_kernel, particle, neighbor,
+                               pos_diff, distance, sound_speed, m_a, m_b,
+                               p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+end
+
+# Variable smoothing length formulation of the EDAC equation. The momentum equation is a pair
+# interaction and must be opposite for both particles, so both sides use the pair formulation
+# (`pressure_acceleration_variable_h`) as soon as one of them is refined. Pressure evolution
+# and continuity equation are per particle, so a particle without refinement keeps its
+# constant-`h` equations (`Val(false)`), also next to a refined neighbor.
+# As in the code of Haftu et al.,
+# it depends on the pressure acceleration formulation: `inter_particle_averaged_pressure`
+# corresponds to `EDACEquation`, all other formulations to Eq. 6 (`EDACEquation2`).
+#
+# The shifting term of the code of Haftu et al. (`(û - u) ⋅ ∇p` in `EDACEquation2` and
+# `EDACEquationSolids2`) is not included, so that the pressure evolution matches EDAC
+# without refinement, which has no such term. Their term uses `∇p / ρ` instead of `∇p`
+# and is therefore about `ρ` (1000 for water) times too small.
+# Removing it does not change the drag, lift and Strouhal number of the vortex street
+# beyond the noise of the refinement. A consistent `δv ⋅ ∇p` can be added to both
+# EDAC paths in a separate PR.
+@inline function pressure_evolution!(::Val{true}, dv, particle_system, neighbor_system,
+                                     v_diff, grad_kernel, particle, neighbor,
+                                     pos_diff, distance, sound_speed, m_a, m_b,
+                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
+    (; reference_density) = get_refinement(particle_system)
+    formulation = pressure_acceleration_formulation(particle_system)
+
+    grad_kernel_a,
+    _ = kernel_grads_of_pair(kernel_grads, particle_system, neighbor_system,
+                             pos_diff, distance, particle, neighbor)
+
+    beta_a = get_beta(particle_system, particle)
+
+    # `reference_density` is the `ρ₀` of the EOS term in the code of Haftu et al. (`EDACEquation2`),
+    # so it must be the rest density of the fluid. Without refinement, the term uses `ρ_a`.
+    artificial_eos = reference_density * sound_speed^2 * (m_b / rho_b) *
+                     dot(v_diff, grad_kernel_a) / beta_a
+
+    grad_kernel_damping,
+    beta_damping = damping_kernel_grad_and_beta(neighbor_system, grad_kernel,
+                                                grad_kernel_a, beta_a)
+    damping_term = edac_damping_term(formulation, particle_system, neighbor_system,
+                                     particle, neighbor, grad_kernel_damping, pos_diff,
+                                     distance, m_a, m_b, p_a, p_b, rho_a, rho_b,
+                                     beta_damping, nu_edac)
+
+    # Pressure is stored in `v` right after the velocity
+    dv[ndims(particle_system) + 1, particle] += artificial_eos + damping_term
+
+    return dv
+end
+
+# Fluid neighbors use the averaged kernel gradient and the `beta` of `particle` in the
+# damping term (`EDACEquation2` in the code of Haftu et al.). All other neighbors use the
+# kernel gradient of `particle` and no `beta` (`EDACEquationSolids2`).
+# Open boundary particles are fluid neighbors, as in the code of Haftu et al.
+# (`fluids_with_io`).
+@inline function damping_kernel_grad_and_beta(::Union{AbstractFluidSystem,
+                                                      OpenBoundarySystem},
+                                              grad_kernel, grad_kernel_a, beta_a)
+    return grad_kernel, beta_a
+end
+
+@inline function damping_kernel_grad_and_beta(neighbor_system, grad_kernel,
+                                              grad_kernel_a, beta_a)
+    return grad_kernel_a, one(beta_a)
+end
+
+# Damping term of Eq. 6 in Haftu et al.
+@inline function edac_damping_term(formulation, particle_system, neighbor_system,
+                                   particle, neighbor, grad_kernel, pos_diff, distance,
+                                   m_a, m_b, p_a, p_b, rho_a, rho_b, beta_a, nu_edac)
+    nu_a,
+    nu_b,
+    denominator = edac_damping_coefficients(particle_system, neighbor_system,
+                                            particle, neighbor, distance, nu_edac)
+
+    # The coefficient `4 ν_a ν_b / (ν_a + ν_b)` (twice the harmonic mean) is the formulation
+    # of Cleary (1999) (Eq. 10 in Haftu et al.)
+    nu_ab = 4 * nu_a * nu_b / (nu_a + nu_b)
+
+    return (m_b / rho_b) * nu_ab * (p_a - p_b) * dot(grad_kernel, pos_diff) /
+           (beta_a * denominator)
+end
+
+# Damping term of `EDACEquation` in the code of Haftu et al. (`EDACEquationSolids` for
+# non-fluid neighbors). Unlike the damping term above, it has no `beta` for any neighbor.
+@inline function edac_damping_term(::typeof(inter_particle_averaged_pressure),
+                                   particle_system, neighbor_system,
+                                   particle, neighbor, grad_kernel, pos_diff, distance,
+                                   m_a, m_b, p_a, p_b, rho_a, rho_b, beta_a, nu_edac)
+    nu_a,
+    nu_b,
+    denominator = edac_damping_coefficients(particle_system, neighbor_system,
+                                            particle, neighbor, distance, nu_edac)
+
+    eta_a = rho_a * nu_a
+    eta_b = rho_b * nu_b
+    eta_ab = 2 * eta_a * eta_b / (eta_a + eta_b)
+
+    volume_a = m_a / rho_a
+    volume_b = m_b / rho_b
+    volume_term = (volume_a^2 + volume_b^2) / m_a
+
+    return volume_term * eta_ab * (p_a - p_b) * dot(grad_kernel, pos_diff) / denominator
+end
+
+@inline function edac_damping_coefficients(particle_system, neighbor_system,
+                                           particle, neighbor, distance, nu_edac)
+    h_a, h_b = pair_smoothing_lengths(particle_system, neighbor_system, particle, neighbor)
+    h_reference = initial_smoothing_length(particle_system)
+
+    # The EDAC viscosity is proportional to the smoothing length (Eq. 11 in Haftu et al.)
+    nu_a = nu_edac * h_a / h_reference
+    nu_b = nu_edac * h_b / h_reference
+
+    # This denominator is missing in Eq. 6 in Haftu et al., but it is part of their code
+    h_ab = (h_a + h_b) / 2
+    denominator = distance^2 + h_ab^2 / 100
+
+    return nu_a, nu_b, denominator
+end
+
+@inline function pressure_evolution!(::Val{false}, dv, particle_system, neighbor_system,
+                                     v_diff, grad_kernel, particle, neighbor,
+                                     pos_diff, distance, sound_speed, m_a, m_b,
+                                     p_a, p_b, rho_a, rho_b, nu_edac, kernel_grads)
     volume_a = m_a / rho_a
     volume_b = m_b / rho_b
     volume_term = (volume_a^2 + volume_b^2) / m_a
