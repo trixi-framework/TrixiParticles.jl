@@ -12,14 +12,17 @@
                            points, parallelization_backend)
 end
 
-deactivate_out_of_bounds_particles!(system, buffer, nhs, v, u, semi) = system
+deactivate_out_of_bounds_particles!(system, buffer, nhs, v_ode, u_ode, semi) = system
 
 function deactivate_out_of_bounds_particles!(system, buffer::SystemBuffer,
-                                             nhs::GridNeighborhoodSearch, v, u, semi)
-    deactivate_out_of_bounds_particles!(system, buffer, nhs, nhs.cell_list, v, u, semi)
+                                             nhs::GridNeighborhoodSearch, v_ode, u_ode,
+                                             semi)
+    deactivate_out_of_bounds_particles!(system, buffer, nhs, nhs.cell_list, v_ode, u_ode,
+                                        semi)
 end
 
-function deactivate_out_of_bounds_particles!(system, buffer, nhs, cell_list, v, u, semi)
+function deactivate_out_of_bounds_particles!(system, buffer, nhs, cell_list, v_ode, u_ode,
+                                             semi)
     return system
 end
 
@@ -28,7 +31,11 @@ end
 # simulation crashes.
 # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
 function deactivate_out_of_bounds_particles!(system, ::SystemBuffer, nhs,
-                                             cell_list::FullGridCellList, v, u, semi)
+                                             cell_list::FullGridCellList, v_ode, u_ode,
+                                             semi)
+    u = wrap_u(u_ode, system, semi)
+    v = wrap_v(v_ode, system, semi)
+
     @trixi_timeit timer() "deactivate out of bounds particle" begin
         @threaded semi for particle in each_integrated_particle(system)
             particle_position = current_coords(u, system, particle)
@@ -153,7 +160,14 @@ end
     # interaction. Dummy particle BC use the model's compact support, which is also used
     # for density summations.
     (; smoothing_kernel, smoothing_length) = model
-    return compact_support(smoothing_kernel, smoothing_length)
+    compact_support_ = compact_support(smoothing_kernel, smoothing_length)
+
+    # Fluid particles with a variable smoothing length can reach further than the model.
+    # Use the larger of both compact supports so that all pairs within the fluid particle's
+    # compact support are found.
+    has_variable_smoothing_length(neighbor) || return compact_support_
+
+    return max(compact_support_, compact_support(neighbor, system))
 end
 
 @inline function compact_support(system::WallBoundarySystem,
@@ -823,4 +837,62 @@ function update!(neighborhood_search, x, y, semi; points_moving=(true, true),
                  eachindex_y=axes(y, 2))
     PointNeighbors.update!(neighborhood_search, x, y; points_moving, eachindex_y,
                            parallelization_backend=semi.parallelization_backend)
+end
+
+# === Pairs with variable smoothing lengths ===
+# With variable smoothing lengths, the neighborhood search can return pairs that are outside
+# of the compact supports of both particles. The interactions use the safe kernel functions
+# (e.g., `kernel_grad`), which are zero outside of the compact support, so these pairs
+# don't contribute. A pair within the larger of both compact supports interacts, also
+# beyond the compact support of the particle with the smaller smoothing length.
+
+# Whether a pair is within the larger of both compact supports
+@inline function pair_in_support(system, neighbor_system, particle, neighbor, distance)
+    return pair_in_support(Val(has_variable_smoothing_length(system, neighbor_system)),
+                           system, neighbor_system, particle, neighbor, distance)
+end
+
+@inline function pair_in_support(::Val{false}, system, neighbor_system,
+                                 particle, neighbor, distance)
+    return true
+end
+
+@inline function pair_in_support(::Val{true}, system, neighbor_system,
+                                 particle, neighbor, distance)
+    h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+
+    return distance <= compact_support(pair_smoothing_kernel(system), max(h_a, h_b))
+end
+
+# The smoothing lengths used for the hydrodynamic interaction of a pair.
+# `system` must be a system with its own smoothing length for this interaction, so pass
+# the fluid system first when the other system is a structure.
+@inline function pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+    h_a = pair_smoothing_length(system, particle, nothing)
+    h_b = pair_smoothing_length(neighbor_system, neighbor, h_a)
+
+    return h_a, h_b
+end
+
+@inline function pair_smoothing_length(system, particle, h_other)
+    return smoothing_length(system, particle)
+end
+
+# The smoothing length of a TLSPH system is only used for solid mechanics
+@inline function pair_smoothing_length(system::TotalLagrangianSPHSystem, particle, h_other)
+    return smoothing_length(system.boundary_model, particle)
+end
+
+# This model has no smoothing length, so the pair uses the compact support of the fluid
+@inline function pair_smoothing_length(::Union{WallBoundarySystem{<:BoundaryModelMonaghanKajtar},
+                                               RigidBodySystem{<:BoundaryModelMonaghanKajtar},
+                                               TotalLagrangianSPHSystem{<:BoundaryModelMonaghanKajtar}},
+                                       particle, h_other)
+    return h_other
+end
+
+@inline pair_smoothing_kernel(system) = system_smoothing_kernel(system)
+
+@inline function pair_smoothing_kernel(system::TotalLagrangianSPHSystem)
+    return system.boundary_model.smoothing_kernel
 end
