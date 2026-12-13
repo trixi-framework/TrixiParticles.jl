@@ -329,6 +329,11 @@ function write2vtk!(vtk, v, u, t, system::AbstractFluidSystem)
     vtk["pressure"] = [current_pressure(v, system, particle)
                        for particle in eachparticle(system)]
 
+    if has_variable_smoothing_length(system)
+        vtk["smoothing_length"] = [smoothing_length(system, particle)
+                                   for particle in eachparticle(system)]
+    end
+
     if system.surface_normal_method !== nothing
         vtk["surf_normal"] = [surface_normal(system, particle)
                               for particle in eachparticle(system)]

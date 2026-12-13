@@ -52,6 +52,31 @@ end
     apply_ith_function(Base.tail(functions), index - 1, args...)
 end
 
+# Flat vectors with `NDIMS` entries per particle, e.g. the shifting velocity with
+# particle refinement. Unlike a matrix, a vector can be resized.
+
+# Index of the `i`-th component of `particle`
+@inline function linear_index_vector(i, particle, ::Val{NDIMS}) where {NDIMS}
+    return (particle - 1) * NDIMS + i
+end
+
+# Return the entries of `particle` as an `SVector`
+@propagate_inbounds function extract_svector_flat(A, ::Val{NDIMS},
+                                                  particle) where {NDIMS}
+    return SVector(ntuple(@inline(i->A[linear_index_vector(i, particle, Val(NDIMS))]),
+                          NDIMS))
+end
+
+# Add the `SVector` `value` to the entries of `particle`
+@propagate_inbounds function add_svector_flat!(A, value::SVector{NDIMS},
+                                               particle) where {NDIMS}
+    for i in 1:NDIMS
+        A[linear_index_vector(i, particle, Val(NDIMS))] += value[i]
+    end
+
+    return A
+end
+
 # Print informative message at startup
 function print_startup_message()
     s = """
@@ -302,6 +327,12 @@ function Base.similar(::Broadcast.Broadcasted{ThreadedBroadcastStyle{P}},
     return ThreadedBroadcastArray(similar(Array{T}, dims), parallelization_backend=P())
 end
 
+function Base.resize!(A::ThreadedBroadcastArray, n::Integer)
+    resize!(A.array, n)
+
+    return A
+end
+
 # Like `copyto!`, but parallelize over particles to use the same memory access pattern
 # as the particle loops in the right-hand side.
 @inline function copyto_threaded!(dest::Matrix, src, parallelization_backend)
@@ -324,4 +355,13 @@ end
     end
 
     return dest
+end
+
+# Resize `array` to length `n` and fill the new entries with `value`
+function resize_and_fill!(array, n, value)
+    n_old = length(array)
+    resize!(array, n)
+    array[(n_old + 1):n] .= value
+
+    return array
 end
