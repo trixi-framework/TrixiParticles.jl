@@ -111,23 +111,21 @@ some can also change the sign of a weight. Prescribed boundary values can contri
 a flux to the fluid-only sum; a [`PressureMirroring`](@ref) pair instead has ``p_b=p_a``
 and contributes zero diffusion.
 
-**When pointwise accuracy matters**, let ``s_{ab}=r_b-r_a``. At an interior particle,
-Taylor expansion gives two tests for reproducing ``\nu_{\rm EDAC}\nabla^2 p``
-on affine and quadratic fields:
+At an interior particle, reproducing ``\nu_{\rm EDAC}\nabla^2 p`` on affine and quadratic
+pressure fields requires the following moments, with ``s_{ab}=r_b-r_a``:
 ```math
 \sum_b k_{ab}s_{ab}=0,\qquad
 \sum_b k_{ab}s_{ab}s_{ab}^{T}=2\nu_{\rm EDAC}I.
 ```
-The pair stencil does not enforce these moments. For example, take a square lattice with
-unit spacing, masses and densities, a Wendland C2 kernel, and ``h=1.5``. Move the neighbor
-at ``(1,0)`` to ``(1.25,0)``. At the origin, the uncorrected stencil then gives
-``L(x)/\nu_{\rm EDAC}\approx-0.0497`` for the linear field ``p=x``; the exact value is zero.
-[`GradientCorrection`](@ref) fits a *first derivative*; its moment condition is not
-either of these Laplacian conditions.
+The radial stencil does not enforce these moments on irregular particle layouts (see
+[Fatehi and Manzari](@cite Fatehi2011)). [`GradientCorrection`](@ref) corrects a first
+derivative and does not guarantee these second-derivative conditions either.
 
-Two alternatives are not implemented in EDAC: [curvature reconstruction](@cite Fatehi2011)
-targets accuracy on irregular particle clouds, and an [adjoint gradient–divergence pair](@cite Biriukov2019)
-targets pressure-norm decay. See the [proposed comparison in the correction study](https://github.com/trixi-framework/TrixiParticles.jl/pull/1286#issuecomment-7621242688).
+The radial stencil remains the recommended choice for EDAC pressure damping. In
+[Taylor–Green and rigid-wall acoustic trials](https://github.com/trixi-framework/TrixiParticles.jl/pull/1419#issuecomment-7701630700),
+a quadratic fit stabilized to match the radial stencil's particle-scale damping gave
+nearly identical pressure errors. At ``32^2`` particles, the prototype took 55% longer
+for the vortex and 87% longer for the wave.
 
 ## [Pressure transport for an integrated Sun shift](@id edac_sun_transport)
 
