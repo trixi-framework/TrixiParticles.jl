@@ -3,7 +3,7 @@ function interact!(dv, v_particle_system, u_particle_system,
                    v_neighbor_system, u_neighbor_system,
                    particle_system::OpenBoundarySystem{<:BoundaryModelDynamicalPressureZhang},
                    neighbor_system, semi)
-    (; fluid_system, cache) = particle_system
+    (; fluid_system, cache, shifting_technique) = particle_system
 
     sound_speed = system_sound_speed(fluid_system)
 
@@ -69,12 +69,25 @@ function interact!(dv, v_particle_system, u_particle_system,
 
         dv_particle = dv_pressure + dv_viscosity_ + dv_pressure_boundary
 
+        # A Zhang buffer follows its own (possibly ramped) shift. Only evolved
+        # velocities need this term; prescribed velocities come from the supplied profile.
+        if shifting_technique isa ParticleShiftingTechnique &&
+           !isnothing(shifting_technique.momentum_equation_term) &&
+           !current_boundary_zone(particle_system, particle).prescribed_velocity
+            dv_particle = @inbounds add_dv_shifting(dv_particle, shifting_technique,
+                                                    particle_system, neighbor_system,
+                                                    v_particle_system, v_neighbor_system,
+                                                    particle, neighbor, m_a, m_b, rho_a,
+                                                    rho_b,
+                                                    v_a, v_b, pos_diff, distance,
+                                                    grad_kernel,
+                                                    system_correction(particle_system))
+        end
+
         for i in 1:ndims(particle_system)
             @inbounds dv[i, particle] += dv_particle[i]
         end
 
-        v_a = current_velocity(v_particle_system, particle_system, particle)
-        v_b = current_velocity(v_neighbor_system, neighbor_system, neighbor)
         v_diff = v_a - v_b
 
         # Propagate `@inbounds` to the continuity equation, which accesses particle data

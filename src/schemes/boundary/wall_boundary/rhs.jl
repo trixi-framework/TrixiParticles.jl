@@ -70,3 +70,20 @@ end
                                                      grad_kernel, particle)
     return drho_particle + rho_a / rho_b * m_b * dot(v_a - v_b, grad_kernel)
 end
+
+@propagate_inbounds function sun_velocity_difference(v,
+                                                     wall::Union{WallBoundarySystem,
+                                                                 TotalLagrangianSPHSystem,
+                                                                 RigidBodySystem},
+                                                     neighbor, v_a, v_b)
+    model = wall.boundary_model
+    # These dummy models extrapolate a no-slip ghost velocity from the fluid. A solid's
+    # own velocity is not a sample of the fluid field, particularly at a free-slip wall.
+    if model isa BoundaryModelDummyParticles && !isnothing(model.viscosity) &&
+       model.density_calculator isa Union{PressureMirroring, AdamiPressureExtrapolation,
+             BernoulliPressureExtrapolation} &&
+       model.cache.volume[neighbor] > eps()
+        return viscous_velocity(v, wall, neighbor, v_b) - v_a
+    end
+    return zero(v_a)
+end
