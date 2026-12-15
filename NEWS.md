@@ -27,6 +27,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 ### Features
 
 - `ImplicitIncompressibleSPHSystem` supports GPU execution, also in single precision.
+- Added `PlanarFreeSlip` to complete the viscous stencil of WCSPH and EDAC fluids
+  at stationary parallel walls using reflected fluid velocities.
 
 ### Important Bugfixes
 

@@ -56,6 +56,36 @@ of the boundary particle ``b``.
     BoundaryModelDummyParticles
 ```
 
+### Stationary planar free slip
+
+For a single fluid in a straight channel, use image velocities to complete
+the viscous stencil of [`ViscosityAdami`](@ref). For example, with walls at
+``y=0`` and ``y=1`` and a tank containing only those two faces:
+
+```julia
+model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid,
+                                    boundary_density_calculator=AdamiPressureExtrapolation(),
+                                    gradient_correction=nothing, viscosity=nothing)
+slip = PlanarFreeSlip(axis=2, lower=0.0, upper=1.0)
+wall = WallBoundarySystem(tank.boundary, model; free_slip=slip)
+```
+
+For each real neighbor in range of the plane, the fluid evaluates the
+viscous contribution of its reflection, with the tangential velocity unchanged
+and the normal velocity reversed. This includes the target's own image. For
+asymmetric gradient corrections, the reflected endpoint gradient is evaluated
+in its real frame and transformed back. Adami pressure extrapolation and
+the physical velocity of the wall remain separate from this viscous stencil.
+
+The example corrects only the fluid if the fluid has a gradient correction.
+To correct both endpoints when the pressure law uses the wall gradient, provide
+two kernel radii of dummy layers so that the dummies interacting with the fluid
+have complete stencils. Pad a periodic search box beyond the outermost layer.
+
+```@docs
+    PlanarFreeSlip
+```
+
 
 ### Hydrodynamic density of dummy particles
 

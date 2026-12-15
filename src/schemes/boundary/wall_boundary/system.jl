@@ -1,6 +1,6 @@
 """
     WallBoundarySystem(initial_condition, boundary_model;
-                       prescribed_motion=nothing, adhesion_coefficient=0.0,
+                       prescribed_motion=nothing, free_slip=nothing, adhesion_coefficient=0.0,
                        color_value=0)
 
 System for boundaries modeled by boundary particles.
@@ -14,6 +14,8 @@ Contact forces are specified by the [`RigidContactModel`](@ref) of the rigid bod
                     for contact-only walls. A boundary model is required when simulating fluids.
 
 # Keywords
+- `free_slip`: Optional [`PlanarFreeSlip`](@ref) treatment for stationary parallel
+  dummy walls. The default uses the boundary model alone.
 - `prescribed_motion`: For moving boundaries, a [`PrescribedMotion`](@ref) can be passed.
 - `adhesion_coefficient`: Coefficient specifying the adhesion of a fluid to the surface.
    Note: currently it is assumed that all fluids have the same adhesion coefficient.
@@ -46,6 +48,7 @@ struct WallBoundarySystem{BM, ELTYPE <: Real, NDIMS, IC, CO, M, IM,
 end
 
 function WallBoundarySystem(initial_condition, model; prescribed_motion=nothing,
+                            free_slip=nothing,
                             adhesion_coefficient=0.0, color_value=0)
     coordinates = copy(initial_condition.coordinates)
 
@@ -55,6 +58,11 @@ function WallBoundarySystem(initial_condition, model; prescribed_motion=nothing,
     cache = create_cache_boundary(prescribed_motion, initial_condition)
     # Boundary color tag used for dummy-particle colorfield initialization/contact tests.
     cache = (cache..., color=Int(color_value))
+    if !isnothing(free_slip)
+        model,
+        cache = setup_free_slip(free_slip, initial_condition, model, prescribed_motion,
+                                cache)
+    end
 
     return WallBoundarySystem(initial_condition, coordinates, model, prescribed_motion,
                               ismoving, adhesion_coefficient, cache)
@@ -330,6 +338,16 @@ function calculate_dt(v_ode, u_ode, cfl_number, system::AbstractBoundarySystem, 
 end
 
 function initialize!(system::WallBoundarySystem, semi)
+    if haskey(system.cache, :free_slip)
+        foreach_system(semi) do fluid
+            fluid isa AbstractFluidSystem || return
+            if system_interaction(fluid, fluid, semi) !== true ||
+               system_interaction(fluid, system, semi) !== true ||
+               system_interaction(system, fluid, semi) !== true
+                throw(ArgumentError("PlanarFreeSlip needs the standard fluid and wall interactions"))
+            end
+        end
+    end
     initialize_colorfield!(system, system.boundary_model, semi)
     return system
 end
@@ -424,6 +442,9 @@ end
 
 function check_configuration(system::WallBoundarySystem, systems, nhs)
     (; boundary_model) = system
+    if haskey(system.cache, :free_slip)
+        check_free_slip(system, systems)
+    end
 
     if !isnothing(boundary_model)
         n_particles_model = length(boundary_model.hydrodynamic_mass)

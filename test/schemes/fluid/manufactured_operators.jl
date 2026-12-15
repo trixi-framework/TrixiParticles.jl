@@ -83,4 +83,53 @@
             @test maximum(abs, rates(ode, affine)[end, interior] .+ 1.5) < 1e-12
         end
     end
+
+    function channel_problem(fluid, slip; wall_viscosity=nothing)
+        dx = fluid.initial_condition.particle_spacing
+        radius = TP.compact_support(fluid, fluid)
+        layers = ceil(Int, radius / dx)
+        tank = RectangularTank(dx, (1.0, 1.0), (1.0, 1.0), 1.0;
+                               faces=(false, false, true, true), n_layers=layers)
+        model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid,
+                                            gradient_correction=nothing,
+                                            viscosity=wall_viscosity)
+        wall = WallBoundarySystem(tank.boundary, model; free_slip=slip)
+        pad = layers * dx + radius
+        box = PeriodicBox(min_corner=(0.0, -pad), max_corner=(1.0, 1 + pad))
+        search = GridNeighborhoodSearch{2}(periodic_box=box)
+        semi = Semidiscretization(fluid, wall; neighborhood_search=search,
+                                  parallelization_backend=SerialBackend())
+        return semidiscretize(semi, (0.0, 0.1); reset_threads=false)
+    end
+
+    @testset "Planar free-slip viscosity" begin
+        slip = PlanarFreeSlip(axis=2, lower=0, upper=1)
+        shear(x) = SVector(cospi(2x[2]), 0.0)
+        for solver in (:wcsph, :edac), n in (16, 32)
+            periodic = periodic_problem(n, solver)
+            fluid = only(periodic.p.semi.systems)
+            channel = channel_problem(fluid, slip)
+            baseline = channel_problem(fluid, nothing)
+            for field in (vortex, shear)
+                # Both fields have an even tangential and odd normal extension.
+                # Check both walls, including targets within range of their own image.
+                reference = rates(periodic, field)
+                wall = rates(channel, field)
+                @test wall[1:2, :] ≈ reference[1:2, :] atol=1e-11
+                @test wall[3:end, :] == rates(baseline, field)[3:end, :]
+            end
+            @test all(iszero, rates(channel, _ -> SVector(1.0, 0.0))[1:2, :])
+            if n == 16
+                @test count_rhs_allocations((; t=(0.0,), u=(channel.u0,), prob=channel)) ==
+                      0
+            end
+        end
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        @test_throws ArgumentError PlanarFreeSlip(axis=0, lower=0.0, upper=1.0)
+        @test_throws ArgumentError PlanarFreeSlip(axis=2, lower=1.0, upper=1.0)
+        @test_throws ArgumentError channel_problem(fluid,
+                                                   PlanarFreeSlip(axis=1, lower=0, upper=1))
+        @test_throws ArgumentError channel_problem(fluid, slip;
+                                                   wall_viscosity=ViscosityAdami(nu=0.01))
+    end
 end
