@@ -276,5 +276,20 @@
             @test row.min_clearance_dx > 0
             @test isfinite(row.max_wall_pressure)
         end
+
+        @testset "Reflected compression in the moving vortex ($solver)" for solver in
+                                                                            (:edac, :wcsph)
+            args = (32, solver, :continuity, :gradient, 0.01, 10.0, 0.1, 10)
+            common = (; wall_gradient=:none, reflect_viscosity=true)
+            baseline, _ = SlipWallVortex.run_case(args...; common...)
+            reflected,
+            _ = SlipWallVortex.run_case(args...; common...,
+                                        reflect_continuity=true,
+                                        reflect_edac=solver === :edac)
+            @test reflected.wall_force_error ≈ baseline.wall_force_error
+            @test reflected.max_normal < 0.75 * baseline.max_normal
+            @test reflected.max_wall_pressure < 0.95 * baseline.max_wall_pressure
+            @test reflected.min_clearance_dx > 0.2
+        end
     end
 end

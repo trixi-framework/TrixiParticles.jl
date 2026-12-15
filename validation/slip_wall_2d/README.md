@@ -99,6 +99,41 @@ use `solvers=(:wcsph,)`, `density_modes=(:summation,)` and `dynamic_mass=true`
 to test the experimental dummy mass predictor. Both planar options default to
 `false` for the reference comparison.
 
+### Reflected density and EDAC pressure compression
+
+For EDAC continuity density, enable both `reflect_continuity` and `reflect_edac`.
+For WCSPH continuity density, enable only `reflect_continuity`. The switches are
+independent so the contribution of the EDAC pressure equation can be isolated.
+The original CSV uses both switches off.
+
+The following paired runs keep reflected viscosity, Adami pressure extrapolation,
+standard diffusion, integrated Sun shifting and fluid-only gradient correction
+in both cases. This isolates the effect of compression. Use a fresh output directory
+per case:
+
+```julia
+for solver in (:edac, :wcsph), compression in (false, true)
+    trixi_include(@__MODULE__, joinpath(dir, "validation_slip_wall_2d.jl");
+                  solvers=(solver,), density_modes=(:continuity,), resolutions=(32, 64, 128),
+                  gradients=(:gradient,), wall_gradients=(:none,), reflect_viscosity=true,
+                  reflect_continuity=compression, reflect_edac=compression && solver === :edac,
+                  output_directory="out/slip_$(solver)_compression_$(compression)")
+end
+```
+
+| Grid | EDAC peak wall-normal error, off → on | EDAC peak wall-pressure error, off → on | WCSPH peak wall-normal error, off → on | WCSPH peak wall-pressure error, off → on |
+| ---: | ---: | ---: | ---: | ---: |
+| 32² | 1.044% → 0.491% | 22.74% → 19.05% | 0.998% → 0.587% | 22.48% → 19.24% |
+| 64² | 0.482% → 0.189% | 8.65% → 5.45% | 0.531% → 0.178% | 8.48% → 6.16% |
+| 128² | 0.218% → 0.091% | 4.38% → 2.52% | 0.243% → 0.072% | 4.25% → 2.79% |
+
+In the separate manufactured compression test, the regular-lattice wall-density-rate
+error at 128² fell from **14.60% to 0.129%**. The reflected operator's errors at
+32², 64², 128² and 256² were 2.046%, 0.515%, 0.129% and 0.0323%, respectively,
+matching the periodic stencil. In the moving vortex, the reflected case's adjacent
+wall-normal orders are 1.38 and 1.06 (EDAC) and 1.72 and 1.32 (WCSPH). The
+manufactured second-order result does not imply second-order flow convergence.
+
 ## Measured refinement
 
 Near-wall errors with gradient correction on, seed-free lattice, 11 samples through

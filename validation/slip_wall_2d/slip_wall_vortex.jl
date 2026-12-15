@@ -29,7 +29,8 @@ end
 
 function problem(n::Integer, solver, density_mode, gradient, nu, sound_speed, t_end;
                  frozen=false, wall_gradient=gradient, wall_depth=1, h_over_dx=2.5,
-                 reflect_viscosity=false, dynamic_mass=false)
+                 reflect_viscosity=false, dynamic_mass=false,
+                 reflect_continuity=false, reflect_edac=false)
     n >= 16 || throw(ArgumentError("use at least 16 particles per axis"))
     solver in (:wcsph, :edac) || throw(ArgumentError("unknown solver: $solver"))
     density_mode in (:continuity, :summation) ||
@@ -75,8 +76,9 @@ function problem(n::Integer, solver, density_mode, gradient, nu, sound_speed, t_
                                         gradient_correction=correction(wall_gradient),
                                         viscosity=nothing,
                                         boundary_density_calculator=AdamiPressureExtrapolation())
-    free_slip = if reflect_viscosity || dynamic_mass
-        PlanarFreeSlip(; axis=2, lower=0.0, upper=1.0, reflect_viscosity, dynamic_mass)
+    free_slip = if reflect_viscosity || dynamic_mass || reflect_continuity || reflect_edac
+        PlanarFreeSlip(; axis=2, lower=0.0, upper=1.0, reflect_viscosity, dynamic_mass,
+                       reflect_continuity, reflect_edac)
     end
     wall = WallBoundarySystem(tank.boundary, model; free_slip)
     # Periodic in x. Leave enough space beyond the dummy particles that the periodic
@@ -150,9 +152,11 @@ end
 
 function run_case(n, solver, density_mode, gradient, nu, sound_speed, t_end, n_intervals;
                   wall_gradient=gradient, wall_depth=1, h_over_dx=2.5,
-                  reflect_viscosity=false, dynamic_mass=false)
+                  reflect_viscosity=false, dynamic_mass=false,
+                  reflect_continuity=false, reflect_edac=false)
     params = (n, solver, density_mode, gradient, nu, sound_speed, t_end)
-    options = (; wall_gradient, wall_depth, h_over_dx, reflect_viscosity, dynamic_mass)
+    options = (; wall_gradient, wall_depth, h_over_dx, reflect_viscosity, dynamic_mass,
+               reflect_continuity, reflect_edac)
     force = measure_force(problem(params...; frozen=true, options...))
     ode = problem(params...; options...)
     h = TP.initial_smoothing_length(first(ode.p.semi.systems))
