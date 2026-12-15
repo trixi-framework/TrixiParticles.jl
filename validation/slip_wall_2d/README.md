@@ -20,7 +20,7 @@ dummy particles cover the C6 support `2h=5Δx`. The periodic search box is exten
 in `y` so its images do not connect the two walls.
 
 At each resolution all configurations start on the same cell-centered lattice.
-The runner crosses WCSPH/EDAC with continuity/summation density and compares
+The default runner crosses WCSPH/EDAC with continuity/summation density and compares
 gradient correction off/on for both fluid and wall. Summation always uses Shepard
 density correction; WCSPH continuity uses Molteni–Colagrossi density diffusion.
 EDAC starts with the analytical pressure; WCSPH initializes density (and particle
@@ -73,6 +73,31 @@ velocity errors are 0.05 for each near-wall component and 0.06 for the interior.
 Peak pressure error ceilings are 1.0 at the wall and 0.95 in the interior; these
 are coarse-run regression bounds, not design accuracy targets. Set `error_bounds=nothing`
 to omit these numerical ceilings when exploring other parameters.
+
+### Independent fluid and wall corrections
+
+`gradients` selects the fluid correction. The default `wall_gradients=(:inherit,)`
+matches it on the wall. Pass explicit choices to cross the two independently.
+Each endpoint accepts `:none`, `:gradient`, `:mixed`, `:kernel` or `:blended`
+(weight 0.5). The summary and the plot distinguish these pairs.
+
+```julia
+trixi_include(@__MODULE__, joinpath(dir, "validation_slip_wall_2d.jl");
+              resolutions=(32, 64), density_modes=(:continuity,),
+              gradients=(:none, :gradient), wall_gradients=(:none, :gradient),
+              wall_depth=:auto, h_over_dx=2.5, reflect_viscosity=true,
+              output_directory="out/slip_wall_endpoints")
+```
+
+`wall_depth=1` covers one kernel radius on either side. Use `2` to give the
+dummy particles that contribute to fluid forces a full correction stencil.
+`:auto` selects two radii for corrected dummies and one otherwise. Hold depth
+fixed when isolating the effect of a gradient change. `reflect_viscosity=true`
+enables the [planar viscous images](../../docs/src/systems/boundary.md#stationary-planar-free-slip)
+while retaining Adami pressure extrapolation. For a separate WCSPH summation run
+use `solvers=(:wcsph,)`, `density_modes=(:summation,)` and `dynamic_mass=true`
+to test the experimental dummy mass predictor. Both planar options default to
+`false` for the reference comparison.
 
 ## Measured refinement
 

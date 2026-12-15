@@ -9,6 +9,11 @@ resolutions = (16, 32)
 solvers = (:wcsph, :edac)
 density_modes = (:summation, :continuity)
 gradients = (:none, :gradient)
+wall_gradients = (:inherit,)
+wall_depth = 1
+h_over_dx = 2.5
+reflect_viscosity = false
+dynamic_mass = false
 nu = 0.01
 sound_speed = 10.0
 t_end = 0.1
@@ -19,17 +24,23 @@ error_bounds = (; max_tangential=0.05, max_normal=0.05, max_interior_velocity=0.
 
 all(p -> isfinite(p) && p > 0, (nu, sound_speed, t_end)) && n_intervals isa Integer &&
 n_intervals > 0 || throw(ArgumentError("invalid slip-wall parameters"))
-any(isempty, (resolutions, solvers, density_modes, gradients)) &&
+any(isempty, (resolutions, solvers, density_modes, gradients, wall_gradients)) &&
     throw(ArgumentError("empty comparison"))
+:inherit in wall_gradients && length(wall_gradients) > 1 &&
+    throw(ArgumentError("use either (:inherit,) or explicit wall_gradients"))
 
 mkpath(output_directory)
 summaries = NamedTuple[]
 for n in resolutions, solver in solvers, density_mode in density_modes,
-    gradient in gradients
+    gradient in gradients, wall_choice in wall_gradients
+    wall_gradient = wall_choice === :inherit ? gradient : wall_choice
     summary,
     history = SlipWallVortex.run_case(n, solver, density_mode, gradient,
-                                      nu, sound_speed, t_end, n_intervals)
-    history_file = "history_$(n)_$(solver)_$(density_mode)_$(gradient).csv"
+                                      nu, sound_speed, t_end, n_intervals; wall_gradient,
+                                      wall_depth, h_over_dx, reflect_viscosity,
+                                      dynamic_mass)
+    suffix = wall_choice === :inherit ? "" : "_wall_$(wall_choice)"
+    history_file = "history_$(n)_$(solver)_$(density_mode)_$(gradient)$(suffix).csv"
     CSV.write(joinpath(output_directory, history_file), history)
     push!(summaries, (; summary..., history_file))
     println(summary)

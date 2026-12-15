@@ -18,21 +18,36 @@ function pressure(x, t, nu)
 end
 pressure_force(x) = pi * SVector(sinpi(4x[1]), sinpi(4x[2])) # at t=0, rho_ref=1
 
+function correction(name)
+    name === :none && return nothing
+    name === :gradient && return GradientCorrection()
+    name === :mixed && return MixedKernelGradientCorrection()
+    name === :kernel && return KernelCorrection()
+    name === :blended && return BlendedGradientCorrection(0.5)
+    throw(ArgumentError("unknown gradient correction: $name"))
+end
+
 function problem(n::Integer, solver, density_mode, gradient, nu, sound_speed, t_end;
-                 frozen=false)
+                 frozen=false, wall_gradient=gradient, wall_depth=1, h_over_dx=2.5,
+                 reflect_viscosity=false, dynamic_mass=false)
     n >= 16 || throw(ArgumentError("use at least 16 particles per axis"))
     solver in (:wcsph, :edac) || throw(ArgumentError("unknown solver: $solver"))
     density_mode in (:continuity, :summation) ||
         throw(ArgumentError("unknown density mode: $density_mode"))
-    gradient in (:none, :gradient) ||
-        throw(ArgumentError("unknown gradient correction: $gradient"))
+    wall_depth in (1, 2, :auto) || throw(ArgumentError("wall_depth must be 1, 2 or :auto"))
+    isfinite(h_over_dx) && 0 < 4h_over_dx < n || throw(ArgumentError("invalid h_over_dx"))
+    dynamic_mass && !(solver === :wcsph && density_mode === :summation) &&
+        throw(ArgumentError("dynamic mass requires WCSPH summation"))
     dx = 1 / n
-    h = 2.5dx
+    h = h_over_dx * dx
     kernel = WendlandC6Kernel{2}()
     radius = TP.compact_support(kernel, h)
+    # Corrected dummies within one support radius need their own full stencil.
+    depth = wall_depth === :auto ? (wall_gradient === :none ? 1 : 2) : wall_depth
+    layers = depth * ceil(Int, radius / dx)
     tank = RectangularTank(dx, (1.0, 1.0), (1.0, 1.0), 1.0;
                            faces=(false, false, true, true),
-                           n_layers=ceil(Int, radius / dx))
+                           n_layers=layers)
     eos = StateEquationCole(; sound_speed, reference_density=1.0, exponent=1)
     p0(x) = pressure(x, 0.0, nu)
     rho0 = solver === :wcsph ? (x -> TP.inverse_state_equation(eos, p0(x))) : 1.0
@@ -44,7 +59,7 @@ function problem(n::Integer, solver, density_mode, gradient, nu, sound_speed, t_
     common = (; smoothing_kernel=kernel, smoothing_length=h,
               density_calculator=summation ? SummationDensity() : ContinuityDensity(),
               density_correction=summation ? ShepardKernelCorrection() : nothing,
-              gradient_correction=gradient === :gradient ? GradientCorrection() : nothing,
+              gradient_correction=correction(gradient),
               viscosity=frozen ? nothing : ViscosityAdami(; nu),
               shifting_technique=frozen ? nothing : ConsistentShiftingSun2019(),
               pressure_acceleration=TP.inter_particle_averaged_pressure)
@@ -56,14 +71,18 @@ function problem(n::Integer, solver, density_mode, gradient, nu, sound_speed, t_
         WeaklyCompressibleSPHSystem(ic; state_equation=eos, density_diffusion=diffusion,
                                     common...)
     end
-    # The wall shares the fluid's gradient choice but exerts no viscous traction.
     model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid,
+                                        gradient_correction=correction(wall_gradient),
                                         viscosity=nothing,
                                         boundary_density_calculator=AdamiPressureExtrapolation())
-    wall = WallBoundarySystem(tank.boundary, model)
+    free_slip = if reflect_viscosity || dynamic_mass
+        PlanarFreeSlip(; axis=2, lower=0.0, upper=1.0, reflect_viscosity, dynamic_mass)
+    end
+    wall = WallBoundarySystem(tank.boundary, model; free_slip)
     # Periodic in x. Leave enough space beyond the dummy particles that the periodic
     # y images of the two outermost layers cannot interact, even on the coarsest grid.
-    box = PeriodicBox(min_corner=(0.0, -2radius), max_corner=(1.0, 1 + 2radius))
+    pad = layers * dx + radius
+    box = PeriodicBox(min_corner=(0.0, -pad), max_corner=(1.0, 1 + pad))
     semi = Semidiscretization(fluid, wall; parallelization_backend=SerialBackend(),
                               neighborhood_search=GridNeighborhoodSearch{2}(periodic_box=box))
     return semidiscretize(semi, (0.0, t_end); reset_threads=false)
@@ -129,10 +148,13 @@ function measure_flow(v, u, semi, t, nu)
     end
 end
 
-function run_case(n, solver, density_mode, gradient, nu, sound_speed, t_end, n_intervals)
+function run_case(n, solver, density_mode, gradient, nu, sound_speed, t_end, n_intervals;
+                  wall_gradient=gradient, wall_depth=1, h_over_dx=2.5,
+                  reflect_viscosity=false, dynamic_mass=false)
     params = (n, solver, density_mode, gradient, nu, sound_speed, t_end)
-    force = measure_force(problem(params...; frozen=true))
-    ode = problem(params...)
+    options = (; wall_gradient, wall_depth, h_over_dx, reflect_viscosity, dynamic_mass)
+    force = measure_force(problem(params...; frozen=true, options...))
+    ode = problem(params...; options...)
     h = TP.initial_smoothing_length(first(ode.p.semi.systems))
     times = range(0.0, t_end; length=n_intervals + 1)
     sol = solve(ode, RDPK3SpFSAL49(); abstol=1e-8, reltol=1e-4,
@@ -142,7 +164,8 @@ function run_case(n, solver, density_mode, gradient, nu, sound_speed, t_end, n_i
         error("incomplete slip-wall solve: $(sol.retcode)")
     history = [measure_flow(state.x..., ode.p.semi, t, nu)
                for (state, t) in zip(sol.u, sol.t)]
-    summary = (; n, solver, density_mode, gradient, nu, sound_speed, t_end, force...,
+    summary = (; n, solver, density_mode, gradient, nu, sound_speed, t_end, options...,
+               force...,
                max_tangential=maximum(r -> r.wall_tangential_error, history),
                max_normal=maximum(r -> r.wall_normal_error, history),
                max_interior_velocity=maximum(r -> r.interior_velocity_error, history),
@@ -153,7 +176,7 @@ function run_case(n, solver, density_mode, gradient, nu, sound_speed, t_end, n_i
 end
 
 function check_case(row, bounds)
-    setup = (row.n, row.solver, row.density_mode, row.gradient)
+    setup = (row.n, row.solver, row.density_mode, row.gradient, row.wall_gradient)
     all(isfinite,
         (row.wall_force_error, row.interior_force_error, row.max_tangential,
          row.max_normal, row.max_interior_velocity, row.max_wall_pressure,

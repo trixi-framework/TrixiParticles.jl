@@ -238,5 +238,43 @@
         @test probe.interior_force_error < coarse.interior_force_error / 3
         crossed = merge(coarse, (; min_clearance_dx=-0.01))
         @test_throws ErrorException SlipWallVortex.check_case(crossed, nothing)
+
+        @testset "Independent gradient endpoints" begin
+            @test all(r -> r.gradient === r.wall_gradient, summaries)
+            @trixi_test_nowarn trixi_include(@__MODULE__,
+                                             joinpath(validation_dir(), "slip_wall_2d",
+                                                      "validation_slip_wall_2d.jl");
+                                             resolutions=(16,), solvers=(:edac,),
+                                             density_modes=(:continuity,),
+                                             wall_gradients=(:none, :gradient),
+                                             wall_depth=:auto, reflect_viscosity=true,
+                                             t_end=0.01, n_intervals=2,
+                                             output_directory=mktempdir())
+            @test Set((r.gradient, r.wall_gradient) for r in summaries) ==
+                  Set(Iterators.product(gradients, wall_gradients))
+            @test length(unique(r.history_file for r in summaries)) == 4
+            for r in summaries
+                ode = SlipWallVortex.problem(r.n, r.solver, r.density_mode, r.gradient,
+                                             nu, sound_speed, t_end;
+                                             r.wall_gradient, r.wall_depth)
+                fluid, wall = ode.p.semi.systems
+                @test isnothing(TrixiParticles.system_correction(fluid)) ==
+                      (r.gradient === :none)
+                @test isnothing(TrixiParticles.system_correction(wall)) ==
+                      (r.wall_gradient === :none)
+                @test nparticles(wall) == 2 * r.n * (r.wall_gradient === :none ? 5 : 10)
+                @test isfile(joinpath(output_directory, r.history_file))
+            end
+        end
+
+        @testset "WCSPH summation with predicted wall masses" begin
+            args = (32, :wcsph, :summation, :gradient, 0.01, 10.0, 0.01, 2)
+            row,
+            _ = SlipWallVortex.run_case(args...; wall_gradient=:none,
+                                        reflect_viscosity=true, dynamic_mass=true)
+            @test row.wall_force_error < 0.25
+            @test row.min_clearance_dx > 0
+            @test isfinite(row.max_wall_pressure)
+        end
     end
 end
