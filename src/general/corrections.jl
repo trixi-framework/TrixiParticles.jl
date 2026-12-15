@@ -588,58 +588,62 @@ function correction_matrix_inversion_step!(corr_matrix, system, semi, correction
             end
         end
 
-        # The matrix `L` becomes singular when the particle and all neighbors are collinear
-        # (in 2D) or lie all in the same plane (in 3D). Nearly singular matrices are also
-        # rejected below to avoid amplifying particle disorder.
-        # This happens only when two (in 2D) or three (in 3D) particles are isolated,
-        # or in cases where there is only one layer of fluid particles on a wall.
-        # In these edge cases, we just disable the correction and set the corrected
-        # gradient to be the uncorrected one by setting `L` to the identity matrix.
-        #
-        # Proof: `L` is just a sum of tensor products of relative positions X_ab with
-        # themselves. According to
-        # https://en.wikipedia.org/wiki/Outer_product#Connection_with_the_matrix_product
-        # the sum of tensor products can be rewritten as A A^T, where the columns of A
-        # are the relative positions X_ab. The rank of A A^T is equal to the rank of A,
-        # so `L` is singular if and only if the position vectors X_ab don't span the
-        # full space, i.e., particle a and all neighbors lie on the same line (in 2D)
-        # or plane (in 3D).
-        minimum_relative_determinant = sqrt(eps(eltype(L)))
-        entry_scale = maximum(abs, L)
-
-        if isfinite(entry_scale) && !iszero(entry_scale)
-            # Normalize by the Frobenius norm, which is invariant under rotations.
-            # Scaling by the largest entry first keeps the norm calculation finite.
-            L_entry_scaled = L / entry_scale
-            frobenius_scale = norm(L_entry_scaled)
-            L_scaled = L_entry_scaled / frobenius_scale
-            relative_determinant = abs(det(L_scaled))
-
-            if isfinite(frobenius_scale) && !iszero(frobenius_scale) &&
-               isfinite(relative_determinant) &&
-               relative_determinant >= minimum_relative_determinant
-                # Avoid rescaling roundoff when the direct determinant is representable.
-                raw_determinant = det(L)
-                if isfinite(raw_determinant) && !iszero(raw_determinant)
-                    candidate = inv(L)
-                else
-                    candidate = inv(L_scaled) / frobenius_scale / entry_scale
-                end
-                L_inv = all(isfinite, candidate) ? candidate : one(L)
-            else
-                L_inv = one(L)
-            end
-        else
-            L_inv = one(L)
-        end
-
-        # Write inverse back to `corr_matrix`
+        L_inv = invert_correction_moment(L)
         for j in 1:ndims(system), i in 1:ndims(system)
             @inbounds corr_matrix[i, j, particle] = L_inv[i, j]
         end
     end
 
     return corr_matrix
+end
+
+@inline function invert_correction_moment(L)
+    # The matrix `L` becomes singular when the particle and all neighbors are collinear
+    # (in 2D) or lie all in the same plane (in 3D). Nearly singular matrices are also
+    # rejected below to avoid amplifying particle disorder.
+    # This happens only when two (in 2D) or three (in 3D) particles are isolated,
+    # or in cases where there is only one layer of fluid particles on a wall.
+    # In these edge cases, we just disable the correction and set the corrected
+    # gradient to be the uncorrected one by setting `L` to the identity matrix.
+    #
+    # Proof: `L` is just a sum of tensor products of relative positions X_ab with
+    # themselves. According to
+    # https://en.wikipedia.org/wiki/Outer_product#Connection_with_the_matrix_product
+    # the sum of tensor products can be rewritten as A A^T, where the columns of A
+    # are the relative positions X_ab. The rank of A A^T is equal to the rank of A,
+    # so `L` is singular if and only if the position vectors X_ab don't span the
+    # full space, i.e., particle a and all neighbors lie on the same line (in 2D)
+    # or plane (in 3D).
+    minimum_relative_determinant = sqrt(eps(eltype(L)))
+    entry_scale = maximum(abs, L)
+
+    if isfinite(entry_scale) && !iszero(entry_scale)
+        # Normalize by the Frobenius norm, which is invariant under rotations.
+        # Scaling by the largest entry first keeps the norm calculation finite.
+        L_entry_scaled = L / entry_scale
+        frobenius_scale = norm(L_entry_scaled)
+        L_scaled = L_entry_scaled / frobenius_scale
+        relative_determinant = abs(det(L_scaled))
+
+        if isfinite(frobenius_scale) && !iszero(frobenius_scale) &&
+           isfinite(relative_determinant) &&
+           relative_determinant >= minimum_relative_determinant
+            # Avoid rescaling roundoff when the direct determinant is representable.
+            raw_determinant = det(L)
+            if isfinite(raw_determinant) && !iszero(raw_determinant)
+                candidate = inv(L)
+            else
+                candidate = inv(L_scaled) / frobenius_scale / entry_scale
+            end
+            L_inv = all(isfinite, candidate) ? candidate : one(L)
+        else
+            L_inv = one(L)
+        end
+    else
+        L_inv = one(L)
+    end
+
+    return L_inv
 end
 
 create_cache_correction(correction, density, NDIMS, nparticles) = (;)
