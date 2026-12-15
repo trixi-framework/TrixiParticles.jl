@@ -33,6 +33,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   at stationary parallel walls using reflected fluid velocities.
 - Added experimental dynamic dummy masses to `PlanarFreeSlip` for WCSPH with
   summation density.
+- Added opt-in reflected continuity and EDAC pressure compression at planar free-slip walls.
 
 ### Important Bugfixes
 

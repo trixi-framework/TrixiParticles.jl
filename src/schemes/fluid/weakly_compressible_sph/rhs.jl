@@ -20,6 +20,7 @@ function interact!(dv, v_particle_system, u_particle_system,
     h = initial_smoothing_length(particle_system)
     zero_distance_threshold = almostzero(h)
     zero_distance_mode = zero_distance_gradient_mode(particle_system, neighbor_system)
+    slip = planar_compression(semi)
 
     @threaded semi for particle in eachparticle
         # We are looping over the particles of `particle_system`, so it is guaranteed
@@ -29,6 +30,7 @@ function interact!(dv, v_particle_system, u_particle_system,
 
         v_a = @inbounds current_velocity(v_particle_system, particle_system, particle)
         rho_a = @inbounds current_density(v_particle_system, particle_system, particle)
+        terms = active_compression(slip, system_coords, particle, particle_system)
 
         # Accumulate the RHS contributions over all neighbors before writing to `dv`,
         # to reduce the number of memory writes.
@@ -94,6 +96,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                     rho_b, v_a, v_b, pos_diff, distance,
                                                     grad_kernel, gradient_correction)
 
+            # Keep diffusion and transport along the shifted trajectory on this pair.
+            continuity_velocity = terms.continuity ? v_a : v_b
             drho_particle = zero(rho_a)
 
             # TODO If variable smoothing_length is used, this should use the neighbor smoothing length
@@ -104,7 +108,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                               neighbor_system,
                                                               particle, neighbor,
                                                               pos_diff, distance,
-                                                              m_b, rho_a, rho_b, v_a, v_b,
+                                                              m_b, rho_a, rho_b, v_a,
+                                                              continuity_velocity,
                                                               grad_kernel)
 
             return dv_particle, drho_particle
@@ -114,6 +119,11 @@ function interact!(dv, v_particle_system, u_particle_system,
             @inbounds dv[i, particle] += dv_particle_[i]
         end
         @inbounds write_drho_particle!(dv, density_calculator, drho_particle_, particle)
+        if terms.continuity && particle_system === neighbor_system
+            add_reflected_compression!(dv, v_particle_system, system_coords,
+                                       particle_system,
+                                       neighborhood_search, backend, particle, slip, terms)
+        end
     end
 
     return add_reflected_viscosity!(dv, v_particle_system, u_particle_system,
