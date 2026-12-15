@@ -29,6 +29,10 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Added a 2D free-slip vortex validation comparing WCSPH and EDAC pressure forces
   and flow errors near stationary walls and in the interior.
 - `ImplicitIncompressibleSPHSystem` supports GPU execution, also in single precision.
+- Added `PlanarFreeSlip` to complete the viscous stencil of WCSPH and EDAC fluids
+  at stationary parallel walls using reflected fluid velocities.
+- Added experimental dynamic dummy masses to `PlanarFreeSlip` for WCSPH with
+  summation density.
 
 ### Important Bugfixes
 

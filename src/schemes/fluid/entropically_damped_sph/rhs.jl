@@ -96,7 +96,10 @@ function interact!(dv, v_particle_system, u_particle_system,
         @inbounds write_drho_particle!(dv, density_calculator, drho, particle)
     end
 
-    return dv
+    return add_reflected_viscosity!(dv, v_particle_system, u_particle_system,
+                                    particle_system,
+                                    neighbor_system, semi,
+                                    each_integrated_particle(particle_system))
 end
 
 @inline function pressure_evolution!(dv, particle_system, neighbor_system, v_diff,

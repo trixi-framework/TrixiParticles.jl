@@ -102,6 +102,12 @@ function update_systems_and_nhs(v_ode, u_ode, semi, t)
     # Update NHS
     @trixi_timeit timer() "update nhs" update_nhs!(semi, u_ode)
 
+    # A dummy mass used by the raw sum must be independent of system ordering
+    # and of earlier (possibly rejected) ODE stages.
+    foreach_system(semi) do system
+        predict_dummy_mass!(system, u_ode, semi)
+    end
+
     # Update the raw summation densities and other quantities needed by the following stages.
     foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
         update_quantities!(system, v, u, v_ode, u_ode, semi, t)
