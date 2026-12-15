@@ -82,6 +82,15 @@ To correct both endpoints when the pressure law uses the wall gradient, provide
 two kernel radii of dummy layers so that the dummies interacting with the fluid
 have complete stencils. Pad a periodic search box beyond the outermost layer.
 
+For WCSPH with [`SummationDensity`](@ref), `dynamic_mass=true` first estimates
+the fluid density near the wall from real and mirrored **fluid** masses. It projects
+these estimates onto each dummy with normalized kernel weights and multiplies
+by its reference volume ``m_b^0/\rho_b^0``. Dummies outside the fluid support
+use their initial mass. The resulting hydrodynamic masses are used by the raw
+density sum, any Shepard normalization, and the pair forces. Rebuilding at each
+RHS evaluation avoids dependence on the previous solver stage. This experimental
+option assumes a filled channel and an even density extension across the wall.
+
 ```@docs
     PlanarFreeSlip
 ```

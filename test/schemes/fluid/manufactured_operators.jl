@@ -84,10 +84,10 @@
         end
     end
 
-    function channel_problem(fluid, slip; wall_viscosity=nothing)
+    function channel_problem(fluid, slip; wall_viscosity=nothing, extra_layers=0)
         dx = fluid.initial_condition.particle_spacing
         radius = TP.compact_support(fluid, fluid)
-        layers = ceil(Int, radius / dx)
+        layers = ceil(Int, radius / dx) + extra_layers
         tank = RectangularTank(dx, (1.0, 1.0), (1.0, 1.0), 1.0;
                                faces=(false, false, true, true), n_layers=layers)
         model = BoundaryModelDummyParticles(tank.boundary; fluid_system=fluid,
@@ -131,5 +131,56 @@
                                                    PlanarFreeSlip(axis=1, lower=0, upper=1))
         @test_throws ArgumentError channel_problem(fluid, slip;
                                                    wall_viscosity=ViscosityAdami(nu=0.01))
+    end
+
+    @testset "Stage-local dummy masses for summation density" begin
+        slip = PlanarFreeSlip(axis=2, lower=0, upper=1, dynamic_mass=true,
+                              reflect_viscosity=false)
+        for solver in (:wcsph, :edac)
+            @test_throws ArgumentError channel_problem(only(periodic_problem(16, solver).p.semi.systems),
+                                                       slip)
+        end
+
+        # A smooth density wave parallel to the channel must not generate a
+        # normal pressure force. Fixed rest-density dummies break this symmetry.
+        dx = 1 / 32
+        ic = RectangularShape(dx, (32, 32), (0.0, 0.0);
+                              density=x -> 1 + 0.005cospi(2x[1]))
+        eos = StateEquationCole(; sound_speed=10.0, reference_density=1.0, exponent=1)
+        fluid = WeaklyCompressibleSPHSystem(ic; state_equation=eos,
+                                            smoothing_kernel=WendlandC6Kernel{2}(),
+                                            smoothing_length=2.5dx,
+                                            density_calculator=SummationDensity(),
+                                            density_correction=ShepardKernelCorrection())
+        rest(x) = SVector(0.0, 0.0)
+        fixed = rates(channel_problem(fluid, nothing), rest)
+        ode = channel_problem(fluid, slip; extra_layers=1)
+        wall = last(ode.p.semi.systems)
+        mass = wall.boundary_model.hydrodynamic_mass
+        initial = copy(wall.initial_condition.mass)
+        reference = rates(ode, rest)
+        @test norm(reference[2, :]) < norm(fixed[2, :]) / 5
+        @test mass !== wall.initial_condition.mass
+        @test mass != initial
+        outside = [min(abs(y), abs(1 - y)) > 5dx for y in wall.coordinates[2, :]]
+        @test any(outside)
+        @test mass[outside] == initial[outside]
+
+        # Reject a displaced trial state, then poison the previous predictor values.
+        u = ode.u0.x[2]
+        original_u = copy(u)
+        original_mass = copy(mass)
+        GC.@preserve u begin
+            coords = TP.wrap_u(u, fluid, ode.p.semi)
+            coords[2, :] .+= 0.05dx
+        end
+        rates(ode, rest)
+        @test mass != original_mass
+        copyto!(u, original_u)
+        fill!(mass, NaN)
+        @test rates(ode, rest) == reference
+        @test mass == original_mass
+        @test wall.initial_condition.mass == initial
+        @test count_rhs_allocations((; t=(0.0,), u=(ode.u0,), prob=ode)) == 0
     end
 end
