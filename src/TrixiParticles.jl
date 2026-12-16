@@ -103,7 +103,7 @@ export BoundaryModelMonaghanKajtar, BoundaryModelDummyParticles, AdamiPressureEx
        BernoulliPressureExtrapolation, PressureBoundaries
 export FirstOrderMirroring, ZerothOrderMirroring, SimpleMirroring
 export PlanarFreeSlip
-export FreeSlip, ParallelPlanes
+export FreeSlip, NoSlip, ParallelPlanes
 export HertzContactModel, LinearContactModel, RigidContactModel
 export PrescribedMotion, OscillatingMotion2D
 export RCRWindkesselModel

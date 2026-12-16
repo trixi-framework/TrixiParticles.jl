@@ -32,17 +32,40 @@ stationary parallel planes with an arbitrary orientation. Supply this option as
 If the search is periodic, interacting copies must be translated tangent to the
 planes. Leave sufficient normal clearance between noninteracting copies.
 """
-struct FreeSlip{G, ReflectedCompression}
+struct FreeSlip{G, ReflectedCompression, V}
     geometry::G
     reflect_continuity::Bool
     reflect_edac::Bool
+    wall_velocity::V
 
-    function FreeSlip(geometry::ParallelPlanes; reflect_continuity::Bool=false,
+    function FreeSlip(geometry::ParallelPlanes, wall_velocity=nothing;
+                      reflect_continuity::Bool=false,
                       reflect_edac::Bool=false)
-        return new{typeof(geometry), reflect_continuity || reflect_edac}(geometry,
-                                                                         reflect_continuity,
-                                                                         reflect_edac)
+        return new{typeof(geometry), reflect_continuity || reflect_edac,
+                   typeof(wall_velocity)}(geometry,
+                                          reflect_continuity,
+                                          reflect_edac, wall_velocity)
     end
+end
+
+"""
+    NoSlip(geometry::ParallelPlanes; wall_velocity=x -> zero(x),
+           reflect_continuity=false, reflect_edac=false)
+
+Prescribe the velocity at the physical surface of a fixed planar channel. The
+callable `wall_velocity(x)` returns the tangential velocity at the given point
+on the plane, in global coordinates. It must be compatible with any periodic
+translations. The default is a stationary no-slip wall. Image velocities extend
+the wall-relative velocity oddly for the Adami viscous stencil and for any
+selected reflected compression terms.
+
+Supply the condition as `free_slip` to [`WallBoundarySystem`](@ref). Use the same
+Adami dummy model without dummy viscosity as for [`FreeSlip`](@ref). The plane
+geometry stays fixed; a sliding surface does not move the dummy particles.
+"""
+function NoSlip(geometry::ParallelPlanes; wall_velocity=x -> zero(x),
+                reflect_continuity=false, reflect_edac=false)
+    return FreeSlip(geometry, wall_velocity; reflect_continuity, reflect_edac)
 end
 
 function setup_free_slip(slip::FreeSlip, ic, model, motion, cache)
@@ -56,7 +79,8 @@ function setup_free_slip(slip::FreeSlip, ic, model, motion, cache)
     tolerance = 32eps(T) * max(one(T), abs(geometry.lower), abs(geometry.upper))
     x = [dot(geometry.normal, z) for z in eachcol(ic.coordinates)]
     check_dummy_planes(x, geometry.lower + tolerance, geometry.upper - tolerance)
-    condition = FreeSlip(geometry; slip.reflect_continuity, slip.reflect_edac)
+    condition = FreeSlip(geometry, slip.wall_velocity; slip.reflect_continuity,
+                         slip.reflect_edac)
     return model, (; cache..., free_slip=condition)
 end
 
@@ -85,3 +109,14 @@ end
 
 @inline reflect_vector(v, n::SVector) = v - 2dot(v, n) * n
 @inline compression_stencil(slip::FreeSlip{G, true}) where {G} = slip
+
+@inline function reflected_velocity(slip::FreeSlip, vb, target, coords, b)
+    isnothing(slip.wall_velocity) && return reflect_vector(vb, target.reflection)
+    x = extract_svector(coords, Val(length(vb)), b)
+    g = slip.geometry
+    z = dot(g.normal, x)
+    # A contributing image lies across the same plane as the target stencil.
+    plane = dot(g.normal, target.reflection) > 0 ? g.lower : g.upper
+    q = x - (z - plane) * g.normal
+    return 2 * slip.wall_velocity(q) - vb
+end
