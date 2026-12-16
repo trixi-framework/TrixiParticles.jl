@@ -1,19 +1,21 @@
 @trixi_testset "Manufactured SPH operators" begin
+    using OrdinaryDiffEqLowStorageRK: RDPK3SpFSAL49
+
     TP = TrixiParticles
 
     # Uniform density and zero pressure isolate viscosity in the momentum rows.
     # With no shifting or diffusion the last row is the physical density rate.
     function periodic_problem(n, solver; gradient_correction=GradientCorrection(),
-                              perturb=false)
+                              perturb=false, h_over_dx=1.6, nu=0.01)
         dx = 1 / n
         patch = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0)
         if perturb
             rng = Random.Xoshiro(1234)
             patch.coordinates .+= (rand(rng, 2, n^2) .- 0.5) .* (0.2dx)
         end
-        common = (; smoothing_kernel=WendlandC6Kernel{2}(), smoothing_length=1.6dx,
+        common = (; smoothing_kernel=WendlandC6Kernel{2}(), smoothing_length=h_over_dx * dx,
                   density_calculator=ContinuityDensity(), gradient_correction,
-                  viscosity=ViscosityAdami(nu=0.01))
+                  viscosity=ViscosityAdami(; nu))
         if solver === :edac
             fluid = EntropicallyDampedSPHSystem(patch; sound_speed=10.0, alpha=0.0,
                                                 common...)
@@ -353,5 +355,54 @@
             @test Q' * rotated[1:dim, :] ≈ reference[1:dim, :] atol=1e-10
             @test rotated[(dim + 1):end, :] ≈ reference[(dim + 1):end, :] atol=1e-10
         end
+    end
+
+    @testset "Planar no-slip drag and decay" begin
+        g = ParallelPlanes((0.0, 1.0), 0, 1)
+        profile(x) = SVector(sinpi(x[2]), 0.0)
+        nu, c, t_end = 0.1, 10.0, 0.25
+        for solver in (:edac, :wcsph)
+            errors = map((16, 32, 64)) do n
+                fluid = only(periodic_problem(n, solver; h_over_dx=2.5, nu).p.semi.systems)
+                slip = NoSlip(g; reflect_continuity=true, reflect_edac=solver === :edac)
+                setup = channel_problem(fluid, slip)
+                rhs = rates(setup, profile)
+                initial_drag = -sum(fluid.mass .* rhs[1, :]) / (2nu * pi)
+                @test 0.98 < initial_drag < 1.01
+                @test maximum(abs, rhs[2, :]) < 1e-12
+                # Extend the channel's already initialized particle state to
+                # the common analytical comparison time.
+                ode = remake(setup; tspan=(0.0, t_end))
+                h = TP.initial_smoothing_length(fluid)
+                cap = min(h / (4(c + 1)), h^2 / (8nu))
+                sol = solve(ode, RDPK3SpFSAL49(); dtmax=cap, abstol=1e-9, reltol=1e-6,
+                            save_everystep=false, callback=UpdateCallback())
+                @test TP.SciMLBase.successful_retcode(sol)
+                @test last(sol.t) ≈ t_end
+                v, u = last(sol.u).x
+                return GC.@preserve v u begin
+                    vf = TP.wrap_v(v, fluid, ode.p.semi)
+                    y = TP.wrap_u(u, fluid, ode.p.semi)[2, :]
+                    ref = exp(-nu * pi^2 * t_end) .* sinpi.(y)
+                    norm(vf[1, :] - ref) / norm(ref)
+                end
+            end
+            @test all(1.7 .< log2.(errors[1:2] ./ errors[2:3]) .< 2.3)
+        end
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        no_drag = rates(channel_problem(fluid, nothing), profile)
+        @test abs(sum(fluid.mass .* no_drag[1, :])) < 1e-12
+    end
+
+    @testset "Prescribed sliding wall uses velocity at the surface" begin
+        # A linear Couette field has zero viscous acceleration, but only if
+        # different wall velocities are evaluated on the correct two planes.
+        g = ParallelPlanes((0.0, 1.0), 0, 1)
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        slip = NoSlip(g; wall_velocity=x -> SVector(x[2], 0.0),
+                      reflect_continuity=true, reflect_edac=true)
+        field(x) = SVector(x[2], 0.0)
+        wall_rhs = rates(channel_problem(fluid, slip), field)
+        @test maximum(abs, wall_rhs) < 1e-12
     end
 end
