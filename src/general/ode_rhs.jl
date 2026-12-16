@@ -172,6 +172,9 @@ end
 
 function needs_boundary_density_prediction(system, semi)
     has_pressure_extrapolated_density(system) || return false
+    # In a reflected-summation channel the only fluid normalizes with raw
+    # fluid/image volumes, so it does not read a provisional dummy density.
+    uses_reflected_summation(planar_slip(semi)) && return false
     return any(neighbor -> requires_density_boundary_prediction(neighbor) &&
                            has_system_interaction(neighbor, system, semi), semi.systems)
 end

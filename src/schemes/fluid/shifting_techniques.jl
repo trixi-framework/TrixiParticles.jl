@@ -534,6 +534,7 @@ end
     end
 
     modify_shifting_at_free_surfaces!(system, u, semi)
+    limit_planar_shift!(system, u, semi, planar_slip(semi))
 
     return system
 end

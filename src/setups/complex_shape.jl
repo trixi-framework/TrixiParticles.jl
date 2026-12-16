@@ -157,8 +157,10 @@ function sample_boundary(signed_distance_field;
     end
 
     boundary_coordinates = stack(boundary_positions)
+    normals = hasproperty(signed_distance_field, :normals) ?
+              stack(signed_distance_field.normals[keep_indices]) : nothing
     return InitialCondition(; coordinates=boundary_coordinates, density=boundary_density,
-                            particle_spacing)
+                            particle_spacing, normals)
 end
 
 function particle_grid(geometry, particle_spacing;

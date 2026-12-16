@@ -15,7 +15,8 @@
                                                    particle, neighbor, pos_diff, distance,
                                                    grad_kernel, sound_speed, m_a, m_b,
                                                    p_a, p_b, rho_a, rho_b, v_a, v_b,
-                                                   grad_kernel_neighbor=nothing)
+                                                   grad_kernel_neighbor=nothing;
+                                                   pair_viscosity=true)
     correction = system_correction(particle_system)
     surface_tension_a = surface_tension_model(particle_system)
     surface_tension_b = surface_tension_model(neighbor_system)
@@ -39,11 +40,15 @@
                                         grad_kernel_neighbor)
     dv_particle += dv_pressure * pressure_correction
 
-    dv_particle = momentum_viscosity(dv_particle, grad_kernel_neighbor, particle_system,
-                                     neighbor_system, v_particle_system, v_neighbor_system,
-                                     particle, neighbor, pos_diff, distance, sound_speed,
-                                     m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
-                                     viscosity_correction)
+    if pair_viscosity
+        dv_particle = momentum_viscosity(dv_particle, grad_kernel_neighbor, particle_system,
+                                         neighbor_system, v_particle_system,
+                                         v_neighbor_system,
+                                         particle, neighbor, pos_diff, distance,
+                                         sound_speed,
+                                         m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel,
+                                         viscosity_correction)
+    end
 
     dv_particle = add_dv_surface_tension(dv_particle, surface_tension_a, surface_tension_b,
                                          particle_system, neighbor_system, particle,

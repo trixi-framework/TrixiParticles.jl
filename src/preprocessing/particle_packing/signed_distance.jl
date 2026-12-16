@@ -2,7 +2,7 @@
     SignedDistanceField(geometry, particle_spacing;
                         points=nothing,
                         max_signed_distance=4 * particle_spacing,
-                        use_for_boundary_packing=false)
+                         use_for_boundary_packing=false, smooth_normals=false)
 
 Generate particles along a surface of a complex geometry storing the signed distances and normals
 to this surface.
@@ -25,6 +25,9 @@ to this surface.
                               Use the default of `false` when packing without a boundary.
                               This requires a closed geometry, since boundary packing
                               needs a well-defined outside region.
+- `smooth_normals`: Interpolate the existing vertex normals at the closest point
+                    of each facet, for meshes sampled from a smooth surface.
+                    The signed distances and inside/outside classification are unchanged.
 """
 struct SignedDistanceField{ELTYPE, P, N, D}
     positions           :: P
@@ -35,10 +38,37 @@ struct SignedDistanceField{ELTYPE, P, N, D}
     particle_spacing    :: ELTYPE
 end
 
+# Shared by particle packing and runtime wall queries. Preserve the sign and
+# the weighted (not necessarily unit) normal of the sampled field here.
+@inline function interpolate_signed_distance(sdf, search, smoothing_kernel, h, x,
+                                             derivatives=Val(false))
+    (; positions, distances, normals) = sdf
+    radius2 = compact_support(smoothing_kernel, h)^2
+    T = eltype(distances)
+    weight, distance = zero(T), zero(T)
+    normal = zero(SVector{length(x), T})
+    gradient = zero(SMatrix{length(x), length(x), T})
+    for i in PointNeighbors.eachneighbor(x, search)
+        d = positions[i] - x
+        r2 = dot(d, d)
+        r2 > radius2 && continue
+        r = sqrt(r2)
+        w = kernel(smoothing_kernel, r, h)
+        distance += distances[i] * w
+        normal += normals[i] * w
+        weight += w
+        if derivatives isa Val{true}
+            dw = kernel_grad(smoothing_kernel, -d, r, h)
+            gradient += normals[i] * permutedims(dw)
+        end
+    end
+    return (; distance, normal, weight, gradient)
+end
+
 function SignedDistanceField(geometry, particle_spacing;
                              points=nothing, neighborhood_search=true,
                              max_signed_distance=4 * particle_spacing,
-                             use_for_boundary_packing=false)
+                             use_for_boundary_packing=false, smooth_normals=false)
     NDIMS = ndims(geometry)
     ELTYPE = eltype(particle_spacing)
 
@@ -84,7 +114,8 @@ function SignedDistanceField(geometry, particle_spacing;
     distances = fill(convert(ELTYPE, Inf), length(positions))
 
     calculate_signed_distances!(positions, distances, normals,
-                                geometry, sdf_factor, max_signed_distance, nhs)
+                                geometry, sdf_factor, max_signed_distance, nhs,
+                                Val(smooth_normals))
 
     return SignedDistanceField(positions, normals, distances, max_signed_distance,
                                use_for_boundary_packing, particle_spacing)
@@ -134,14 +165,15 @@ function delete_positions_in_empty_cells!(positions, nhs::FaceNeighborhoodSearch
 end
 
 function calculate_signed_distances!(positions, distances, normals,
-                                     boundary, sdf_factor, max_signed_distance, nhs)
+                                     boundary, sdf_factor, max_signed_distance, nhs,
+                                     smooth=Val(false))
     @threaded default_backend(positions) for point in eachindex(positions)
         point_coords = positions[point]
 
         for face in eachneighbor(point_coords, nhs)
             sign_bit, distance,
             normal = signed_point_face_distance(point_coords, boundary,
-                                                face)
+                                                face, smooth)
 
             if distance < distances[point]^2
                 # Found a face closer than the previous closest face
@@ -163,7 +195,13 @@ function calculate_signed_distances!(positions, distances, normals,
     return positions
 end
 
-function signed_point_face_distance(p::SVector{2}, boundary, edge_index)
+@inline interpolated_normal(::Val{false}, feature, vertex_sum) = feature
+@inline function interpolated_normal(::Val{true}, feature, vertex_sum)
+    magnitude = norm(vertex_sum)
+    return magnitude > sqrt(eps(eltype(feature))) ? vertex_sum / magnitude : feature
+end
+
+function signed_point_face_distance(p::SVector{2}, boundary, edge_index, smooth=Val(false))
     (; edge_vertices, vertex_normals, edge_normals) = boundary
 
     n = edge_normals[edge_index]
@@ -197,7 +235,8 @@ function signed_point_face_distance(p::SVector{2}, boundary, edge_index)
     # Closest point is on `ab`
     v = p - (a + proj * ab)
 
-    return signbit(dot(v, n)), dot(v, v), n
+    normal = interpolated_normal(smooth, n, (1 - proj) * na + proj * nb)
+    return signbit(dot(v, n)), dot(v, v), normal
 end
 
 # Reference:
@@ -208,7 +247,7 @@ end
 # https://www.researchgate.net/publication/251839082_Generating_Signed_Distance_Fields_From_Triangle_Meshes
 #
 # Inspired by https://github.com/embree/embree/blob/master/tutorials/common/math/closest_point.h
-function signed_point_face_distance(p::SVector{3}, boundary, face_index)
+function signed_point_face_distance(p::SVector{3}, boundary, face_index, smooth=Val(false))
     (; face_vertices, face_vertices_ids, edge_normals,
      face_edges_ids, face_normals, vertex_normals) = boundary
 
@@ -268,7 +307,8 @@ function signed_point_face_distance(p::SVector{3}, boundary, face_index)
         v = p - (a + t * ab)
 
         # Region 4: edge `ab`
-        return signbit(dot(v, nab)), dot(v, v), nab
+        return signbit(dot(v, nab)), dot(v, v),
+               interpolated_normal(smooth, nab, (1 - t)*na + t*nb)
     end
 
     vb = dot5 * dot2 - dot1 * dot6
@@ -279,7 +319,8 @@ function signed_point_face_distance(p::SVector{3}, boundary, face_index)
         v = p - (a + t * ac)
 
         # Region 5: edge `ac`
-        return signbit(dot(v, nac)), dot(v, v), nac
+        return signbit(dot(v, nac)), dot(v, v),
+               interpolated_normal(smooth, nac, (1 - t)*na + t*nc)
     end
 
     va = dot3 * dot6 - dot5 * dot4
@@ -290,7 +331,8 @@ function signed_point_face_distance(p::SVector{3}, boundary, face_index)
         v = p - (b + t * (c - b))
 
         # Region 6: edge `bc`
-        return signbit(dot(v, nbc)), dot(v, v), nbc
+        return signbit(dot(v, nbc)), dot(v, v),
+               interpolated_normal(smooth, nbc, (1 - t)*nb + t*nc)
     end
 
     # Region 0: triangle
@@ -301,5 +343,6 @@ function signed_point_face_distance(p::SVector{3}, boundary, face_index)
 
     d = p - (a + u * ab + w * ac)
 
-    return signbit(dot(d, n)), dot(d, d), n
+    normal = interpolated_normal(smooth, n, (1 - u - w)*na + u*nb + w*nc)
+    return signbit(dot(d, n)), dot(d, d), normal
 end

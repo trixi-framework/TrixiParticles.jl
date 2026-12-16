@@ -232,11 +232,15 @@ end
 
 @doc raw"""
     AdamiPressureExtrapolation(; pressure_offset=0, anti_sticking_threshold=0,
-                               allow_loop_flipping=true)
+                                allow_loop_flipping=true, reconstruction_order=0)
 
 `density_calculator` for `BoundaryModelDummyParticles`.
 
 # Keywords
+- `reconstruction_order=0`: Use the Adami weighted average (0), or a local affine
+                            fit (1) of the acceleration-adjusted pressure samples.
+                            The fit falls back to the average for rank-deficient or
+                            poorly supported extrapolations.
 - `pressure_offset=0`: Sometimes it is necessary to artificially increase the boundary pressure
                         to prevent penetration, which is possible by increasing this value.
 - `anti_sticking_threshold=0`: Prevent sticking artifacts from isolated fluid particles
@@ -274,23 +278,29 @@ end
                         This can cause error variations between simulations with
                         different numbers of threads.
 """
-struct AdamiPressureExtrapolation{ELTYPE, ANTI_STICKING}
+struct AdamiPressureExtrapolation{ELTYPE, ANTI_STICKING, ORDER}
     pressure_offset         :: ELTYPE
     anti_sticking_threshold :: ELTYPE
     allow_loop_flipping     :: Bool
 
     function AdamiPressureExtrapolation(; pressure_offset=0, anti_sticking_threshold=0,
-                                        allow_loop_flipping=true)
+                                        allow_loop_flipping=true,
+                                        reconstruction_order::Integer=0)
+        reconstruction_order in (0, 1) ||
+            throw(ArgumentError("pressure reconstruction order must be 0 or 1"))
         pressure_offset_,
         anti_sticking_threshold_ = promote(pressure_offset,
                                            anti_sticking_threshold)
 
         return new{typeof(pressure_offset_),
-                   !iszero(anti_sticking_threshold_)}(pressure_offset_,
-                                                      anti_sticking_threshold_,
-                                                      allow_loop_flipping)
+                   !iszero(anti_sticking_threshold_), Int(reconstruction_order)}(pressure_offset_,
+                                                                                 anti_sticking_threshold_,
+                                                                                 allow_loop_flipping)
     end
 end
+
+@inline affine_pressure(model) = false
+@inline affine_pressure(::AdamiPressureExtrapolation{<:Any, <:Any, 1}) = true
 
 @inline function anti_sticking(::AdamiPressureExtrapolation{<:Any, ANTI_STICKING}) where {ANTI_STICKING}
     return ANTI_STICKING
@@ -413,12 +423,19 @@ function create_cache_model(initial_density::AbstractVector, ::ContinuityDensity
 end
 
 function create_cache_model(initial_density::AbstractVector,
-                            ::Union{AdamiPressureExtrapolation,
-                                    BernoulliPressureExtrapolation}, NDIMS)
+                            density_calculator::Union{AdamiPressureExtrapolation,
+                                                      BernoulliPressureExtrapolation},
+                            NDIMS)
     density = copy(initial_density)
     volume = similar(initial_density)
 
-    return (; density, volume)
+    cache = (; density, volume)
+    affine_pressure(density_calculator) || return cache
+    T = eltype(initial_density)
+    n = length(initial_density)
+    return (; cache..., pressure_mean_offset=zeros(T, NDIMS, n),
+            pressure_offset_moment=zeros(T, NDIMS, NDIMS, n),
+            pressure_cross_moment=zeros(T, NDIMS, n), pressure_affine_used=fill(false, n))
 end
 
 @inline create_cache_model(viscosity::Nothing, n_particles, n_dims) = (;)
@@ -431,12 +448,24 @@ function create_cache_model(viscosity, n_particles, n_dims)
     return (; wall_velocity)
 end
 
-@inline reset_cache!(cache, viscosity::Nothing) = set_zero!(cache.volume)
+@inline function reset_pressure_moments!(cache)
+    haskey(cache, :pressure_mean_offset) || return nothing
+    set_zero!(cache.pressure_mean_offset)
+    set_zero!(cache.pressure_offset_moment)
+    set_zero!(cache.pressure_cross_moment)
+    return nothing
+end
+
+@inline function reset_cache!(cache, viscosity::Nothing)
+    set_zero!(cache.volume)
+    reset_pressure_moments!(cache)
+end
 
 function reset_cache!(cache, viscosity)
     (; volume, wall_velocity) = cache
 
     set_zero!(volume)
+    reset_pressure_moments!(cache)
     # Reset the accumulated fluid velocity interpolation used in `interpolate_fluid_velocity!`
     set_zero!(wall_velocity)
 
@@ -788,12 +817,63 @@ end
         p /= volume
     end
 
+    if affine_pressure(boundary_model.density_calculator)
+        p = affine_boundary_pressure(boundary_model, particle, p, volume)
+    end
+
     # Clip pressure to avoid sticking artifacts at free surfaces when requested.
     if clip_negative_pressure(boundary_model)
         p = max(p, 0)
     end
 
     return p
+end
+
+# Compute the intercept at the wall particle in centered, dimensionless coordinates.
+# For the weighted covariance C, 1 + μᵀ C⁻¹ μ is the squared amplification of
+# sample perturbations in the intercept. Reject excessive extrapolation, even if
+# the covariance is technically full rank (e.g. at the outermost dummy layer).
+@inline function affine_boundary_pressure(model, a, average, weight)
+    (; cache, state_equation) = model
+    @inbounds cache.pressure_affine_used[a] = false
+    p = average
+    if weight > eps() && isfinite(weight)
+        dims = Val(ndims(model))
+        mu = extract_svector(cache.pressure_mean_offset, dims, a) / weight
+        C = extract_smatrix(cache.pressure_offset_moment, dims, a) / weight -
+            mu * permutedims(mu)
+        cross = extract_svector(cache.pressure_cross_moment, dims, a) / weight -
+                average * mu
+        scale = norm(C)
+        if isfinite(scale) && scale > 0
+            B = C / scale
+            if det(B) > sqrt(eps(eltype(C)))
+                # Bound norm of the equivalent extrapolation weights.
+                l = (inv(B) * mu) / scale
+                amplification = one(scale) + dot(mu, l)
+                intercept = average - dot(l, cross)
+                if 1 <= amplification <= 64 &&
+                   valid_affine_pressure(state_equation, intercept)
+                    @inbounds cache.pressure_affine_used[a] = true
+                    p = intercept
+                end
+            end
+        end
+    end
+    if !valid_affine_pressure(state_equation, p) &&
+       haskey(cache, :prediction_fallback_density)
+        # If both the fit and the average leave the inverse-EOS domain, use the
+        # initial value instead of carrying state forward from an earlier stage.
+        return state_equation(@inbounds cache.prediction_fallback_density[a])
+    end
+    return isfinite(p) ? p : zero(p)
+end
+
+@inline valid_affine_pressure(state_equation, p) = isfinite(p)
+@inline function valid_affine_pressure(state_equation::Union{StateEquationCole,
+                                                             StateEquationAdaptiveCole,
+                                                             StateEquationIdealGas}, p)
+    return predict_density_from_pressure(state_equation, p, zero(p)) > 0
 end
 
 function compute_pressure!(boundary_model,
@@ -978,6 +1058,8 @@ end
     resulting_acceleration = acceleration_source(neighbor_system) -
                              current_acceleration(system, particle)
     hydrostatic_pressure = dot(resulting_acceleration, density_neighbor * pos_diff)
+    centrifugal = centrifugal_pressure(system, neighbor_system, v_neighbor_system,
+                                       particle, neighbor, pos_diff, density_neighbor)
 
     # Additional dynamic pressure term (only with `BernoulliPressureExtrapolation`)
     dynamic_pressure_ = dynamic_pressure(boundary_density_calculator,
@@ -986,12 +1068,27 @@ end
                                          density_neighbor)
 
     sum_pressures = pressure_offset + fluid_pressure + dynamic_pressure_ +
-                    hydrostatic_pressure
+                    hydrostatic_pressure + centrifugal
 
     kernel_weight = smoothing_kernel(boundary_model, distance, particle)
 
     pressure[particle] += sum_pressures * kernel_weight
     cache.volume[particle] += kernel_weight
+
+    if affine_pressure(boundary_density_calculator)
+        offset = -pos_diff / smoothing_length(boundary_model, particle)
+        for i in eachindex(offset)
+            cache.pressure_mean_offset[i, particle] += kernel_weight * offset[i]
+            cache.pressure_cross_moment[i,
+                                        particle] += kernel_weight * sum_pressures *
+                                                     offset[i]
+            for j in eachindex(offset)
+                cache.pressure_offset_moment[i, j,
+                                             particle] += kernel_weight * offset[i] *
+                                                          offset[j]
+            end
+        end
+    end
 
     interpolate_fluid_velocity!(cache, viscosity, neighbor_system, v_neighbor_system,
                                 kernel_weight, particle, neighbor)

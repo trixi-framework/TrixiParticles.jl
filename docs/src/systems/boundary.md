@@ -91,11 +91,30 @@ density sum, any Shepard normalization, and the pair forces. Rebuilding at each
 RHS evaluation avoids dependence on the previous solver stage. This experimental
 option assumes a filled channel and an even density extension across the wall.
 
+#### Experimental density and pressure reconstruction
+
+For WCSPH summation in a filled planar channel with an even density extension,
+`PlanarFreeSlip(...; reflect_summation=true)` replaces **only** the density
+stencil. It sums real fluid particles and their reflected images. When using
+Shepard correction, the numerator and denominator use the same positions: each
+image inherits its source mass and its volume from the uncorrected density.
+The dummies retain fixed masses and are still used in the momentum force. This
+option is mutually exclusive with `dynamic_mass=true`.
+
+`AdamiPressureExtrapolation(reconstruction_order=1)` fits an affine pressure to
+neighbor samples after applying the usual Adami fluid and wall acceleration
+correction. The fitted intercept is evaluated at the dummy particle. The fit
+reverts to the weighted average when the stencil has insufficient rank or
+would over-amplify sample errors. If neither estimate admits a positive density
+for a built-in EOS, it uses the dummy's reference density and its EOS pressure.
+This pressure fit can also run on prescribed moving walls without `PlanarFreeSlip`.
+The default is `reconstruction_order=0`.
+
 #### Continuity and EDAC pressure evolution
 
 For `ContinuityDensity`, set `reflect_continuity=true` to evaluate the physical
 compression using real fluid neighbors and their images. For EDAC, set
-`reflect_edac=true` to use the same divergence in the pressure equation:
+`reflect_edac=true` to use that same divergence in the pressure equation. For example:
 
 ```julia
 slip = PlanarFreeSlip(axis=2, lower=0.0, upper=1.0,
@@ -104,20 +123,39 @@ wall = WallBoundarySystem(tank.boundary, model; free_slip=slip)
 ```
 
 For WCSPH omit `reflect_edac`. EDAC with summation density supports
-`reflect_edac` alone. These switches are off by default. With both enabled,
-the pressure compression equals ``c^2`` times the density compression.
+`reflect_edac` alone. These switches are independent to allow comparisons,
+but turn both on for EDAC with continuity density to keep the compression
+terms consistent. All scalar options are off by default.
 
 Within one kernel radius of a plane the selected terms use a complete fluid
-stencil with images, including the target's own image. Each image inherits
-the source volume ``m_b/\rho_b``. The local gradient correction uses the
-current real and reflected positions rather than the stationary dummies.
-Adami pressure extrapolation in the momentum force, scalar diffusion and Sun
-transport continue to use their existing stencils.
+stencil with images. The image of ``b`` has the same volume ``m_b/\rho_b``
+as the real particle. Its velocity is even tangentially and odd normally.
+The operator includes the target's own image. It recomputes the local gradient
+correction on these positions because the fixed dummy positions generally differ
+from the reflected positions. The momentum force still uses the Adami model.
+With diffusion and shifting disabled, the EDAC pressure compression equals
+``c^2`` times the continuity rate when both are reflected.
 
-#### Oblique stationary channels
+Two additional experimental controls are available:
 
-For two parallel planes with an arbitrary orientation, supply a normal and
-the two physical plane coordinates measured along the normalized normal:
+- `reflect_diffusion=true` uses an even extension of density for WCSPH with
+  Molteni–Colagrossi or Ferrari diffusion, or of pressure for EDAC. Use this
+  only when the diffused field has zero normal derivative at the wall. It is
+  inappropriate for hydrostatic pressure varying in the wall-normal direction.
+- `limit_normal_shift=true` multiplies the wall-normal component of the Sun
+  shifting velocity by ``\min(1,d/R)`` for distance ``d`` and kernel radius
+  ``R``. The trajectory and transport terms use the same modified velocity.
+  The taper can worsen errors on perturbed layouts; check clearance and
+  velocity errors before using it.
+
+```@docs
+    PlanarFreeSlip
+```
+
+### Geometry-driven free slip
+
+For a channel with an oblique normal, use the same reflection options with
+`FreeSlip(ParallelPlanes(normal, lower, upper); ...)`. For example:
 
 ```julia
 geometry = ParallelPlanes((-1.0, 1.0), 0.0, 1.0)
@@ -125,36 +163,92 @@ slip = FreeSlip(geometry; reflect_continuity=true, reflect_edac=true)
 wall = WallBoundarySystem(boundary, model; free_slip=slip)
 ```
 
-Use the Adami model from the planar example, and omit `reflect_edac` for WCSPH.
-Supply both faces in `boundary` and use the same coordinate system for the
-fluid and wall. If using a periodic neighbor search, copies that interact
-must be translated tangentially; leave normal padding for the dummy layers
-and the kernel support between noninteracting copies. This option supports
-stationary parallel planes on CPU backends.
+Supply both faces in `boundary` and use the same Adami dummy model as in
+the planar example. Use `reflect_edac`
+only with EDAC. Rotate the dummies, coordinates, velocity and any prescribed
+fields together. If using a periodic neighbor search, periodic copies that
+interact must differ by a translation tangent to the channel; pad the
+normal direction to prevent interactions with other copies of the strip.
 
-#### Prescribed planar no slip
+For a circular or spherical cavity, `RadialShell(center, outer; inner=0)`
+also supports a concentric solid core. Radial reflections reverse the normal
+velocity and continue the angular velocity evenly: the tangential linear
+velocity scales by the ratio of image radius to source radius. The image
+quadrature volume scales by that ratio to the power `NDIMS - 1`. An auxiliary
+search includes inner-wall images whose source is outside the normal kernel
+cutoff. Radial shells use nonperiodic neighbors and require an inner radius
+greater than the support radius when a core is present.
 
-Choose `NoSlip(geometry)` for zero wall velocity, or supply a tangential
-surface velocity as a function of its position. For example, with
-`ParallelPlanes((0.0, 1.0), 0.0, 1.0)`, the following slides the upper wall
-and holds the lower wall at rest:
+`wall_state(geometry, x)` returns the closest point, signed distance (positive
+in the fluid), inward normal, velocity and acceleration. Parallel planes can
+share a prescribed uniform translation of every dummy; the images reflect
+velocities relative to the moving wall. Adami pressure extrapolation uses the
+wall acceleration. The geometry-driven implementation uses a CPU backend.
+
+For a smooth stationary mesh, reuse the normals from preprocessing:
 
 ```julia
-geometry = ParallelPlanes((0.0, 1.0), 0.0, 1.0)
-slip = NoSlip(geometry; wall_velocity=x -> SVector(x[2] > 0.5 ? 1.0 : 0.0, 0.0))
+mesh = load_geometry("wall.stl")
+# R is the fluid kernel support radius; ds is the geometry sampling spacing.
+sdf = SignedDistanceField(mesh, ds; max_signed_distance=R + 4ds,
+                          use_for_boundary_packing=true, smooth_normals=true)
+geometry = SampledWall(sdf; fluid_inside=true)
+slip = FreeSlip(geometry; reflect_continuity=true, reflect_edac=true)
 wall = WallBoundarySystem(boundary, model; free_slip=slip)
 ```
 
-The viscous images use the prescribed value on the physical plane. Keep
-Adami viscosity on the fluid and `viscosity=nothing` on the dummy model.
-Use the existing prescribed-motion model when the physical planes themselves
-move; `NoSlip` here is a fixed channel with prescribed tangential velocity.
+Supply `boundary` and the Adami model at the fluid discretization's spacing.
+The SDF may use its own finer spacing. Use `fluid_inside=false` for fluid on
+the positive side of a closed mesh. The query interpolates and normalizes the
+stored normals at the current fluid positions and caches the result for each
+RHS stage. Enable `smooth_normals` for samples of smooth surfaces: it blends
+vertex normals without changing signed distances. The sampled wall treats
+continuity and scalar terms using local normal reflection. For viscous free slip
+on a smooth mesh, enable `SampledWall(sdf; curvature=true)` and use
+`ViscosityAdami` on the fluid with `viscosity=nothing` on the dummy model. The
+normal derivative is estimated from the interpolated normals, projected onto the
+tangent plane and symmetrized. Writing this derivative at the fluid particle as
+``B``, the tangential image velocity is multiplied by ``A=I-2dB`` and the image
+quadrature weight by ``\det A``. This recovers the analytic radial stretch and
+extends it to two unequal principal curvatures in 3D. A singular or folded
+stretch indicates that the support or geometry resolution needs to be changed.
+Corner images and independent wall motions are outside the geometry API's scope.
+
+Two experimental `FreeSlip` options address different discretization errors:
+
+- `viscous_operator=:quadratic` computes the constant-kinematic-viscosity term
+  by fitting velocity differences on the fluid and image stencil. The
+  Laplacian is exact for quadratic data on a full-rank stencil, including zero
+  viscous acceleration for affine velocity fields. Use `ViscosityAdami(nu=...)`
+  to set the viscosity. This local fit does not have pairwise momentum
+  conservation. A deficient stencil requires a larger support.
+- `curvature_pressure=true` includes the normal acceleration of tangential flow
+  in Adami pressure extrapolation on stationary curved walls. It uses radial
+  angular-velocity continuation for `RadialShell` and local normal continuation
+  for `SampledWall(sdf; curvature=true)`. The extrapolation assumes locally
+  wall-tangent flow and negligible normal viscous acceleration. It is exact for
+  solid rotation at uniform density on concentric walls. Use normal force and
+  pressure measurements together when selecting the reconstruction.
+
+#### Prescribed no-slip velocities on fixed shapes
+
+Use [`NoSlip`](@ref) instead of `FreeSlip` to prescribe a tangential surface
+velocity on parallel planes or concentric radial walls. Pass the result as
+`free_slip` and set `viscosity=nothing` on the Adami dummy model. The fluid
+still uses `ViscosityAdami`. The `wall_velocity` callable receives the physical
+surface point, and the viscous image enforces an odd extension of the
+wall-relative velocity. On a radial wall the extrapolated vector is scaled by
+the image/source radius ratio so its tangential component extends angular
+velocity. This is a fixed-shape kinematic boundary condition, for example a
+concentric rotating cylinder, rather than a hydrodynamically coupled rotor.
 
 ```@docs
-    PlanarFreeSlip
     FreeSlip
-    ParallelPlanes
     NoSlip
+    ParallelPlanes
+    RadialShell
+    SampledWall
+    wall_state
 ```
 
 

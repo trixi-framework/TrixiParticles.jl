@@ -314,38 +314,17 @@ constrain_particles_onto_surface!(u, system::ParticlePackingSystem{Nothing}, sem
 
 function constrain_particles_onto_surface!(u, system::ParticlePackingSystem, semi)
     (; neighborhood_search, signed_distance_field, smoothing_length_interpolation) = system
-    (; positions, distances, normals) = signed_distance_field
-
-    search_radius2 = compact_support(system.smoothing_kernel,
-                                     smoothing_length_interpolation)^2
 
     @threaded semi for particle in eachparticle(system)
         particle_position = current_coords(u, system, particle)
 
-        volume = zero(eltype(system))
-        distance_signed = zero(eltype(system))
-        normal_vector = fill(volume, SVector{ndims(system), eltype(system)})
-
-        # Interpolate signed distances and normals
-        for neighbor in PointNeighbors.eachneighbor(particle_position, neighborhood_search)
-            pos_diff = positions[neighbor] - particle_position
-            distance2 = dot(pos_diff, pos_diff)
-            distance2 > search_radius2 && continue
-
-            distance = sqrt(distance2)
-            kernel_weight = kernel(system.smoothing_kernel, distance,
-                                   smoothing_length_interpolation)
-
-            distance_signed += distances[neighbor] * kernel_weight
-
-            normal_vector += normals[neighbor] * kernel_weight
-
-            volume += kernel_weight
-        end
-
-        if volume > eps()
-            distance_signed /= volume
-            normal_vector /= volume
+        sample = interpolate_signed_distance(signed_distance_field, neighborhood_search,
+                                             system.smoothing_kernel,
+                                             smoothing_length_interpolation,
+                                             particle_position)
+        if sample.weight > eps()
+            distance_signed = sample.distance / sample.weight
+            normal_vector = sample.normal / sample.weight
 
             # Store signed distance for visualization
             system.signed_distances[particle] = distance_signed

@@ -204,6 +204,13 @@ end
 
 function compute_correction_values!(system, ::ShepardKernelCorrection, u, v_ode, u_ode,
                                     semi)
+    slip = planar_slip(semi)
+    if system isa WeaklyCompressibleSPHSystem && uses_reflected_summation(slip)
+        coefficient = system.cache.kernel_correction_coefficient
+        reflected_density_sum!(coefficient, system, current_coordinates(u, system), semi,
+                               slip, system.cache.density)
+        return sanitize_kernel_correction_coefficient!(coefficient, system, semi)
+    end
     return compute_shepard_coeff!(system, current_coordinates(u, system), v_ode, u_ode,
                                   semi,
                                   system.cache.kernel_correction_coefficient)
@@ -589,6 +596,7 @@ function correction_matrix_inversion_step!(corr_matrix, system, semi, correction
         end
 
         L_inv = invert_correction_moment(L)
+        # Write inverse back to `corr_matrix`
         for j in 1:ndims(system), i in 1:ndims(system)
             @inbounds corr_matrix[i, j, particle] = L_inv[i, j]
         end
@@ -597,6 +605,7 @@ function correction_matrix_inversion_step!(corr_matrix, system, semi, correction
     return corr_matrix
 end
 
+# Also used by the local real-plus-image stencil of planar slip walls.
 @inline function invert_correction_moment(L)
     # The matrix `L` becomes singular when the particle and all neighbors are collinear
     # (in 2D) or lie all in the same plane (in 3D). Nearly singular matrices are also
