@@ -21,9 +21,10 @@ end
     return (continuity=false, edac=false)
 end
 
-@inline function active_compression(slip::PlanarFreeSlip, coords, particle, fluid)
-    z = @inbounds coords[slip.axis, particle]
-    near = abs(z - nearest_plane(slip, z)) < compact_support(fluid, fluid)
+@inline function active_compression(slip::Union{PlanarFreeSlip, FreeSlip}, coords, particle,
+                                    fluid)
+    near = image_target(slip, coords, particle, fluid).distance <
+           compact_support(fluid, fluid)
     return (continuity=near && slip.reflect_continuity, edac=near && slip.reflect_edac)
 end
 
@@ -48,7 +49,7 @@ end
     return B, w, g, w * d
 end
 
-@inline function image_moments(fluid, v, x, search, backend, a, slip, z, plane, correction)
+@inline function image_moments(fluid, v, x, search, backend, a, slip, target, correction)
     isnothing(correction) && return nothing
     kernel_ = system_smoothing_kernel(fluid)
     h = smoothing_length(fluid, a)
@@ -64,7 +65,7 @@ end
         volume = hydrodynamic_mass(fluid, b) / current_density(v, fluid, b)
         # The real self weight contributes to kernel normalization.
         real = image_moment_pair(kernel_, h, d, r, volume, normalized)
-        offset = image_offset(d, slip.axis, z, plane)
+        offset = image_displacement(slip, target, d)
         distance = norm(offset)
         distance >= radius && return real
         image = image_moment_pair(kernel_, h, offset, distance, volume, normalized)
@@ -82,10 +83,9 @@ end
 end
 
 function add_reflected_compression!(dv, v, x, fluid, search, backend, a, slip, terms)
-    z = @inbounds x[slip.axis, a]
-    plane = nearest_plane(slip, z)
+    target = image_target(slip, x, a, fluid)
     correction = system_correction(fluid)
-    moments = image_moments(fluid, v, x, search, backend, a, slip, z, plane, correction)
+    moments = image_moments(fluid, v, x, search, backend, a, slip, target, correction)
     va = current_velocity(v, fluid, a)
     ra = current_density(v, fluid, a)
     kernel_ = system_smoothing_kernel(fluid)
@@ -99,12 +99,13 @@ function add_reflected_compression!(dv, v, x, fluid, search, backend, a, slip, t
         volume = hydrodynamic_mass(fluid, b) / current_density(v, fluid, b)
         grad = corrected_kernel_grad(kernel_, d, r, h, correction, moments, i)
         real = (ra * volume) * dot(va - vb, grad)
-        offset = image_offset(d, slip.axis, z, plane)
+        offset = image_displacement(slip, target, d)
         distance = norm(offset)
         distance >= radius && return real
         grad_image = corrected_kernel_grad(kernel_, offset, distance, h, correction,
                                            moments, i)
-        image = (ra * volume) * dot(va - reflect_component(vb, slip.axis), grad_image)
+        image = (ra * volume) *
+                dot(va - reflected_velocity(slip, vb, target, x, b), grad_image)
         return real + image
     end
     if terms.continuity
