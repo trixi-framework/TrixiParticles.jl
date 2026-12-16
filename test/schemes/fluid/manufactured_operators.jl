@@ -30,7 +30,7 @@
 
     function rates(ode, velocity)
         semi = ode.p.semi
-        fluid = first(semi.systems)
+        fluid = only(s for s in semi.systems if s isa TP.AbstractFluidSystem)
         v, u = ode.u0.x
         dv = zero(v)
         GC.@preserve v dv begin
@@ -84,7 +84,7 @@
         end
     end
 
-    function channel_problem(fluid, slip; wall_viscosity=nothing)
+    function channel_problem(fluid, slip; wall_viscosity=nothing, reverse_order=false)
         dx = fluid.initial_condition.particle_spacing
         radius = TP.compact_support(fluid, fluid)
         layers = ceil(Int, radius / dx)
@@ -97,7 +97,8 @@
         pad = layers * dx + radius
         box = PeriodicBox(min_corner=(0.0, -pad), max_corner=(1.0, 1 + pad))
         search = GridNeighborhoodSearch{2}(periodic_box=box)
-        semi = Semidiscretization(fluid, wall; neighborhood_search=search,
+        systems = reverse_order ? (wall, fluid) : (fluid, wall)
+        semi = Semidiscretization(systems...; neighborhood_search=search,
                                   parallelization_backend=SerialBackend())
         return semidiscretize(semi, (0.0, 0.1); reset_threads=false)
     end
@@ -131,5 +132,148 @@
                                                    PlanarFreeSlip(axis=1, lower=0, upper=1))
         @test_throws ArgumentError channel_problem(fluid, slip;
                                                    wall_viscosity=ViscosityAdami(nu=0.01))
+    end
+
+    planes(; kwargs...) = PlanarFreeSlip(; axis=2, lower=0, upper=1, kwargs...)
+
+    @testset "Reflected compression follows the periodic reference" begin
+        for solver in (:wcsph, :edac)
+            errors = map((16, 32, 64)) do n
+                periodic = periodic_problem(n, solver)
+                fluid = only(periodic.p.semi.systems)
+                slip = planes(reflect_continuity=true, reflect_edac=solver === :edac)
+                ode = channel_problem(fluid, slip)
+                ref = rates(periodic, compression)
+                rhs = rates(ode, compression)
+                @test rhs[end, :] ≈ ref[end, :] atol=1e-11
+                @test maximum(abs, rates(ode, vortex)[end, :]) < 1e-12
+                if solver === :edac
+                    @test rhs[3, :] ≈ 100 .* rhs[end, :]
+                end
+                if n == 16
+                    reversed = channel_problem(fluid, slip; reverse_order=true)
+                    @test rates(reversed, compression) ≈ rhs atol=1e-11
+                    @test count_rhs_allocations((; t=(0.0,), u=(ode.u0,), prob=ode)) == 0
+                end
+                x = eachcol(fluid.initial_condition.coordinates)
+                radius = TP.compact_support(fluid, fluid)
+                wall = [min(z[2], 1 - z[2]) < radius for z in x]
+                exact = density_rate.(x)[wall]
+                return norm(rhs[end, wall] - exact) / norm(exact)
+            end
+            @test all(1.9 .< log2.(errors[1:2] ./ errors[2:3]) .< 2.1)
+        end
+    end
+
+    @testset "Continuity and EDAC pressure are independent switches" begin
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        original = rates(channel_problem(fluid, planes()), compression)
+        density = rates(channel_problem(fluid, planes(reflect_continuity=true)),
+                        compression)
+        pressure = rates(channel_problem(fluid, planes(reflect_edac=true)), compression)
+        both = rates(channel_problem(fluid,
+                                     planes(reflect_continuity=true, reflect_edac=true)),
+                     compression)
+        @test norm(both[end, :] - original[end, :]) > 1
+        @test density[1:3, :] ≈ original[1:3, :]
+        @test pressure[1:2, :] ≈ original[1:2, :]
+        @test pressure[end, :] ≈ original[end, :]
+        @test both[3, :] ≈ pressure[3, :]
+        @test both[end, :] ≈ density[end, :]
+        @test both[1:2, :] ≈ original[1:2, :]
+        wc = only(periodic_problem(16, :wcsph).p.semi.systems)
+        @test_throws ArgumentError channel_problem(wc, planes(reflect_edac=true))
+    end
+
+    @testset "Reflected moments use current geometry and volume" begin
+        for correction in (GradientCorrection(), MixedKernelGradientCorrection())
+            fluid = only(periodic_problem(16, :edac; gradient_correction=correction,
+                                          perturb=true).p.semi.systems)
+            ode = channel_problem(fluid, planes(reflect_continuity=true, reflect_edac=true))
+            v, u = ode.u0.x
+            GC.@preserve v begin
+                density = TP.current_density(TP.wrap_v(v, fluid, ode.p.semi), fluid)
+                density .+= 0.1 .* sin.(eachindex(density))
+            end
+            @test iszero(rates(ode, _ -> SVector(1.0, 0.0))[3:end, :])
+            # Use an affine test compatible with one plane at a time, away from
+            # the non-periodic tangential seam.
+            for plane in (0.0, 1.0)
+                radius = TP.compact_support(fluid, fluid)
+                band = [radius < x[1] < 1 - radius && abs(x[2] - plane) < radius
+                        for x in eachcol(fluid.initial_condition.coordinates)]
+                rhs = rates(ode, x -> SVector(1 + x[1], 0.5 * (x[2] - plane)))
+                GC.@preserve v begin
+                    density = TP.current_density(TP.wrap_v(v, fluid, ode.p.semi), fluid)
+                    @test any(band)
+                    @test maximum(abs, rhs[end, band] ./ density[band] .+ 1.5) < 1e-12
+                end
+                @test rhs[3, :] ≈ 100 .* rhs[end, :]
+            end
+            reference = rates(ode, compression)
+            saved = copy(u)
+            GC.@preserve u begin
+                TP.wrap_u(u, fluid, ode.p.semi)[2, :] .+= 0.001
+            end
+            @test !isapprox(rates(ode, compression), reference)
+            copyto!(u, saved)
+            @test rates(ode, compression) == reference
+            @test count_rhs_allocations((; t=(0.0,), u=(ode.u0,), prob=ode)) == 0
+        end
+    end
+
+    @testset "EDAC retains pressure diffusion with reflected compression" begin
+        dx = 1 / 16
+        ic = RectangularShape(dx, (16, 16), (0.0, 0.0); density=1.0,
+                              pressure=x -> 0.25cospi(x[2]))
+        for density_calculator in (ContinuityDensity(), SummationDensity())
+            fluid = EntropicallyDampedSPHSystem(ic; sound_speed=10.0, alpha=0.5,
+                                                smoothing_kernel=WendlandC6Kernel{2}(),
+                                                smoothing_length=2dx, density_calculator,
+                                                gradient_correction=GradientCorrection())
+            slip = planes(reflect_continuity=density_calculator isa ContinuityDensity,
+                          reflect_edac=true)
+            if density_calculator isa SummationDensity
+                @test_throws ArgumentError channel_problem(fluid,
+                                                           planes(reflect_continuity=true))
+            end
+            original = channel_problem(fluid, planes())
+            reflected = channel_problem(fluid, slip)
+            rest(x) = SVector(0.0, 0.0)
+            baseline = rates(original, rest)
+            @test norm(baseline[3, :]) > 1e-3
+            @test rates(reflected, rest) ≈ baseline atol=1e-12
+            changed = rates(reflected, compression)
+            before = rates(original, compression)
+            @test changed[1:2, :] ≈ before[1:2, :] atol=1e-12
+            @test !isapprox(changed[3, :], before[3, :])
+        end
+    end
+
+    @testset "Reflected compression retains Sun pressure transport" begin
+        dx = 1 / 16
+        ic = RectangularShape(dx, (16, 16), (0.0, 0.0); density=1.0,
+                              pressure=x -> cospi(2x[2]))
+        ic.coordinates .+= 0.2dx .* (rand(Random.Xoshiro(5678), 2, 16^2) .- 0.5)
+        fluid = EntropicallyDampedSPHSystem(ic; sound_speed=10.0, alpha=0.0,
+                                            smoothing_kernel=WendlandC6Kernel{2}(),
+                                            smoothing_length=2dx,
+                                            density_calculator=ContinuityDensity(),
+                                            gradient_correction=GradientCorrection(),
+                                            shifting_technique=ConsistentShiftingSun2019())
+        function shift_case(reflect)
+            slip = planes(reflect_continuity=reflect, reflect_edac=reflect)
+            ode = channel_problem(fluid, slip)
+            ode.p.semi.update_callback_used[] = true
+            dv = rates(ode, _ -> SVector(0.0, 0.0))
+            return dv, copy(fluid.cache.delta_v)
+        end
+        # A nonuniform pressure field has transport along shifted trajectories
+        # even when physical velocity, compression, and diffusion vanish.
+        original, shift = shift_case(false)
+        reflected, reflected_shift = shift_case(true)
+        @test norm(original[3, :]) > 1e-4
+        @test original ≈ reflected atol=1e-11
+        @test shift ≈ reflected_shift
     end
 end

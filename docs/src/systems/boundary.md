@@ -82,6 +82,29 @@ To correct both endpoints when the pressure law uses the wall gradient, provide
 two kernel radii of dummy layers so that the dummies interacting with the fluid
 have complete stencils. Pad a periodic search box beyond the outermost layer.
 
+#### Continuity and EDAC pressure evolution
+
+For `ContinuityDensity`, set `reflect_continuity=true` to evaluate the physical
+compression using real fluid neighbors and their images. For EDAC, set
+`reflect_edac=true` to use the same divergence in the pressure equation:
+
+```julia
+slip = PlanarFreeSlip(axis=2, lower=0.0, upper=1.0,
+                      reflect_continuity=true, reflect_edac=true) # EDAC, continuity density
+wall = WallBoundarySystem(tank.boundary, model; free_slip=slip)
+```
+
+For WCSPH omit `reflect_edac`. EDAC with summation density supports
+`reflect_edac` alone. These switches are off by default. With both enabled,
+the pressure compression equals ``c^2`` times the density compression.
+
+Within one kernel radius of a plane the selected terms use a complete fluid
+stencil with images, including the target's own image. Each image inherits
+the source volume ``m_b/\rho_b``. The local gradient correction uses the
+current real and reflected positions rather than the stationary dummies.
+Adami pressure extrapolation in the momentum force, scalar diffusion and Sun
+transport continue to use their existing stencils.
+
 ```@docs
     PlanarFreeSlip
 ```

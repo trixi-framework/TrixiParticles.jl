@@ -1,5 +1,5 @@
 """
-    PlanarFreeSlip(; axis, lower, upper)
+    PlanarFreeSlip(; axis, lower, upper, reflect_continuity=false, reflect_edac=false)
 
 Optional `free_slip` treatment for one [`WallBoundarySystem`](@ref) containing
 both stationary faces of a channel, normal to coordinate `axis`. `lower` and
@@ -11,18 +11,31 @@ a periodic search box. The fluid must remain between the planes.
 
 Complete the fluid viscous stencil with images of the current fluid particles.
 Only the normal component of the image velocity changes sign.
+
+`reflect_continuity` uses the real and reflected fluid stencil to compute the
+physical compression in `ContinuityDensity`. `reflect_edac` applies the same
+stencil to the compression term in EDAC pressure evolution. The options can
+be selected independently. In EDAC with continuity density, enable both to
+keep the compression terms consistent. Pressure forces, diffusion and shift
+transport keep their original stencils.
 """
-struct PlanarFreeSlip{T}
+struct PlanarFreeSlip{T, ReflectedCompression}
     axis::Int
     lower::T
     upper::T
+    reflect_continuity::Bool
+    reflect_edac::Bool
 
-    function PlanarFreeSlip(; axis::Integer, lower::Real, upper::Real)
+    function PlanarFreeSlip(; axis::Integer, lower::Real, upper::Real,
+                            reflect_continuity::Bool=false, reflect_edac::Bool=false)
         lo, hi = promote(float(lower), float(upper))
         isfinite(lo) && isfinite(hi) && lo < hi ||
             throw(ArgumentError("invalid channel bounds"))
         axis > 0 || throw(ArgumentError("axis must be positive"))
-        return new{typeof(lo)}(axis, lo, hi)
+        # Compile out the additional stencil when neither switch is enabled.
+        return new{typeof(lo), reflect_continuity || reflect_edac}(axis, lo, hi,
+                                                                   reflect_continuity,
+                                                                   reflect_edac)
     end
 end
 
@@ -35,7 +48,8 @@ function setup_free_slip(slip::PlanarFreeSlip, ic, model, motion, cache)
     ndims(ic) == ndims(model) ||
         throw(ArgumentError("incompatible wall and kernel dimensions"))
     T = eltype(model.pressure)
-    planes = PlanarFreeSlip(axis=slip.axis, lower=T(slip.lower), upper=T(slip.upper))
+    planes = PlanarFreeSlip(; slip.axis, lower=T(slip.lower), upper=T(slip.upper),
+                            slip.reflect_continuity, slip.reflect_edac)
     x = view(ic.coordinates, planes.axis, :)
     any(<=(planes.lower), x) && any(>=(planes.upper), x) &&
     all(z -> z <= planes.lower || z >= planes.upper, x) ||
@@ -63,6 +77,12 @@ function check_free_slip(wall, systems)
         throw(ArgumentError("channel width must exceed two kernel radii"))
     if !(f.viscosity isa Union{Nothing, ViscosityAdami})
         throw(ArgumentError("reflected viscosity requires ViscosityAdami"))
+    end
+    if slip.reflect_continuity && !(f.density_calculator isa ContinuityDensity)
+        throw(ArgumentError("reflect_continuity requires ContinuityDensity"))
+    end
+    if slip.reflect_edac && !(f isa EntropicallyDampedSPHSystem)
+        throw(ArgumentError("reflect_edac requires EDAC pressure evolution"))
     end
     model = wall.boundary_model
     model.smoothing_kernel == system_smoothing_kernel(f) &&

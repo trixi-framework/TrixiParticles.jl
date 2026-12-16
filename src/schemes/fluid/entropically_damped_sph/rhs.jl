@@ -15,6 +15,7 @@ function interact!(dv, v_particle_system, u_particle_system,
 
     search = get_neighborhood_search(particle_system, neighbor_system, semi)
     backend = semi.parallelization_backend
+    slip = planar_compression(semi)
     # Loop over all pairs of particles and neighbors within the kernel cutoff.
     # `each_integrated_particle` supplies valid target indices; `mapreduce_neighbor`
     # supplies valid neighbor indices. Both may be used with `@inbounds` below.
@@ -23,6 +24,7 @@ function interact!(dv, v_particle_system, u_particle_system,
         v_a = @inbounds current_velocity(v_particle_system, particle_system, particle)
         p_a = @inbounds current_pressure(v_particle_system, particle_system, particle)
         m_a = @inbounds hydrodynamic_mass(particle_system, particle)
+        terms = active_compression(slip, system_coords, particle, particle_system)
 
         # The former pair loop added each neighbor's rates directly to dv. Summing them
         # locally avoids repeated writes to the same particle. The final writes still
@@ -71,8 +73,11 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                     pos_diff, distance, grad_kernel,
                                                     gradient_correction)
 
+            # Keep EDAC diffusion and Sun transport on this pair.
+            v_diff = terms.edac ? zero(v_a) : v_a - v_b
+            continuity_velocity = terms.continuity ? v_a : v_b
             dp_pair = @inbounds edac_pressure_rate(particle_system, neighbor_system,
-                                                   v_a - v_b,
+                                                   v_diff,
                                                    grad_kernel, a, neighbor, pos_diff,
                                                    distance,
                                                    sound_speed, m_a, m_b, p_a, p_b, rho_a,
@@ -84,7 +89,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           particle_system, neighbor_system,
                                                           a, neighbor,
                                                           pos_diff, distance, m_b, rho_a,
-                                                          rho_b, v_a, v_b, grad_kernel)
+                                                          rho_b, v_a, continuity_velocity,
+                                                          grad_kernel)
             return dv_particle, dp_pair, drho_pair
         end
         for i in eachindex(acceleration)
@@ -94,6 +100,11 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Only `ContinuityDensity` has an additional density row to update.
         @inbounds dv[ndims(particle_system) + 1, particle] += dp
         @inbounds write_drho_particle!(dv, density_calculator, drho, particle)
+        if (terms.continuity || terms.edac) && particle_system === neighbor_system
+            add_reflected_compression!(dv, v_particle_system, system_coords,
+                                       particle_system,
+                                       search, backend, particle, slip, terms)
+        end
     end
 
     return add_reflected_viscosity!(dv, v_particle_system, u_particle_system,
