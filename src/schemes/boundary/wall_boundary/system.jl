@@ -205,6 +205,8 @@ function update_positions!(system::WallBoundarySystem, v, u, v_ode, u_ode, semi,
     (; prescribed_motion) = system
 
     apply_prescribed_motion!(system, prescribed_motion, semi, t)
+    update_slip_frame!(system, get(system.cache, :free_slip, nothing))
+    return system
 end
 
 function apply_prescribed_motion!(system::WallBoundarySystem,
@@ -228,6 +230,7 @@ function update_quantities!(system::WallBoundarySystem, v, u, v_ode, u_ode, semi
 
     isnothing(boundary_model) && return system
 
+    update_image_search!(system, v_ode, u_ode, semi)
     update_density!(boundary_model, system, v, u, v_ode, u_ode, semi)
 
     interpolate_wall_velocity!(boundary_model, system, v, u, v_ode, u_ode, semi)
@@ -344,10 +347,11 @@ function initialize!(system::WallBoundarySystem, semi)
             if system_interaction(fluid, fluid, semi) !== true ||
                system_interaction(fluid, system, semi) !== true ||
                system_interaction(system, fluid, semi) !== true
-                throw(ArgumentError("PlanarFreeSlip needs the standard fluid and wall interactions"))
+                throw(ArgumentError("Reflected free slip needs the standard fluid and wall interactions"))
             end
         end
     end
+    initialize_image_search!(system, semi)
     initialize_colorfield!(system, system.boundary_model, semi)
     return system
 end

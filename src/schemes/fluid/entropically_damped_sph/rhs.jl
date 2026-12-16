@@ -15,7 +15,10 @@ function interact!(dv, v_particle_system, u_particle_system,
 
     search = get_neighborhood_search(particle_system, neighbor_system, semi)
     backend = semi.parallelization_backend
-    slip = planar_compression(semi)
+    wall_slip = planar_slip(semi)
+    pair_viscosity = !uses_quadratic_viscosity(wall_slip)
+    slip = scalar_stencil(wall_slip)
+    image_search = reflected_search(slip, semi, search)
     # Loop over all pairs of particles and neighbors within the kernel cutoff.
     # `each_integrated_particle` supplies valid target indices; `mapreduce_neighbor`
     # supplies valid neighbor indices. Both may be used with `@inbounds` below.
@@ -24,7 +27,7 @@ function interact!(dv, v_particle_system, u_particle_system,
         v_a = @inbounds current_velocity(v_particle_system, particle_system, particle)
         p_a = @inbounds current_pressure(v_particle_system, particle_system, particle)
         m_a = @inbounds hydrodynamic_mass(particle_system, particle)
-        terms = active_compression(slip, system_coords, particle, particle_system)
+        terms = reflected_terms(slip, system_coords, particle, particle_system)
 
         # The former pair loop added each neighbor's rates directly to dv. Summing them
         # locally avoids repeated writes to the same particle. The final writes still
@@ -59,7 +62,7 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           pos_diff, distance, grad_kernel,
                                                           sound_speed, m_a, m_b, p_a, p_b,
                                                           rho_a, rho_b, v_a, v_b,
-                                                          other_gradient)
+                                                          other_gradient; pair_viscosity)
 
             # Extra terms in the momentum equation when using a shifting technique.
             # These are not included in `add_momentum_equation` because they must not be
@@ -73,15 +76,16 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                     pos_diff, distance, grad_kernel,
                                                     gradient_correction)
 
-            # Keep EDAC diffusion and Sun transport on this pair.
-            v_diff = terms.edac ? zero(v_a) : v_a - v_b
-            continuity_velocity = terms.continuity ? v_a : v_b
+            # Suppress the selected physical terms on this stencil. Keep Sun
+            # transport independent of the two compression switches.
+            pressure_difference_velocity = terms.edac ? zero(v_a) : v_a - v_b
+            pair_diffusivity = terms.diffusion ? zero(nu_edac) : nu_edac
             dp_pair = @inbounds edac_pressure_rate(particle_system, neighbor_system,
-                                                   v_diff,
+                                                   pressure_difference_velocity,
                                                    grad_kernel, a, neighbor, pos_diff,
                                                    distance,
                                                    sound_speed, m_a, m_b, p_a, p_b, rho_a,
-                                                   rho_b, nu_edac)
+                                                   rho_b, pair_diffusivity)
             # TODO: For variable smoothing lengths, use the neighbor's smoothing length
             # in the continuity gradient; `grad_kernel` here is evaluated for particle a.
             # Propagate `@inbounds` to the continuity equation, which accesses particle data.
@@ -89,7 +93,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           particle_system, neighbor_system,
                                                           a, neighbor,
                                                           pos_diff, distance, m_b, rho_a,
-                                                          rho_b, v_a, continuity_velocity,
+                                                          rho_b, v_a,
+                                                          terms.continuity ? v_a : v_b,
                                                           grad_kernel)
             return dv_particle, dp_pair, drho_pair
         end
@@ -100,10 +105,9 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Only `ContinuityDensity` has an additional density row to update.
         @inbounds dv[ndims(particle_system) + 1, particle] += dp
         @inbounds write_drho_particle!(dv, density_calculator, drho, particle)
-        if (terms.continuity || terms.edac) && particle_system === neighbor_system
-            add_reflected_compression!(dv, v_particle_system, system_coords,
-                                       particle_system,
-                                       search, backend, particle, slip, terms)
+        if terms.active && particle_system === neighbor_system
+            add_planar_rates!(dv, v_particle_system, system_coords, particle_system,
+                              image_search, backend, particle, slip)
         end
     end
 
@@ -151,6 +155,16 @@ end
     # limit is zero: only diffusion is disabled, not compression or shift transport.
     iszero(nu_edac) && return rate
 
+    h = (smoothing_length(particle_system, particle) +
+         smoothing_length(neighbor_system, neighbor)) / 2
+    diffusion = edac_diffusion_rate(h, nu_edac, m_a, volume_b, rho_a, rho_b,
+                                    pressure_diff, pos_diff, distance, grad_kernel)
+    return rate + diffusion
+end
+
+@inline function edac_diffusion_rate(smoothing_length_average, nu_edac, m_a, volume_b,
+                                     rho_a, rho_b, pressure_diff, pos_diff, distance,
+                                     grad_kernel)
     # The original harmonic mean is η̃ = 2η_aη_b/(η_a + η_b), η_i = ρ_i ν_EDAC (Eq. (9)).
     # Both sides use the target system's ν_EDAC, so η̃ = 2ν_EDAC ρ_aρ_b/(ρ_a + ρ_b).
     # Scale the mean before multiplying: neither ρ_a ρ_b nor ρ_a + ρ_b need fit.
@@ -162,8 +176,6 @@ end
     # The two agree for equal masses and uncorrected summation density: ρ_a = m_a Σ_b W_ab.
     volume_a = m_a / rho_a
     volume_term = (volume_a^2 + volume_b^2) / m_a
-    smoothing_length_average = (smoothing_length(particle_system, particle) +
-                                smoothing_length(neighbor_system, neighbor)) / 2
     # Eq. (10) uses the volume weighting introduced by Hu and Adams (2006):
     # https://doi.org/10.1016/j.jcp.2005.09.001
     # They argued that the formulation is more flexible because of the possibility to formulate
@@ -182,7 +194,7 @@ end
     # This is similar to density diffusion in WCSPH. For an uncorrected, decreasing radial
     # kernel, ∇_a W_ab ⋅ (r_a - r_b) ≤ 0, so a lower-pressure neighbor damps p_a.
     # A corrected gradient need not have this sign.
-    return rate + diffusion_weight * pressure_diff * dot(grad_kernel, pos_diff)
+    return diffusion_weight * pressure_diff * dot(grad_kernel, pos_diff)
 end
 
 # No shift, a position-only Sun callback, and Adami TVF retain the baseline pressure RHS.

@@ -20,7 +20,10 @@ function interact!(dv, v_particle_system, u_particle_system,
     h = initial_smoothing_length(particle_system)
     zero_distance_threshold = almostzero(h)
     zero_distance_mode = zero_distance_gradient_mode(particle_system, neighbor_system)
-    slip = planar_compression(semi)
+    wall_slip = planar_slip(semi)
+    pair_viscosity = !uses_quadratic_viscosity(wall_slip)
+    slip = scalar_stencil(wall_slip)
+    image_search = reflected_search(slip, semi, neighborhood_search)
 
     @threaded semi for particle in eachparticle
         # We are looping over the particles of `particle_system`, so it is guaranteed
@@ -30,7 +33,7 @@ function interact!(dv, v_particle_system, u_particle_system,
 
         v_a = @inbounds current_velocity(v_particle_system, particle_system, particle)
         rho_a = @inbounds current_density(v_particle_system, particle_system, particle)
-        terms = active_compression(slip, system_coords, particle, particle_system)
+        terms = reflected_terms(slip, system_coords, particle, particle_system)
 
         # Accumulate the RHS contributions over all neighbors before writing to `dv`,
         # to reduce the number of memory writes.
@@ -83,7 +86,7 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           pos_diff, distance, grad_kernel,
                                                           sound_speed, m_a, m_b, p_a, p_b,
                                                           rho_a, rho_b, v_a, v_b,
-                                                          other_gradient)
+                                                          other_gradient; pair_viscosity)
 
             # Extra terms in the momentum equation when using a shifting technique.
             # These are not included in `add_momentum_equation` because they must not be
@@ -96,7 +99,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                     rho_b, v_a, v_b, pos_diff, distance,
                                                     grad_kernel, gradient_correction)
 
-            # Keep diffusion and transport along the shifted trajectory on this pair.
+            # Zero only the physical difference for reflected compression. The
+            # density transport along the shifted trajectory still uses this pair.
             continuity_velocity = terms.continuity ? v_a : v_b
             drho_particle = zero(rho_a)
 
@@ -110,7 +114,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                               pos_diff, distance,
                                                               m_b, rho_a, rho_b, v_a,
                                                               continuity_velocity,
-                                                              grad_kernel)
+                                                              grad_kernel;
+                                                              apply_diffusion=(!terms.diffusion))
 
             return dv_particle, drho_particle
         end
@@ -119,10 +124,9 @@ function interact!(dv, v_particle_system, u_particle_system,
             @inbounds dv[i, particle] += dv_particle_[i]
         end
         @inbounds write_drho_particle!(dv, density_calculator, drho_particle_, particle)
-        if terms.continuity && particle_system === neighbor_system
-            add_reflected_compression!(dv, v_particle_system, system_coords,
-                                       particle_system,
-                                       neighborhood_search, backend, particle, slip, terms)
+        if terms.active && particle_system === neighbor_system
+            add_planar_rates!(dv, v_particle_system, system_coords, particle_system,
+                              image_search, backend, particle, slip)
         end
     end
 

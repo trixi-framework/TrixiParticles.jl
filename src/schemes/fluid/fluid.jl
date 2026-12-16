@@ -134,6 +134,11 @@ function compute_density!(system, u, u_ode, semi, ::SummationDensity)
     (; cache) = system
     (; density) = cache # Density is in the cache for SummationDensity
 
+    slip = planar_slip(semi)
+    if uses_reflected_summation(slip)
+        return reflected_density_sum!(density, system, current_coordinates(u, system), semi,
+                                      slip, nothing)
+    end
     summation_density!(system, semi, u, u_ode, density)
 end
 
@@ -141,7 +146,8 @@ end
 @inline function add_continuity_equation(drho_particle, ::SummationDensity,
                                          particle_system, neighbor_system,
                                          particle, neighbor, pos_diff, distance,
-                                         m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
+                                         m_b, rho_a, rho_b, v_a, v_b, grad_kernel;
+                                         apply_diffusion=true)
     return drho_particle
 end
 
@@ -152,17 +158,17 @@ end
                                                      neighbor_system,
                                                      particle, neighbor, pos_diff,
                                                      distance, m_b, rho_a, rho_b, v_a, v_b,
-                                                     grad_kernel)
+                                                     grad_kernel; apply_diffusion=true)
     add_continuity_equation(drho_particle, particle_system, neighbor_system,
                             particle, neighbor, pos_diff, distance,
-                            m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
+                            m_b, rho_a, rho_b, v_a, v_b, grad_kernel; apply_diffusion)
 end
 
 @propagate_inbounds function add_continuity_equation(drho_particle,
                                                      particle_system, neighbor_system,
                                                      particle, neighbor, pos_diff,
                                                      distance, m_b, rho_a, rho_b, v_a, v_b,
-                                                     grad_kernel)
+                                                     grad_kernel; apply_diffusion=true)
     v_diff = v_a - v_b
 
     v_diff = continuity_equation_shifting_term(v_diff,
@@ -178,7 +184,7 @@ end
     # Artificial density diffusion should only be applied to systems representing a fluid
     # with the same physical properties i.e. density and viscosity.
     # TODO: shouldn't be applied to particles on the interface (depends on PR #539)
-    if particle_system === neighbor_system
+    if apply_diffusion && particle_system === neighbor_system
         drho_particle = add_density_diffusion(drho_particle,
                                               density_diffusion(particle_system),
                                               particle_system, particle, neighbor,

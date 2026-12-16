@@ -18,6 +18,7 @@ using GPUArraysCore: AbstractGPUArray
 using JSON: JSON
 using KernelAbstractions: KernelAbstractions, @kernel, @index
 using LinearAlgebra: norm, normalize, cross, dot, I, tr, inv, pinv, det, cond
+using LinearAlgebra: cholesky, Symmetric, issuccess
 using Polyester: Polyester, @batch
 using Printf: @printf, @sprintf
 using ReadVTK: ReadVTK
@@ -59,6 +60,7 @@ include("general/neighborhood_search.jl")
 # `callbacks.jl` requires the system types to be defined
 include("callbacks/callbacks.jl")
 include("preprocessing/preprocessing.jl")
+include("schemes/boundary/wall_boundary/sampled_wall.jl")
 
 # Note that `semidiscretization.jl` depends on the system types and has to be
 # included separately. The following files in turn depend on the semidiscretization type.
@@ -103,7 +105,7 @@ export BoundaryModelMonaghanKajtar, BoundaryModelDummyParticles, AdamiPressureEx
        BernoulliPressureExtrapolation, PressureBoundaries
 export FirstOrderMirroring, ZerothOrderMirroring, SimpleMirroring
 export PlanarFreeSlip
-export FreeSlip, NoSlip, ParallelPlanes
+export FreeSlip, NoSlip, ParallelPlanes, RadialShell, SampledWall, wall_state
 export HertzContactModel, LinearContactModel, RigidContactModel
 export PrescribedMotion, OscillatingMotion2D
 export RCRWindkesselModel

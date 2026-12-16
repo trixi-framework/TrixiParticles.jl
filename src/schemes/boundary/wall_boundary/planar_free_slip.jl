@@ -1,6 +1,7 @@
 """
     PlanarFreeSlip(; axis, lower, upper, reflect_viscosity=true, dynamic_mass=false,
-                   reflect_continuity=false, reflect_edac=false)
+                   reflect_continuity=false, reflect_edac=false, reflect_diffusion=false,
+                   limit_normal_shift=false, reflect_summation=false)
 
 Optional `free_slip` treatment for one [`WallBoundarySystem`](@ref) containing
 both stationary faces of a channel, normal to coordinate `axis`. `lower` and
@@ -16,15 +17,18 @@ fluid particles. Only the normal component of the image velocity changes sign.
 initial dummy volumes and predict their hydrodynamic masses from a reflected
 fluid density sum at each RHS evaluation, before normal density reconstruction.
 It can also be used alone with `reflect_viscosity=false`.
+`reflect_summation` instead replaces the WCSPH fluid density sum and its Shepard
+denominator with real and mirrored fluid contributions. It assumes an even density
+extension and cannot be combined with `dynamic_mass`. Momentum still uses dummies.
 
-`reflect_continuity` uses the real and reflected fluid stencil to compute the
-physical compression in `ContinuityDensity`. `reflect_edac` applies the same
-stencil to the compression term in EDAC pressure evolution. The options can
-be selected independently. In EDAC with continuity density, enable both to
-keep the compression terms consistent. Pressure forces, diffusion and shift
-transport keep their original stencils.
+`reflect_continuity` replaces the physical velocity divergence in `ContinuityDensity`.
+`reflect_edac` independently replaces the compression term in EDAC pressure evolution.
+`reflect_diffusion` uses even extensions for WCSPH density diffusion (Molteni-Colagrossi
+or Ferrari) or EDAC pressure diffusion. These experimental options use the fluid
+correction on a real-plus-image stencil. `limit_normal_shift` tapers the normal
+component of the Sun shift to zero at either wall, before transport is evaluated.
 """
-struct PlanarFreeSlip{T, ReflectedCompression}
+struct PlanarFreeSlip{T, ScalarStencil}
     axis::Int
     lower::T
     upper::T
@@ -32,32 +36,50 @@ struct PlanarFreeSlip{T, ReflectedCompression}
     dynamic_mass::Bool
     reflect_continuity::Bool
     reflect_edac::Bool
+    reflect_diffusion::Bool
+    limit_normal_shift::Bool
+    reflect_summation::Bool
 
     function PlanarFreeSlip(; axis::Integer, lower::Real, upper::Real,
                             reflect_viscosity=true, dynamic_mass=false,
-                            reflect_continuity::Bool=false, reflect_edac::Bool=false)
+                            reflect_continuity::Bool=false, reflect_edac::Bool=false,
+                            reflect_diffusion::Bool=false, limit_normal_shift::Bool=false,
+                            reflect_summation::Bool=false)
         lo, hi = promote(float(lower), float(upper))
         isfinite(lo) && isfinite(hi) && lo < hi ||
             throw(ArgumentError("invalid channel bounds"))
         axis > 0 || throw(ArgumentError("axis must be positive"))
-        # Compile out the additional stencil when neither switch is enabled.
-        return new{typeof(lo), reflect_continuity || reflect_edac}(axis, lo, hi,
-                                                                   reflect_viscosity,
-                                                                   dynamic_mass,
-                                                                   reflect_continuity,
-                                                                   reflect_edac)
+        reflect_summation && dynamic_mass &&
+            throw(ArgumentError("choose reflected summation or dynamic dummy mass, not both"))
+        # Compile out the scalar path for viscosity-only walls without specializing
+        # the fluid kernels on every combination of optional terms.
+        scalar_stencil = reflect_continuity || reflect_edac || reflect_diffusion
+        return new{typeof(lo), scalar_stencil}(axis, lo, hi, reflect_viscosity,
+                                               dynamic_mass,
+                                               reflect_continuity, reflect_edac,
+                                               reflect_diffusion,
+                                               limit_normal_shift, reflect_summation)
     end
 end
 
 function setup_free_slip(slip::PlanarFreeSlip, ic, model, motion, cache)
-    check_slip_model(ic, model, motion)
+    isnothing(motion) &&
+    model isa BoundaryModelDummyParticles{<:AdamiPressureExtrapolation} &&
+    isnothing(model.viscosity) ||
+        throw(ArgumentError("PlanarFreeSlip requires stationary Adami dummy walls without no-slip viscosity"))
     slip.axis <= ndims(model) || throw(ArgumentError("invalid free-slip axis"))
+    ndims(ic) == ndims(model) ||
+        throw(ArgumentError("incompatible wall and kernel dimensions"))
     T = eltype(model.pressure)
     planes = PlanarFreeSlip(; slip.axis, lower=T(slip.lower), upper=T(slip.upper),
                             slip.reflect_viscosity, slip.dynamic_mass,
-                            slip.reflect_continuity, slip.reflect_edac)
+                            slip.reflect_continuity,
+                            slip.reflect_edac, slip.reflect_diffusion,
+                            slip.limit_normal_shift, slip.reflect_summation)
     x = view(ic.coordinates, planes.axis, :)
-    check_dummy_planes(x, planes.lower, planes.upper)
+    any(<=(planes.lower), x) && any(>=(planes.upper), x) &&
+    all(z -> z <= planes.lower || z >= planes.upper, x) ||
+        throw(ArgumentError("expected dummy particles outside both free-slip planes"))
     cache = (; cache..., free_slip=planes)
     if planes.dynamic_mass
         haskey(model.cache, :prediction_fallback_density) ||
@@ -72,40 +94,30 @@ function setup_free_slip(slip::PlanarFreeSlip, ic, model, motion, cache)
     return model, cache
 end
 
-function check_slip_model(ic, model, motion)
-    isnothing(motion) &&
-    model isa BoundaryModelDummyParticles{<:AdamiPressureExtrapolation} &&
-    isnothing(model.viscosity) ||
-        throw(ArgumentError("Reflected slip requires stationary Adami dummies without dummy viscosity"))
-    ndims(ic) == ndims(model) ||
-        throw(ArgumentError("incompatible wall and kernel dimensions"))
-end
-
-function check_dummy_planes(x, lower, upper)
-    any(<=(lower), x) && any(>=(upper), x) &&
-    all(z -> z <= lower || z >= upper, x) ||
-        throw(ArgumentError("expected dummy particles outside both free-slip planes"))
-end
-
 function check_free_slip(wall, systems)
     fluid = findfirst(s -> s isa
                            Union{WeaklyCompressibleSPHSystem, EntropicallyDampedSPHSystem},
                       systems)
     length(systems) == 2 && !isnothing(fluid) ||
-        throw(ArgumentError("Reflected slip requires a single WCSPH or EDAC fluid and one wall system"))
+        throw(ArgumentError("PlanarFreeSlip requires a single WCSPH or EDAC fluid and one wall system"))
     f = systems[fluid]
     slip = wall.cache.free_slip
     ndims(f) == ndims(wall) ||
         throw(ArgumentError("incompatible fluid and wall dimensions"))
     isnothing(f.buffer) ||
-        throw(ArgumentError("Reflected slip does not support fluid buffers"))
+        throw(ArgumentError("PlanarFreeSlip does not support fluid buffers"))
     check_slip_geometry(slip, f)
-    if reflects_viscosity(slip) && !(f.viscosity isa Union{Nothing, ViscosityAdami})
+    if slip.reflect_viscosity && !(f.viscosity isa Union{Nothing, ViscosityAdami})
         throw(ArgumentError("reflected viscosity requires ViscosityAdami"))
     end
-    if predicts_dummy_mass(slip) &&
+    if slip isa PlanarFreeSlip && slip.dynamic_mass &&
        !(f isa WeaklyCompressibleSPHSystem && f.density_calculator isa SummationDensity)
         throw(ArgumentError("dynamic mass requires WCSPH with SummationDensity"))
+    end
+    if slip isa PlanarFreeSlip && slip.reflect_summation &&
+       !(f isa WeaklyCompressibleSPHSystem && f.density_calculator isa SummationDensity &&
+         correction_density(f.correction) isa Union{Nothing, ShepardKernelCorrection})
+        throw(ArgumentError("reflected summation requires WCSPH summation with optional Shepard density correction"))
     end
     if slip.reflect_continuity && !(f.density_calculator isa ContinuityDensity)
         throw(ArgumentError("reflect_continuity requires ContinuityDensity"))
@@ -113,29 +125,31 @@ function check_free_slip(wall, systems)
     if slip.reflect_edac && !(f isa EntropicallyDampedSPHSystem)
         throw(ArgumentError("reflect_edac requires EDAC pressure evolution"))
     end
+    if slip.reflect_diffusion && f isa WeaklyCompressibleSPHSystem
+        f.density_calculator isa ContinuityDensity &&
+        density_diffusion(f) isa
+        Union{DensityDiffusionMolteniColagrossi, DensityDiffusionFerrari} ||
+            throw(ArgumentError("reflected WCSPH diffusion requires continuity density and Molteni-Colagrossi or Ferrari diffusion"))
+    end
+    if slip.limit_normal_shift &&
+       !(shifting_technique(f) isa Union{Nothing, ParticleShiftingTechnique})
+        throw(ArgumentError("limit_normal_shift requires Sun particle shifting"))
+    end
     model = wall.boundary_model
-    if predicts_dummy_mass(slip) && model.state_equation != system_state_equation(f)
+    if slip isa PlanarFreeSlip && slip.dynamic_mass &&
+       model.state_equation != system_state_equation(f)
         throw(ArgumentError("dynamic mass requires matching state equations"))
     end
     model.smoothing_kernel == system_smoothing_kernel(f) &&
     model.smoothing_length == initial_smoothing_length(f) ||
-        throw(ArgumentError("Reflected slip requires matching fluid and wall kernels and smoothing lengths"))
+        throw(ArgumentError("PlanarFreeSlip requires matching fluid and wall kernels and smoothing lengths"))
 end
 
-@inline reflects_viscosity(slip::PlanarFreeSlip) = slip.reflect_viscosity
-@inline reflects_viscosity(slip) = true
-@inline predicts_dummy_mass(slip::PlanarFreeSlip) = slip.dynamic_mass
-@inline predicts_dummy_mass(slip) = false
-
-function check_slip_geometry(slip::PlanarFreeSlip, f)
-    check_fluid_planes(view(f.initial_condition.coordinates, slip.axis, :),
-                       slip.lower, slip.upper, compact_support(f, f))
-end
-
-function check_fluid_planes(x, lower, upper, radius)
-    all(z -> lower <= z <= upper, x) ||
+function check_slip_geometry(slip::PlanarFreeSlip, fluid)
+    all(z -> slip.lower <= z <= slip.upper,
+        view(fluid.initial_condition.coordinates, slip.axis, :)) ||
         throw(ArgumentError("initial fluid particles must lie between the slip planes"))
-    upper - lower > 2 * radius ||
+    slip.upper - slip.lower > 2 * compact_support(fluid, fluid) ||
         throw(ArgumentError("channel width must exceed two kernel radii"))
 end
 
@@ -205,18 +219,41 @@ end
     return setindex(d, 2 * (z - plane) - d[axis], axis)
 end
 
-@inline function image_target(slip::PlanarFreeSlip, coords, a, fluid)
-    z = @inbounds coords[slip.axis, a]
+@inline function image_target(slip::PlanarFreeSlip, x, a, fluid)
+    z = @inbounds x[slip.axis, a]
     plane = nearest_plane(slip, z)
-    return (; z, plane, distance=abs(z - plane), reflection=slip.axis)
+    return (; z, plane, distance=abs(z - plane))
 end
 
-@inline image_displacement(::PlanarFreeSlip, target,
-                           d) = image_offset(d, target.reflection, target.z, target.plane)
+@inline function image_pair(slip::PlanarFreeSlip, target, x, b, d, radius)
+    offset = image_offset(d, slip.axis, target.z, target.plane)
+    return (; offset, distance=norm(offset), reflection=slip.axis,
+            volume_factor=one(eltype(d)))
+end
 
-@inline reflect_vector(x, axis::Int) = reflect_component(x, axis)
-@inline reflected_velocity(slip, vb, target, coords,
-                           b) = reflect_vector(vb, target.reflection)
+@inline reflect_vector(v, axis::Int) = reflect_component(v, axis)
+@inline image_velocity(v, image, target) = reflect_vector(v, image.reflection)
+@inline reflected_search(slip, semi, search) = search
+@inline initialize_image_search!(wall, semi) = nothing
+@inline update_image_search!(wall, v, u, semi) = nothing
+@inline update_slip_frame!(system, slip) = nothing
+
+# Only the two system orders accepted by check_free_slip can have a slip wall.
+@inline planar_wall(systems) = nothing
+@inline function planar_wall(systems::Tuple{<:WallBoundarySystem, <:AbstractFluidSystem})
+    return get(first(systems).cache, :free_slip, nothing)
+end
+
+@inline function planar_wall(systems::Tuple{<:AbstractFluidSystem, <:WallBoundarySystem})
+    return get(last(systems).cache, :free_slip, nothing)
+end
+
+@inline function planar_slip(semi)
+    return hasproperty(semi, :systems) ? planar_wall(semi.systems) : nothing
+end
+
+@inline scalar_stencil(slip) = nothing
+@inline scalar_stencil(slip::PlanarFreeSlip{T, true}) where {T} = slip
 
 @inline add_reflected_viscosity!(dv, v, u, fluid, neighbor, semi, particles) = dv
 
@@ -225,10 +262,14 @@ function add_reflected_viscosity!(dv, v, u, fluid, wall::WallBoundarySystem, sem
     haskey(wall.cache, :free_slip) || return dv
     slip = wall.cache.free_slip
     viscosity = fluid.viscosity
-    reflects_viscosity(slip) && !isnothing(viscosity) || return dv
+    slip.reflect_viscosity && !isnothing(viscosity) || return dv
+    if uses_quadratic_viscosity(slip)
+        return add_quadratic_viscosity!(dv, v, u, fluid, semi, particles, slip,
+                                        viscosity.nu)
+    end
     x = current_coordinates(u, fluid)
     backend = semi.parallelization_backend
-    search = get_neighborhood_search(fluid, fluid, semi)
+    search = reflected_search(slip, semi, get_neighborhood_search(fluid, fluid, semi))
     radius = compact_support(fluid, fluid)
     h = initial_smoothing_length(fluid)
     @threaded semi for a in particles
@@ -238,23 +279,31 @@ function add_reflected_viscosity!(dv, v, u, fluid, wall::WallBoundarySystem, sem
         ma = hydrodynamic_mass(fluid, a)
         ra = current_density(v, fluid, a)
         acc = mapreduce_neighbor(+, x, x, search, backend, a; init=zero(va)) do i, b, d, r
-            offset = image_displacement(slip, target, d)
-            distance = norm(offset)
+            image = image_pair(slip, target, x, b, d, radius)
+            isnothing(image) && return zero(va)
+            (; offset, distance, reflection) = image
             (distance >= radius || distance < almostzero(h)) && return zero(va)
-            vb = reflected_velocity(slip, current_velocity(v, fluid, b), target, x, b)
+            vb = reflected_image_velocity(slip, current_velocity(v, fluid, b), image,
+                                          target, x, b)
             grad = smoothing_kernel_grad(fluid, offset, distance, i)
             if has_asymmetric_gradient(system_correction(fluid))
                 # Evaluate b's gradient in its real frame, then reflect the result.
-                gb = smoothing_kernel_grad(fluid,
-                                           reflect_vector(-offset, target.reflection),
+                gb = smoothing_kernel_grad(fluid, reflect_vector(-offset, reflection),
                                            distance, b)
-                grad = (grad - reflect_vector(gb, target.reflection)) / 2
+                grad = (grad - reflect_vector(gb, reflection)) / 2
             end
+            mb = hydrodynamic_mass(fluid, b)
+            # With a sampled curvature map the Jacobian is a quadrature
+            # multiplier, not a change to the volume in Adami's pair coefficient.
+            # Preserve the established mass treatment for analytic radial images.
+            sampled = hasproperty(image, :tangent_map)
             return add_dv_adami_viscosity(zero(va), h, offset, distance, grad, ma,
-                                          hydrodynamic_mass(fluid, b), ra,
+                                          sampled ? mb : image.volume_factor * mb,
+                                          ra,
                                           current_density(v, fluid, b),
                                           va - vb, viscosity.nu, viscosity.nu,
-                                          viscosity.epsilon)
+                                          viscosity.epsilon,
+                                          sampled ? image.volume_factor : one(ma))
         end
         for k in eachindex(acc)
             @inbounds dv[k, a] += acc[k]
