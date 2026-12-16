@@ -1301,11 +1301,12 @@
                     force_fluid,
                     force_structure = pair_forces(fluid, structure, arrays,
                                                   semi)
-                    # The structure is at rest, so only the fluid's transport tensor
-                    # contributes. Sun gives 2m_s/rho_s, WCSPH TVF gives -m_s/rho_s,
-                    # and EDAC TVF gives -(V_f^2+V_s^2)/m_f * rho_f*rho_s/(rho_f+rho_s).
+                    # The inviscid structure supplies no ghost velocity for Sun advection.
+                    # For TVF, the structure is at rest, so only the fluid's tensor
+                    # contributes: -m_s/rho_s for WCSPH and
+                    # -(V_f^2+V_s^2)/m_f * rho_f*rho_s/(rho_f+rho_s) for EDAC.
                     factor = if shifting_technique isa ParticleShiftingTechnique
-                        2 * 700.0 / 950.0
+                        0.0
                     elseif scheme == "WCSPH"
                         -700.0 / 950.0
                     else
