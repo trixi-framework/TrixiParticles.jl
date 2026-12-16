@@ -305,6 +305,12 @@ u0: ([...], [...]) *this line is ignored by filter*
 function semidiscretize(semi, tspan; reset_threads=true, restart_with=nothing)
     (; systems) = semi
 
+    if semi.parallelization_backend isa KernelAbstractions.GPU &&
+       any(s -> s isa WallBoundarySystem && get(s.cache, :free_slip, nothing) isa FreeSlip,
+           systems)
+        throw(ArgumentError("geometry-driven FreeSlip currently requires a CPU backend"))
+    end
+
     # Tangential contact uses CPU dictionaries for accepted-step history and persistent wall
     # descriptors. Reject it before adapting state arrays so GPU runs cannot fail later in an
     # RHS kernel with an opaque host-container error.
