@@ -1,0 +1,2 @@
+julia,pointneighbors,cpu,cpus,threads,blas_threads,timers,horizon,saved_times
+1.11.9,0.6.9,Intel(R) Core(TM) Ultra 9 285,2,1,1,false,0.1,11

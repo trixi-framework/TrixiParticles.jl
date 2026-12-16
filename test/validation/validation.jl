@@ -200,4 +200,6 @@
         @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
     end
+
+    include("wall_validation_subset.jl")
 end
