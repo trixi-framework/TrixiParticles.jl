@@ -36,7 +36,7 @@
         GC.@preserve v dv begin
             vf = TP.wrap_v(v, fluid, semi)
             for (i, x) in enumerate(eachcol(fluid.initial_condition.coordinates))
-                vf[1:2, i] .= velocity(x)
+                vf[1:ndims(fluid), i] .= velocity(x)
             end
             TP.kick!(dv, v, u, ode.p, 0.0)
             df = TP.wrap_v(dv, fluid, semi)
@@ -275,5 +275,83 @@
         @test norm(original[3, :]) > 1e-4
         @test original ≈ reflected atol=1e-11
         @test shift ≈ reflected_shift
+    end
+
+    function oriented_channel(n, dim, solver, kind)
+        dx = 1 / n
+        ratio = dim == 2 ? 2.5 : 1.6
+        h = ratio * dx
+        period = dim == 2 ? 3.0 : 4.0
+        size = dim == 2 ? (period, 1.0) : (1.0, 1.0, period)
+        faces = dim == 2 ? (false, false, true, true) :
+                (false, false, true, true, false, false)
+        layers = ceil(Int, 2ratio)
+        tank = RectangularTank(dx, size, size, 1.0; faces, n_layers=layers)
+        c = inv(sqrt(2.0))
+        Q = if kind === :rotated
+            dim == 2 ? TP.SMatrix{2, 2}(c, c, -c, c) :
+            TP.SMatrix{3, 3}(1.0, 0.0, 0.0, 0.0, c, c, 0.0, -c, c)
+        else
+            one(TP.SMatrix{dim, dim, Float64})
+        end
+        p(x) = sum(cospi(4z) for z in (Q' * x)[1:2]) / 4
+        ic = InitialCondition(; coordinates=Q * tank.fluid.coordinates, pressure=p,
+                              density=x -> solver === :edac ? 1.0 : 1 + p(x)/100,
+                              particle_spacing=dx)
+        common = (; smoothing_kernel=WendlandC6Kernel{dim}(), smoothing_length=h,
+                  density_calculator=ContinuityDensity(),
+                  gradient_correction=GradientCorrection(),
+                  viscosity=ViscosityAdami(nu=0.01))
+        f = if solver === :edac
+            EntropicallyDampedSPHSystem(ic; sound_speed=10.0, alpha=0.0, common...)
+        else
+            eos = StateEquationCole(; sound_speed=10.0, reference_density=1.0, exponent=1)
+            WeaklyCompressibleSPHSystem(ic; state_equation=eos, common...)
+        end
+        boundary = InitialCondition(; coordinates=Q * tank.boundary.coordinates,
+                                    density=1.0,
+                                    particle_spacing=dx)
+        model = BoundaryModelDummyParticles(boundary; fluid_system=f,
+                                            gradient_correction=nothing)
+        opts = (; reflect_continuity=true, reflect_edac=solver === :edac)
+        slip = kind === :planar ? PlanarFreeSlip(; axis=2, lower=0, upper=1, opts...) :
+               FreeSlip(ParallelPlanes(Q[:, 2], 0, 1); opts...)
+        wall = WallBoundarySystem(boundary, model; free_slip=slip)
+        pad = layers * dx + 2h
+        if kind === :rotated
+            # The combined Cartesian translation is tangent to the channel.
+            # The other periodic copies are separated by a normal gap > pad.
+            @assert period / 2 > 1 + pad
+            side = period * c
+            box = PeriodicBox(min_corner=ntuple(_ -> 0.0, dim),
+                              max_corner=dim == 2 ? (side, side) : (1.0, side, side))
+        else
+            box = PeriodicBox(min_corner=dim == 2 ? (0.0, -pad) : (0.0, -pad, 0.0),
+                              max_corner=dim == 2 ? (period, 1 + pad) :
+                                         (1.0, 1 + pad, period))
+        end
+        semi = Semidiscretization(f, wall;
+                                  neighborhood_search=GridNeighborhoodSearch{dim}(periodic_box=box),
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1); reset_threads=false)
+        function field(x)
+            y = Q' * x
+            flow = vortex(y) + 0.2compression(y)
+            return Q * (dim == 2 ? flow : SVector(flow[1], flow[2], 0.0))
+        end
+        return Q, rates(ode, field)
+    end
+
+    @testset "Rotating a stationary channel rotates its RHS" begin
+        @test_throws ArgumentError ParallelPlanes((0.0, 0.0), 0, 1)
+        @test_throws ArgumentError ParallelPlanes((1.0, 0.0), 1, 0)
+        for (solver, dim, n) in ((:edac, 2, 32), (:wcsph, 2, 32), (:edac, 3, 12))
+            _, reference = oriented_channel(n, dim, solver, :planar)
+            _, aligned = oriented_channel(n, dim, solver, :aligned)
+            Q, rotated = oriented_channel(n, dim, solver, :rotated)
+            @test aligned ≈ reference atol=1e-10
+            @test Q' * rotated[1:dim, :] ≈ reference[1:dim, :] atol=1e-10
+            @test rotated[(dim + 1):end, :] ≈ reference[(dim + 1):end, :] atol=1e-10
+        end
     end
 end
