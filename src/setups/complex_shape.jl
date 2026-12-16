@@ -95,6 +95,8 @@ of the geometry.
                         boundary particles will be placed half particle spacing away from the surface.
 
 
+The returned `InitialCondition` keeps the sampled normals if the field supplies them.
+
 # Examples
 ```jldoctest; output = false, setup = :(particle_spacing = 0.03; boundary_thickness = 4 * particle_spacing; file = joinpath(pkgdir(TrixiParticles, "examples", "preprocessing", "data"), "circle.asc"))
 geometry = load_geometry(file)
@@ -137,8 +139,10 @@ function sample_boundary(signed_distance_field;
     keep_indices = (distance_to_boundary .< distances .<= max_signed_distance)
 
     boundary_coordinates = stack(positions[keep_indices])
+    normals = hasproperty(signed_distance_field, :normals) ?
+              stack(signed_distance_field.normals[keep_indices]) : nothing
     return InitialCondition(; coordinates=boundary_coordinates, density=boundary_density,
-                            particle_spacing)
+                            particle_spacing, normals)
 end
 
 function particle_grid(geometry, particle_spacing;
