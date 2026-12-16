@@ -301,4 +301,31 @@
             @test !isapprox(changed[3, :], before[3, :])
         end
     end
+
+    @testset "Reflected compression retains Sun pressure transport" begin
+        dx = 1 / 16
+        ic = RectangularShape(dx, (16, 16), (0.0, 0.0); density=1.0,
+                              pressure=x -> cospi(2x[2]))
+        ic.coordinates .+= 0.2dx .* (rand(Random.Xoshiro(5678), 2, 16^2) .- 0.5)
+        fluid = EntropicallyDampedSPHSystem(ic; sound_speed=10.0, alpha=0.0,
+                                            smoothing_kernel=WendlandC6Kernel{2}(),
+                                            smoothing_length=2dx,
+                                            density_calculator=ContinuityDensity(),
+                                            gradient_correction=GradientCorrection(),
+                                            shifting_technique=ConsistentShiftingSun2019())
+        function shift_case(reflect)
+            slip = planes(reflect_continuity=reflect, reflect_edac=reflect)
+            ode = channel_problem(fluid, slip)
+            ode.p.semi.update_callback_used[] = true
+            dv = rates(ode, _ -> SVector(0.0, 0.0))
+            return dv, copy(fluid.cache.delta_v)
+        end
+        # A nonuniform pressure field has transport along shifted trajectories
+        # even when physical velocity, compression, and diffusion vanish.
+        original, shift = shift_case(false)
+        reflected, reflected_shift = shift_case(true)
+        @test norm(original[3, :]) > 1e-4
+        @test original ≈ reflected atol=1e-11
+        @test shift ≈ reflected_shift
+    end
 end
