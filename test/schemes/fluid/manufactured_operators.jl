@@ -1,19 +1,21 @@
 @trixi_testset "Manufactured SPH operators" begin
+    using OrdinaryDiffEqLowStorageRK: RDPK3SpFSAL49
+
     TP = TrixiParticles
 
     # Uniform density and zero pressure isolate viscosity in the momentum rows.
     # With no shifting or diffusion the last row is the physical density rate.
     function periodic_problem(n, solver; gradient_correction=GradientCorrection(),
-                              perturb=false)
+                              perturb=false, h_over_dx=1.6, nu=0.01)
         dx = 1 / n
         patch = RectangularShape(dx, (n, n), (0.0, 0.0); density=1.0)
         if perturb
             rng = Random.Xoshiro(1234)
             patch.coordinates .+= (rand(rng, 2, n^2) .- 0.5) .* (0.2dx)
         end
-        common = (; smoothing_kernel=WendlandC6Kernel{2}(), smoothing_length=1.6dx,
+        common = (; smoothing_kernel=WendlandC6Kernel{2}(), smoothing_length=h_over_dx * dx,
                   density_calculator=ContinuityDensity(), gradient_correction,
-                  viscosity=ViscosityAdami(nu=0.01))
+                  viscosity=ViscosityAdami(; nu))
         if solver === :edac
             fluid = EntropicallyDampedSPHSystem(patch; sound_speed=10.0, alpha=0.0,
                                                 common...)
@@ -36,7 +38,7 @@
         GC.@preserve v dv begin
             vf = TP.wrap_v(v, fluid, semi)
             for (i, x) in enumerate(eachcol(fluid.initial_condition.coordinates))
-                vf[1:2, i] .= velocity(x)
+                vf[1:ndims(fluid), i] .= velocity(x)
             end
             TP.kick!(dv, v, u, ode.p, 0.0)
             df = TP.wrap_v(dv, fluid, semi)
@@ -327,5 +329,132 @@
         @test norm(original[3, :]) > 1e-4
         @test original ≈ reflected atol=1e-11
         @test shift ≈ reflected_shift
+    end
+
+    function oriented_channel(n, dim, solver, kind)
+        dx = 1 / n
+        ratio = dim == 2 ? 2.5 : 1.6
+        h = ratio * dx
+        period = dim == 2 ? 3.0 : 4.0
+        size = dim == 2 ? (period, 1.0) : (1.0, 1.0, period)
+        faces = dim == 2 ? (false, false, true, true) :
+                (false, false, true, true, false, false)
+        layers = ceil(Int, 2ratio)
+        tank = RectangularTank(dx, size, size, 1.0; faces, n_layers=layers)
+        c = inv(sqrt(2.0))
+        Q = if kind === :rotated
+            dim == 2 ? TP.SMatrix{2, 2}(c, c, -c, c) :
+            TP.SMatrix{3, 3}(1.0, 0.0, 0.0, 0.0, c, c, 0.0, -c, c)
+        else
+            one(TP.SMatrix{dim, dim, Float64})
+        end
+        p(x) = sum(cospi(4z) for z in (Q' * x)[1:2]) / 4
+        ic = InitialCondition(; coordinates=Q * tank.fluid.coordinates, pressure=p,
+                              density=x -> solver === :edac ? 1.0 : 1 + p(x)/100,
+                              particle_spacing=dx)
+        common = (; smoothing_kernel=WendlandC6Kernel{dim}(), smoothing_length=h,
+                  density_calculator=ContinuityDensity(),
+                  gradient_correction=GradientCorrection(),
+                  viscosity=ViscosityAdami(nu=0.01))
+        f = if solver === :edac
+            EntropicallyDampedSPHSystem(ic; sound_speed=10.0, alpha=0.0, common...)
+        else
+            eos = StateEquationCole(; sound_speed=10.0, reference_density=1.0, exponent=1)
+            WeaklyCompressibleSPHSystem(ic; state_equation=eos, common...)
+        end
+        boundary = InitialCondition(; coordinates=Q * tank.boundary.coordinates,
+                                    density=1.0,
+                                    particle_spacing=dx)
+        model = BoundaryModelDummyParticles(boundary; fluid_system=f,
+                                            gradient_correction=nothing)
+        opts = (; reflect_continuity=true, reflect_edac=solver === :edac)
+        slip = kind === :planar ? PlanarFreeSlip(; axis=2, lower=0, upper=1, opts...) :
+               FreeSlip(ParallelPlanes(Q[:, 2], 0, 1); opts...)
+        wall = WallBoundarySystem(boundary, model; free_slip=slip)
+        pad = layers * dx + 2h
+        if kind === :rotated
+            # The combined Cartesian translation is tangent to the channel.
+            # The other periodic copies are separated by a normal gap > pad.
+            @assert period / 2 > 1 + pad
+            side = period * c
+            box = PeriodicBox(min_corner=ntuple(_ -> 0.0, dim),
+                              max_corner=dim == 2 ? (side, side) : (1.0, side, side))
+        else
+            box = PeriodicBox(min_corner=dim == 2 ? (0.0, -pad) : (0.0, -pad, 0.0),
+                              max_corner=dim == 2 ? (period, 1 + pad) :
+                                         (1.0, 1 + pad, period))
+        end
+        semi = Semidiscretization(f, wall;
+                                  neighborhood_search=GridNeighborhoodSearch{dim}(periodic_box=box),
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1); reset_threads=false)
+        function field(x)
+            y = Q' * x
+            flow = vortex(y) + 0.2compression(y)
+            return Q * (dim == 2 ? flow : SVector(flow[1], flow[2], 0.0))
+        end
+        return Q, rates(ode, field)
+    end
+
+    @testset "Rotating a stationary channel rotates its RHS" begin
+        @test_throws ArgumentError ParallelPlanes((0.0, 0.0), 0, 1)
+        @test_throws ArgumentError ParallelPlanes((1.0, 0.0), 1, 0)
+        for (solver, dim, n) in ((:edac, 2, 32), (:wcsph, 2, 32), (:edac, 3, 12))
+            _, reference = oriented_channel(n, dim, solver, :planar)
+            _, aligned = oriented_channel(n, dim, solver, :aligned)
+            Q, rotated = oriented_channel(n, dim, solver, :rotated)
+            @test aligned ≈ reference atol=1e-10
+            @test Q' * rotated[1:dim, :] ≈ reference[1:dim, :] atol=1e-10
+            @test rotated[(dim + 1):end, :] ≈ reference[(dim + 1):end, :] atol=1e-10
+        end
+    end
+
+    @testset "Planar no-slip drag and decay" begin
+        g = ParallelPlanes((0.0, 1.0), 0, 1)
+        profile(x) = SVector(sinpi(x[2]), 0.0)
+        nu, c, t_end = 0.1, 10.0, 0.25
+        for solver in (:edac, :wcsph)
+            errors = map((16, 32, 64)) do n
+                fluid = only(periodic_problem(n, solver; h_over_dx=2.5, nu).p.semi.systems)
+                slip = NoSlip(g; reflect_continuity=true, reflect_edac=solver === :edac)
+                setup = channel_problem(fluid, slip)
+                rhs = rates(setup, profile)
+                initial_drag = -sum(fluid.mass .* rhs[1, :]) / (2nu * pi)
+                @test 0.98 < initial_drag < 1.01
+                @test maximum(abs, rhs[2, :]) < 1e-12
+                # Extend the channel's already initialized particle state to
+                # the common analytical comparison time.
+                ode = remake(setup; tspan=(0.0, t_end))
+                h = TP.initial_smoothing_length(fluid)
+                cap = min(h / (4(c + 1)), h^2 / (8nu))
+                sol = solve(ode, RDPK3SpFSAL49(); dtmax=cap, abstol=1e-9, reltol=1e-6,
+                            save_everystep=false, callback=UpdateCallback())
+                @test TP.SciMLBase.successful_retcode(sol)
+                @test last(sol.t) ≈ t_end
+                v, u = last(sol.u).x
+                return GC.@preserve v u begin
+                    vf = TP.wrap_v(v, fluid, ode.p.semi)
+                    y = TP.wrap_u(u, fluid, ode.p.semi)[2, :]
+                    ref = exp(-nu * pi^2 * t_end) .* sinpi.(y)
+                    norm(vf[1, :] - ref) / norm(ref)
+                end
+            end
+            @test all(1.7 .< log2.(errors[1:2] ./ errors[2:3]) .< 2.3)
+        end
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        no_drag = rates(channel_problem(fluid, nothing), profile)
+        @test abs(sum(fluid.mass .* no_drag[1, :])) < 1e-12
+    end
+
+    @testset "Prescribed sliding wall uses velocity at the surface" begin
+        # A linear Couette field has zero viscous acceleration, but only if
+        # different wall velocities are evaluated on the correct two planes.
+        g = ParallelPlanes((0.0, 1.0), 0, 1)
+        fluid = only(periodic_problem(16, :edac).p.semi.systems)
+        slip = NoSlip(g; wall_velocity=x -> SVector(x[2], 0.0),
+                      reflect_continuity=true, reflect_edac=true)
+        field(x) = SVector(x[2], 0.0)
+        wall_rhs = rates(channel_problem(fluid, slip), field)
+        @test maximum(abs, wall_rhs) < 1e-12
     end
 end

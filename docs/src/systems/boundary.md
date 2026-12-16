@@ -114,8 +114,47 @@ current real and reflected positions rather than the stationary dummies.
 Adami pressure extrapolation in the momentum force, scalar diffusion and Sun
 transport continue to use their existing stencils.
 
+#### Oblique stationary channels
+
+For two parallel planes with an arbitrary orientation, supply a normal and
+the two physical plane coordinates measured along the normalized normal:
+
+```julia
+geometry = ParallelPlanes((-1.0, 1.0), 0.0, 1.0)
+slip = FreeSlip(geometry; reflect_continuity=true, reflect_edac=true)
+wall = WallBoundarySystem(boundary, model; free_slip=slip)
+```
+
+Use the Adami model from the planar example, and omit `reflect_edac` for WCSPH.
+Supply both faces in `boundary` and use the same coordinate system for the
+fluid and wall. If using a periodic neighbor search, copies that interact
+must be translated tangentially; leave normal padding for the dummy layers
+and the kernel support between noninteracting copies. This option supports
+stationary parallel planes on CPU backends.
+
+#### Prescribed planar no slip
+
+Choose `NoSlip(geometry)` for zero wall velocity, or supply a tangential
+surface velocity as a function of its position. For example, with
+`ParallelPlanes((0.0, 1.0), 0.0, 1.0)`, the following slides the upper wall
+and holds the lower wall at rest:
+
+```julia
+geometry = ParallelPlanes((0.0, 1.0), 0.0, 1.0)
+slip = NoSlip(geometry; wall_velocity=x -> SVector(x[2] > 0.5 ? 1.0 : 0.0, 0.0))
+wall = WallBoundarySystem(boundary, model; free_slip=slip)
+```
+
+The viscous images use the prescribed value on the physical plane. Keep
+Adami viscosity on the fluid and `viscosity=nothing` on the dummy model.
+Use the existing prescribed-motion model when the physical planes themselves
+move; `NoSlip` here is a fixed channel with prescribed tangential velocity.
+
 ```@docs
     PlanarFreeSlip
+    FreeSlip
+    ParallelPlanes
+    NoSlip
 ```
 
 
