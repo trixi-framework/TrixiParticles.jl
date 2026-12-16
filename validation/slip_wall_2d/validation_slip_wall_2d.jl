@@ -13,9 +13,13 @@ wall_gradients = (:inherit,)
 wall_depth = 1
 h_over_dx = 2.5
 reflect_viscosity = false
-dynamic_mass = false
 reflect_continuity = false
 reflect_edac = false
+reflect_diffusion = false
+limit_normal_shift = false
+dynamic_mass = false
+reflect_summation = false
+pressure_order = 0
 nu = 0.01
 sound_speed = 10.0
 t_end = 0.1
@@ -40,7 +44,10 @@ for n in resolutions, solver in solvers, density_mode in density_modes,
     history = SlipWallVortex.run_case(n, solver, density_mode, gradient,
                                       nu, sound_speed, t_end, n_intervals; wall_gradient,
                                       wall_depth, h_over_dx, reflect_viscosity,
-                                      dynamic_mass, reflect_continuity, reflect_edac)
+                                      dynamic_mass, reflect_continuity, reflect_edac,
+                                      reflect_diffusion, limit_normal_shift,
+                                      reflect_summation,
+                                      pressure_order)
     suffix = wall_choice === :inherit ? "" : "_wall_$(wall_choice)"
     history_file = "history_$(n)_$(solver)_$(density_mode)_$(gradient)$(suffix).csv"
     CSV.write(joinpath(output_directory, history_file), history)
