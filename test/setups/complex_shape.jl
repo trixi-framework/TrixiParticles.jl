@@ -2,6 +2,23 @@
     data_dir = pkgdir(TrixiParticles, "examples", "preprocessing", "data")
     validation_dir = pkgdir(TrixiParticles, "test", "preprocessing", "data")
 
+    @testset "Sampled boundary retains SDF normals" begin
+        geometry = load_geometry(joinpath(data_dir, "circle.asc"))
+        sdf = SignedDistanceField(geometry, 0.1; max_signed_distance=0.2,
+                                  use_for_boundary_packing=true)
+        boundary = sample_boundary(sdf; boundary_density=1.0, boundary_thickness=0.2)
+        keep = 0 .< sdf.distances .<= sdf.max_signed_distance
+        @test any(keep) && any(.!keep)
+        @test boundary.coordinates == stack(sdf.positions[keep])
+        @test boundary.normals == stack(sdf.normals[keep])
+
+        # Preserve compatibility with structurally equivalent input without normals.
+        bare = (; sdf.positions, sdf.distances, sdf.particle_spacing,
+                sdf.max_signed_distance, sdf.boundary_packing)
+        @test isnothing(sample_boundary(bare; boundary_density=1.0,
+                                        boundary_thickness=0.2).normals)
+    end
+
     @testset verbose=true "2D" begin
         @testset verbose=true "Shifted Rectangle" begin
             algorithms = [
