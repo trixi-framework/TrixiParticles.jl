@@ -96,8 +96,10 @@ end
 
 # Resize the systems, their ranges in `v_ode` and `u_ode` and the neighborhood searches,
 # but not `v_ode` and `u_ode` themselves.
-# The recreated neighborhood searches still have to be initialized.
-function resize_systems_without_ode!(semi, n_particles, resized)
+# The recreated neighborhood searches still have to be initialized. They are moved to
+# `nhs_backend`, which must be the backend on which the systems are stored.
+function resize_systems_without_ode!(semi, n_particles, resized;
+                                     nhs_backend=semi.parallelization_backend)
     (; systems) = semi
 
     for i in eachindex(systems)
@@ -110,7 +112,8 @@ function resize_systems_without_ode!(semi, n_particles, resized)
     copyto!(semi.ranges_v, ranges_v)
     copyto!(semi.ranges_u, ranges_u)
 
-    resize_neighborhood_searches!(semi.neighborhood_search_handler, semi, resized)
+    resize_neighborhood_searches!(semi.neighborhood_search_handler, semi, resized,
+                                  nhs_backend)
 
     return semi
 end
@@ -130,7 +133,10 @@ function resize_systems_for_restart!(semi, restart_with)
     resized = systems_to_resize(semi, n_particles)
     any(resized) || return semi
 
-    return resize_systems_without_ode!(semi, n_particles, resized)
+    # `semidiscretize` initializes the neighborhood searches on the CPU and only then moves
+    # them to the GPU together with the systems, so they have to stay on the CPU here.
+    return resize_systems_without_ode!(semi, n_particles, resized;
+                                       nhs_backend=PolyesterBackend())
 end
 
 restart_capacity(system, restart_file) = nparticles(system)
@@ -251,9 +257,10 @@ end
 # Recreate all neighborhood searches whose neighbor system was resized, so that they can
 # hold the new number of particles. The TLSPH self-interaction search is stored in the
 # system and is never resized.
-function resize_neighborhood_searches!(handler::PairsNHSHandler, semi, resized)
+function resize_neighborhood_searches!(handler::PairsNHSHandler, semi, resized,
+                                       parallelization_backend)
     (; neighborhood_searches) = handler
-    (; systems, parallelization_backend) = semi
+    (; systems) = semi
 
     for neighbor_index in eachindex(systems)
         resized[neighbor_index] || continue
@@ -270,9 +277,10 @@ function resize_neighborhood_searches!(handler::PairsNHSHandler, semi, resized)
     return handler
 end
 
-function resize_neighborhood_searches!(handler::SharedNHSHandler, semi, resized)
+function resize_neighborhood_searches!(handler::SharedNHSHandler, semi, resized,
+                                       parallelization_backend)
     (; neighborhood_searches) = handler
-    (; systems, parallelization_backend) = semi
+    (; systems) = semi
 
     for neighbor_index in eachindex(systems)
         resized[neighbor_index] || continue
