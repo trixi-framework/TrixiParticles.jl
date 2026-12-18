@@ -76,17 +76,24 @@ end
 # Loop over all particles in `points` and call `f(particle, neighbors)`, where `neighbors`
 # can be passed to `mapreduce_neighbor(f, op, neighbors; init)` to loop over all neighbors
 # of `particle` within the search radius.
+# With `simd=Val(true)`, the neighbor loop might be SIMD-vectorized on CPUs.
+# Then, the function passed to `mapreduce_neighbor` is called with the values of several
+# neighbors at once (`PointNeighbors.SIMDReal`), so it must be generic over `Real` and must
+# not contain branches. It is also evaluated for particles that are not neighbors, so it
+# must not have side effects (see `PointNeighbors.foreach_point`).
+# Therefore, the default is no SIMD unless manually activated for specific loops.
 @inline function foreach_point(f, system_coords, neighbor_coords, neighborhood_search,
-                               backend; points)
+                               backend; points, simd=Val(false))
     PointNeighbors.foreach_point(f, system_coords, neighbor_coords, neighborhood_search;
-                                 points, parallelization_backend=backend)
+                                 points, parallelization_backend=backend, simd)
 end
 
 @inline function foreach_point(f, system_coords, neighbor_coords, neighborhood_search,
-                               backend::KernelAbstractions.GPU; points)
+                               backend::KernelAbstractions.GPU; points, simd=Val(false))
     # On GPUs, remove all bounds checks for maximum performance.
     # Note that this is not safe if the neighborhood search was not initialized correctly.
     # For example, this is unsafe when benchmarking `interact!` with the wrong NHS.
+    # SIMD vectorization is only used on CPUs.
     PointNeighbors.foreach_point_unsafe(f, system_coords, neighbor_coords,
                                         neighborhood_search;
                                         points, parallelization_backend=backend)
