@@ -507,7 +507,6 @@ function update_nhs!(semi, u_ode)
             eachindex_y = each_active_particle(neighbor)
             if eachindex_y != axes(neighbor_coords, 2) &&
                !PointNeighbors.supports_inactive_points(neighborhood_search)
-
                 if PointNeighbors.supports_infinite_domain(neighborhood_search)
                     # If the neighborhood search supports an infinite domain,
                     # we can update it for inactive points as well, which will not interfere
