@@ -125,14 +125,7 @@ function Semidiscretization(systems::Union{AbstractSystem, Nothing}...;
     # Other checks might be added here later.
     check_configuration(systems, neighborhood_search)
 
-    sizes_u = [u_nvariables(system) * n_integrated_particles(system)
-               for system in systems]
-    ranges_u = Tuple((sum(sizes_u[1:(i - 1)]) + 1):sum(sizes_u[1:i])
-                     for i in eachindex(sizes_u))
-    sizes_v = [v_nvariables(system) * n_integrated_particles(system)
-               for system in systems]
-    ranges_v = Tuple((sum(sizes_v[1:(i - 1)]) + 1):sum(sizes_v[1:i])
-                     for i in eachindex(sizes_v))
+    ranges_u, ranges_v = ranges_uv(systems)
 
     neighborhood_search_handler = create_neighborhood_search_handler(neighborhood_search_handler,
                                                                      neighborhood_search,
@@ -148,10 +141,43 @@ function Semidiscretization(systems::Union{AbstractSystem, Nothing}...;
     # with this set to false.
     integrate_tlsph = Ref(true)
 
-    return Semidiscretization(systems, ranges_u, ranges_v, neighborhood_search_handler,
+    semi = Semidiscretization(systems, ranges_u, ranges_v, neighborhood_search_handler,
                               interaction_matrix,
                               parallelization_backend, update_callback_used,
                               integrate_tlsph)
+
+    # This needs the neighborhood searches, so it cannot be done in `check_configuration`
+    check_refinement_search_radii(semi)
+
+    return semi
+end
+
+# Number of entries of each system in `u_ode` and `v_ode`. Returns `(sizes_u, sizes_v)`.
+function sizes_uv(systems)
+    sizes_u = [u_nvariables(system) * n_integrated_particles(system)
+               for system in systems]
+    sizes_v = [v_nvariables(system) * n_integrated_particles(system)
+               for system in systems]
+
+    return sizes_u, sizes_v
+end
+
+# Index range of each system in `u_ode` and `v_ode`. Returns `(ranges_u, ranges_v)`.
+# A system without integrated particles gets an empty range, e.g. `7:6`.
+# The ranges are vectors and not tuples because particle refinement changes the number of
+# particles and then updates the ranges in place (`resize_systems!`). The copies of `semi`
+# made with `@set` (e.g. in `semidiscretize`) share these vectors, so they see the update.
+function ranges_uv(systems)
+    sizes_u, sizes_v = sizes_uv(systems)
+
+    return consecutive_ranges(sizes_u), consecutive_ranges(sizes_v)
+end
+
+# Consecutive ranges with the given lengths, starting at 1
+function consecutive_ranges(sizes)
+    stops = cumsum(sizes)
+
+    return [(stop - size + 1):stop for (size, stop) in zip(sizes, stops)]
 end
 
 function create_interaction_matrix(::Nothing, systems)
@@ -270,6 +296,13 @@ Create an `ODEProblem` from the semidiscretization with the specified `tspan`.
     with the timestamp read from the VTK files. If the provided `tspan[1]` does not match the
     restart time, it is adjusted and an info message is logged. Timestamps in multiple files
     must match.
+    Systems with [`ParticleRefinement`](@ref) can be restarted from files written by a
+    simulation with particle refinement, which contain the masses, smoothing lengths and
+    target spacings of the particles. Such a system is resized when the files contain more
+    particles than it can hold, and the [`ParticleRefinementCallback`](@ref) skips its
+    startup rounds, since the particles are already graded.
+    Callbacks that count time steps, such as the `ParticleRefinementCallback` with
+    `interval`, start counting again at the restart.
 
 # Returns
 A `DynamicalODEProblem` (see [the OrdinaryDiffEq.jl docs](https://docs.sciml.ai/DiffEqDocs/stable/types/dynamical_types/))
@@ -324,6 +357,12 @@ function semidiscretize(semi, tspan; reset_threads=true, restart_with=nothing)
     if reset_threads
         Polyester.reset_threads!()
     end
+
+    # Check the restart files before they are read.
+    # Systems with particle refinement can have more particles in the restart files
+    # than they were created with, so they are resized before the allocation.
+    check_restart_files(semi, restart_with)
+    resize_systems_for_restart!(semi, restart_with)
 
     sizes_u = (u_nvariables(system) * n_integrated_particles(system) for system in systems)
     sizes_v = (v_nvariables(system) * n_integrated_particles(system) for system in systems)
@@ -401,6 +440,9 @@ function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Nothing)
     foreach_system_wrapped(semi, v0_ode, u0_ode) do system, v0_system, u0_system
         write_u0!(u0_system, system)
         write_v0!(v0_system, system)
+
+        # The initial condition is graded by the startup of the refinement callback
+        set_needs_refinement_startup!(system, true)
     end
 end
 
@@ -440,6 +482,12 @@ function restart_with!(semi, sol; reset_threads=true)
     # https://github.com/JuliaSIMD/Polyester.jl/issues/30
     if reset_threads
         Polyester.reset_threads!()
+    end
+
+    if any(system -> !isnothing(get_refinement(system)), semi.systems)
+        throw(ArgumentError("`restart_with!` is not supported with particle refinement. " *
+                            "Restart from the VTK files of the simulation with " *
+                            "`semidiscretize(semi, tspan; restart_with)` instead."))
     end
 
     initialize_neighborhood_searches!(semi)

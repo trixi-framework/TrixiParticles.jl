@@ -14,8 +14,6 @@ function interact!(dv, v_particle_system, u_particle_system,
                    neighbor_system::Union{AbstractFluidSystem,
                                           OpenBoundarySystem{<:BoundaryModelDynamicalPressureZhang}},
                    semi)
-    (; boundary_model) = particle_system
-
     system_coords = current_coordinates(u_particle_system, particle_system)
     neighbor_coords = current_coordinates(u_neighbor_system, neighbor_system)
 
@@ -29,10 +27,9 @@ function interact!(dv, v_particle_system, u_particle_system,
         # Note that `return` only exits the closure, i.e., skips the current neighbor.
         skip_zero_distance(particle_system) && distance < almostzero(h) && return
 
-        # Now that we know that `distance` is not zero, we can safely call the unsafe
-        # version of the kernel gradient to avoid redundant zero checks.
-        grad_kernel = smoothing_kernel_grad_unsafe(particle_system, pos_diff,
-                                                   distance, particle)
+        grad_kernel = @inbounds symmetric_kernel_grad(particle_system, neighbor_system,
+                                                      pos_diff, distance, particle,
+                                                      neighbor)
 
         m_b = hydrodynamic_mass(neighbor_system, neighbor)
 

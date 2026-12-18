@@ -1013,3 +1013,92 @@ end
         @test isapprox(result_full.pressure, result_restart.pressure, rtol=5.0f-4)
     end
 end
+
+# The system has to be resized for the restart file, which happens on the CPU before
+# `semidiscretize` moves the systems and the neighborhood searches to the GPU
+@testset verbose=true "Restart with Particle Refinement" begin
+    particle_spacing = 0.1f0
+    min_spacing = particle_spacing / 2
+    reference_density = 1000.0f0
+    smoothing_length = 1.2f0 * particle_spacing
+    buffer_size = 20
+
+    fluid = RectangularShape(particle_spacing, (10, 10), (0.0f0, 0.0f0);
+                             density=reference_density, coordinates_eltype=Float32)
+
+    # Refine the left half of the fluid
+    criterion = SolutionRefinementCriterion((system, particle, v,
+                                             u) -> u[1, particle] <
+                                                   0.5f0 ? 0.05f0 :
+                                                   0.1f0)
+    refinement = ParticleRefinement(; spacing_ratio=1.2f0, min_spacing,
+                                    max_spacing=particle_spacing, reference_density,
+                                    refinement_criteria=criterion)
+
+    cell_list = FullGridCellList(; min_corner=(-1.0f0, -1.0f0), max_corner=(2.0f0, 2.0f0))
+    neighborhood_search = GridNeighborhoodSearch{2}(; cell_list,
+                                                    update_strategy=ParallelUpdate())
+
+    # Create a new system for every simulation, as in a new Julia session
+    function create_ode(; kwargs...)
+        fluid_system = EntropicallyDampedSPHSystem(fluid;
+                                                   smoothing_kernel=WendlandC2Kernel{2}(),
+                                                   smoothing_length, sound_speed=10.0f0,
+                                                   density_calculator=SummationDensity(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size)
+        semi = Semidiscretization(fluid_system; neighborhood_search,
+                                  parallelization_backend=Main.parallelization_backend)
+
+        return semidiscretize(semi, (0.0f0, 1.0f0); kwargs...)
+    end
+
+    function create_integrator(ode)
+        return init(ode, CarpenterKennedy2N54(williamson_condition=false), dt=1.0f-4,
+                    save_everystep=false, callback=ParticleRefinementCallback())
+    end
+
+    # The data of the active particles on the CPU, in the order in which they are written
+    function active_data(integrator)
+        v_ode, u_ode, system,
+        semi = TrixiParticles.transfer2cpu(integrator.u.x...,
+                                           integrator.p.semi.systems[1],
+                                           integrator.p.semi)
+        particles = collect(TrixiParticles.each_active_particle(system))
+
+        return (; u=Array(TrixiParticles.wrap_u(u_ode, system, semi))[:, particles],
+                v=Array(TrixiParticles.wrap_v(v_ode, system, semi))[:, particles],
+                mass=system.mass[particles],
+                smoothing_length=system.smoothing_length[particles],
+                target_spacing=system.cache.target_spacing[particles])
+    end
+
+    integrator = create_integrator(create_ode())
+    for _ in 1:3
+        step!(integrator)
+    end
+
+    output_directory = mktempdir()
+    trixi2vtk(integrator.u, integrator.p.semi, integrator.t; output_directory,
+              overwrite=false)
+    data_written = active_data(integrator)
+    n_active = length(data_written.mass)
+
+    # A new system cannot hold the particles of the restart file without being resized
+    @test n_active > nparticles(fluid) + buffer_size
+
+    ode_restart = create_ode(restart_with=joinpath(output_directory, "fluid_1.vtu"))
+    integrator_restart = create_integrator(ode_restart)
+    fluid_restart = integrator_restart.p.semi.systems[1]
+    backend = TrixiParticles.KernelAbstractions.get_backend(fluid_restart.mass)
+
+    @test backend == Main.parallelization_backend
+    @test nparticles(fluid_restart) == n_active + buffer_size
+    @test active_data(integrator_restart) == data_written
+
+    for _ in 1:3
+        step!(integrator_restart)
+    end
+    @test integrator_restart.t > integrator.t
+    @test all(isfinite, active_data(integrator_restart).v)
+end
