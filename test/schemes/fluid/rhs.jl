@@ -1140,8 +1140,9 @@
 
             min_corner = minimum(tank.boundary.coordinates, dims=2) .- particle_spacing
             max_corner = maximum(tank.boundary.coordinates, dims=2) .+ particle_spacing
-            dv, semi = rhs(SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner),
-                           nothing)
+            dv,
+            semi = rhs(SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner),
+                       nothing)
 
             # Make sure that the SIMD-vectorized loop is used.
             # With sorting, `semidiscretize` copies the systems
@@ -1212,8 +1213,9 @@
             max_corner = maximum(tank.boundary.coordinates, dims=2) .+ particle_spacing
             cell_list = FullGridCellList(; min_corner, max_corner)
             dv_expected, _ = rhs(GridNeighborhoodSearch{3}(; cell_list), SharedNHSHandler)
-            dv, semi = rhs(SortingGridNeighborhoodSearch{3}(; min_corner, max_corner),
-                           nothing)
+            dv,
+            semi = rhs(SortingGridNeighborhoodSearch{3}(; min_corner, max_corner),
+                       nothing)
 
             # Make sure that the SIMD-vectorized loop is used
             nhs = TrixiParticles.get_neighborhood_search(semi.systems[1], semi.systems[1],

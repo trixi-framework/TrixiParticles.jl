@@ -107,7 +107,7 @@ end
                                neighbor::PointNeighbors.SIMDIndex)
     @boundscheck checkbounds(A, i, neighbor)
     return PointNeighbors.unsafe_gather_simdreal(pointer(A) + sizeof(eltype(A)) * (i - 1),
-                                              Int(stride(A, 2)), neighbor)
+                                                 Int(stride(A, 2)), neighbor)
 end
 
 # Rows of the wrapped integration arrays, like the density `view(v, size(v, 1), :)`

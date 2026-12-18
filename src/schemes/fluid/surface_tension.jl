@@ -161,7 +161,7 @@ end
     C_attractive = (support_radius - distance)^3 * distance^3
     # Repulsive force for `distance <= 0.5 * support_radius`.
     C_repulsive = 2 * (support_radius - distance)^3 * distance^3 - support_radius^6 / 64.0
-    
+
     C = ifelse(distance > 0.5 * support_radius, C_attractive, C_repulsive)
     C *= 32.0 / (pi * support_radius^9)
 
