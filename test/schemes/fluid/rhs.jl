@@ -511,14 +511,13 @@
                                 # change the sign of the corrected gradient in this fixture.
                                 # These corrected kernels are not symmetric.
                                 pos_diff = SVector(1.5, 0.0)
-                                grad_kernel = TrixiParticles.smoothing_kernel_grad_unsafe(fluid,
-                                                                                          pos_diff,
-                                                                                          1.5,
-                                                                                          1)
-                                grad_kernel_fluid = TrixiParticles.smoothing_kernel_grad_unsafe(fluid,
-                                                                                                -pos_diff,
-                                                                                                1.5,
-                                                                                                1)
+                                grad_kernel = TrixiParticles.smoothing_kernel_grad(fluid,
+                                                                                   pos_diff,
+                                                                                   1.5, 1)
+                                grad_kernel_fluid = TrixiParticles.smoothing_kernel_grad(fluid,
+                                                                                         -pos_diff,
+                                                                                         1.5,
+                                                                                         1)
                                 @test !isapprox(grad_kernel_fluid, -grad_kernel)
                             end
 
@@ -839,14 +838,14 @@
         end
 
         # Check the pressure forces when a fluid particle and a structure particle are
-        # at the same position (coincident particles), or less than `almostzero(h)` apart.
+        # at the same position (coincident particles).
         #
-        # The uncorrected kernel gradient is treated as zero at these distances, which
+        # The uncorrected kernel gradient is exactly zero at zero distance, which
         # includes the gradient of the boundary model of the structure. With
         # `KernelCorrection`, the fluid gradient can still be nonzero. Prescribe fluid
         # correction data with a nonzero gradient at zero distance. The fluid and structure
         # must then experience equal and opposite forces. For the other configurations
-        # tested here, pairs at the same position are skipped and both forces must be zero.
+        # tested here, both forces must be zero.
         #
         # For rigid bodies, use `ContinuityDensity` and also check that the boundary-density
         # derivative, which uses the uncorrected gradient of the boundary model, vanishes.
@@ -859,18 +858,16 @@
             dw_gamma = SVector(-0.5, -0.5)
             # Kernel-corrected fluid gradient `(∇W - W γ) / c` at zero distance
             fluid_gradient = -kernel_zero * dw_gamma / coefficient
-            near_zero_configurations = (("WCSPH", KernelCorrection()),
-                                        ("WCSPH", GradientCorrection()),
-                                        ("WCSPH", BlendedGradientCorrection(0.3)),
-                                        ("WCSPH", nothing),
-                                        ("EDAC", nothing),
-                                        ("EDAC with average pressure reduction", nothing))
-            almostzero = TrixiParticles.almostzero(smoothing_length)
-            distances = (0.0, almostzero / 2)
+            coincident_configurations = (("WCSPH", KernelCorrection()),
+                                         ("WCSPH", GradientCorrection()),
+                                         ("WCSPH", BlendedGradientCorrection(0.3)),
+                                         ("WCSPH", nothing),
+                                         ("EDAC", nothing),
+                                         ("EDAC with average pressure reduction", nothing))
 
-            for (structure_type, (scheme, correction), distance) in
-                Iterators.product(structure_types, near_zero_configurations, distances)
-                fluid_coordinates = reshape([1.5 + distance, 0.0], 2, 1)
+            for (structure_type, (scheme, correction)) in
+                Iterators.product(structure_types, coincident_configurations)
+                fluid_coordinates = reshape([1.5, 0.0], 2, 1)
                 fluid_system = create_fluid_system(scheme, velocity, density, nothing;
                                                    correction,
                                                    coordinates=fluid_coordinates)
@@ -935,6 +932,114 @@
                 # The shifting terms must not be applied to the structure.
                 @test force_structure_shifting == force_structure
             end
+        end
+    end
+
+    # Pairs of particles at zero distance (including each particle with itself)
+    # are not skipped in the neighbor loops. Check that the RHS doesn't produce NaN here.
+    @testset verbose=true "Zero Distances" begin
+        smoothing_kernel = SchoenbergCubicSplineKernel{2}()
+        smoothing_length = 1.0
+        fluid_density = 1000.0
+        state_equation = StateEquationCole(; sound_speed=10.0,
+                                           reference_density=fluid_density, exponent=1)
+
+        function fluid_system(coordinates, velocity; smoothing_length=smoothing_length,
+                              viscosity=nothing, density_diffusion=nothing,
+                              correction=nothing)
+            n = size(coordinates, 2)
+            ic = InitialCondition(; coordinates, velocity, mass=fill(fluid_density, n),
+                                  density=fill(fluid_density, n))
+            return WeaklyCompressibleSPHSystem(ic; smoothing_kernel, smoothing_length,
+                                               state_equation, viscosity,
+                                               density_diffusion, correction,
+                                               density_calculator=ContinuityDensity())
+        end
+
+        function rhs(systems...; interaction_matrix=nothing)
+            semi = Semidiscretization(systems...; interaction_matrix,
+                                      parallelization_backend=SerialBackend())
+            ode = semidiscretize(semi, (0.0, 0.01))
+            v_ode, u_ode = ode.u0.x
+            dv_ode = zero(v_ode)
+            TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
+
+            return dv_ode
+        end
+
+        viscosities = (ArtificialViscosityMonaghan(alpha=0.02, beta=0.0),
+                       ViscosityMorris(nu=1e-3),
+                       ViscosityAdami(nu=1e-3),
+                       ViscosityAdamiSGS(nu=1e-3),
+                       ViscosityMorrisSGS(nu=1e-3),
+                       ViscosityCarreauYasuda(nu0=1e-3, nu_inf=1e-4, lambda=1.0, a=2.0,
+                                              n=0.5))
+
+        @testset "Viscosity `$(nameof(typeof(viscosity)))`" for viscosity in viscosities
+            # A single particle only interacts with itself, so the RHS must be zero.
+            dv = rhs(fluid_system(zeros(2, 1), [1.0; 0.5;;]; viscosity))
+            @test iszero(dv)
+
+            # Two particles at the same position with different velocities.
+            # The kernel gradient is zero, so the RHS must be zero.
+            dv = rhs(fluid_system(zeros(2, 2), [1.0 -1.0; 0.5 0.0]; viscosity))
+            @test iszero(dv)
+
+            # Two particles with the same velocity (e.g., a fluid at rest).
+            # The relative velocity is zero, so the RHS must be zero.
+            dv = rhs(fluid_system([0.0 0.5; 0.0 0.0], [1.0 1.0; 0.5 0.5]; viscosity))
+            @test iszero(dv)
+        end
+
+        density_diffusions = (DensityDiffusionMolteniColagrossi(delta=0.1),
+                              DensityDiffusionFerrari())
+        # Note that `ShepardKernelCorrection` requires `SummationDensity`.
+        corrections = (nothing, KernelCorrection(),
+                       GradientCorrection(), BlendedGradientCorrection(0.3),
+                       MixedKernelGradientCorrection())
+
+        @testset "`$(nameof(typeof(density_diffusion)))`, `$(nameof(typeof(correction)))`" for density_diffusion in
+                                                                                               density_diffusions,
+                                                                                               correction in
+                                                                                               corrections
+
+            # The first two particles are at the same position. The other particles
+            # make sure that the correction matrices are not singular.
+            coordinates = [0.0 0.0 0.5 0.0 0.4
+                           0.0 0.0 0.0 0.5 0.4]
+            velocity = [1.0 -1.0 0.0 0.2 0.1
+                        0.5 0.0 0.3 0.0 -0.2]
+            viscosity = ViscosityAdami(nu=1e-3)
+            dv = rhs(fluid_system(coordinates, velocity; viscosity, density_diffusion,
+                                  correction))
+            @test all(isfinite, dv)
+        end
+
+        @testset "Fluid at the Position of a `BoundaryModelMonaghanKajtar` Particle" begin
+            fluid = fluid_system(zeros(2, 1), [1.0; 0.5;;])
+            boundary_model = BoundaryModelMonaghanKajtar(10.0, 1.0, 1.0, [fluid_density])
+            boundary = WallBoundarySystem(InitialCondition(; coordinates=zeros(2, 1),
+                                                           density=fluid_density,
+                                                           mass=fluid_density),
+                                          boundary_model)
+
+            @test iszero(rhs(fluid, boundary))
+        end
+
+        @testset "`KernelCorrection` Gradient Outside of the Compact Support" begin
+            # The system with the smaller compact support doesn't interact with itself
+            # and has no neighbors within its compact support, so its correction values
+            # are `0 / 0`. The system with the larger compact support still queries the
+            # corrected gradient of the other system in the asymmetric pressure
+            # acceleration, which must be exactly zero outside of the compact support.
+            fluid_large = fluid_system(zeros(2, 1), [1.0; 0.5;;])
+            fluid_small = fluid_system([0.5; 0.0;;], [0.0; 0.0;;], smoothing_length=0.1,
+                                       correction=KernelCorrection())
+            interaction_matrix = trues(2, 2)
+            interaction_matrix[2, 2] = false
+
+            dv = rhs(fluid_large, fluid_small; interaction_matrix)
+            @test all(isfinite, dv)
         end
     end
 end
