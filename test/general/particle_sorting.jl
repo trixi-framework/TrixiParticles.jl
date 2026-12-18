@@ -165,7 +165,7 @@ using OrdinaryDiffEqLowStorageRK
             fluid_system = ode.p.semi.systems[1]
             n_active = length(TrixiParticles.each_active_particle(fluid_system))
             du = TrixiParticles.wrap_u_raw(du_ode, fluid_system,
-                                                 ode.p.semi)
+                                           ode.p.semi)
             du_reference = TrixiParticles.wrap_u(du_ode_reference,
                                                  ode_reference.p.semi.systems[1],
                                                  ode_reference.p.semi)
@@ -196,8 +196,10 @@ using OrdinaryDiffEqLowStorageRK
 
             v = TrixiParticles.wrap_v_raw(v_ode, fluid_system, semi_sorted)
             u = TrixiParticles.wrap_u_raw(u_ode, fluid_system, semi_sorted)
-            v_reference = TrixiParticles.wrap_v(v_ode_reference, fluid_reference, semi_reference)
-            u_reference = TrixiParticles.wrap_u(u_ode_reference, fluid_reference, semi_reference)
+            v_reference = TrixiParticles.wrap_v(v_ode_reference, fluid_reference,
+                                                semi_reference)
+            u_reference = TrixiParticles.wrap_u(u_ode_reference, fluid_reference,
+                                                semi_reference)
 
             @test isapprox(v[:, particles], v_reference[:, particles], rtol=1e-12)
             @test isapprox(u[:, particles], u_reference[:, particles], rtol=1e-12)
@@ -272,10 +274,10 @@ using OrdinaryDiffEqLowStorageRK
         # `dv` and `u` in system order.
         original_index = semi_sorted.particle_sorting.original_index[1]
         dv_reference = TrixiParticles.wrap_v_raw(dv_ode_reference,
-                                                       fluid_system,
-                                                       semi_sorted)[:, original_index]
+                                                 fluid_system,
+                                                 semi_sorted)[:, original_index]
         u_reference = TrixiParticles.wrap_u_raw(u_ode, fluid_system,
-                                                      semi_sorted)[:, original_index]
+                                                semi_sorted)[:, original_index]
 
         # This is called by the `SortingCallback`.
         TrixiParticles.apply_system_order!(v_ode, u_ode, semi_sorted)
@@ -288,7 +290,7 @@ using OrdinaryDiffEqLowStorageRK
         dv_ode = similar(v_ode)
         TrixiParticles.kick!(dv_ode, v_ode, u_ode, sol.prob.p, 0.0)
         @test isapprox(TrixiParticles.wrap_v_raw(dv_ode, fluid_system,
-                                                       semi_sorted),
+                                                 semi_sorted),
                        dv_reference, rtol=1e-14)
     end
 
@@ -299,7 +301,8 @@ using OrdinaryDiffEqLowStorageRK
     # reordered when the particles are sorted.
     shifting_techniques = (ParticleShiftingTechniqueSun2017(), ParticleShiftingTechnique())
     shifting_names = ("Position Correction", "Integrated Shifting Velocity")
-    @testset verbose=true "Callbacks with $(shifting_names[i])" for i in eachindex(shifting_techniques)
+    @testset verbose=true "Callbacks with $(shifting_names[i])" for i in
+                                                                    eachindex(shifting_techniques)
         shifting_technique = shifting_techniques[i]
         semi_reference = sorting_setup(; sort_particles=false, shifting_technique)
         semi = sorting_setup(; sort_particles=true, shifting_technique)
@@ -357,7 +360,7 @@ using OrdinaryDiffEqLowStorageRK
         # The integration arrays are reordered, so we compare the sorted coordinates.
         fluid_system = sol.prob.p.semi.systems[1]
         u = TrixiParticles.wrap_u_raw(sol.u[end].x[2], fluid_system,
-                                            sol.prob.p.semi)
+                                      sol.prob.p.semi)
         u_reference = TrixiParticles.wrap_u(sol_reference.u[end].x[2],
                                             sol_reference.prob.p.semi.systems[1],
                                             sol_reference.prob.p.semi)

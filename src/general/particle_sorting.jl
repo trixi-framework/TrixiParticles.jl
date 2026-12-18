@@ -302,7 +302,6 @@ function sort_particles_by_nhs_inner!(system, sorting, arrays, buffers, system_i
     return system
 end
 
-
 # `new_index[old_index[i]] = i` for all `i`.
 function invert_permutation!(new_index, old_index, semi)
     @threaded semi for i in eachindex(new_index, old_index)
