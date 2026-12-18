@@ -76,15 +76,25 @@ function kick!(dv_ode, v_ode, u_ode, p, t)
         # Check that the `UpdateCallback` is used if required
         check_update_callback(semi)
 
-        @trixi_timeit timer() "reset ∂v/∂t" set_zero!(dv_ode)
+        # When particles are sorted, this returns copies of `v_ode` and `u_ode`
+        # in system order (see `particle_sorting.jl`).
+        # Otherwise, this returns the original arrays.
+        @trixi_timeit timer() "update systems and nhs" begin
+            v_ode_, u_ode_ = update_systems_and_nhs(v_ode, u_ode, semi, t)
+        end
 
-        @trixi_timeit timer() "update systems and nhs" update_systems_and_nhs(v_ode, u_ode,
-                                                                              semi, t)
+        # When particles are sorted, `kick!` writes to a buffer in system order.
+        dv_ode_ = sorted_dv_buffer(dv_ode, semi)
 
-        @trixi_timeit timer() "system interaction" system_interaction!(dv_ode, v_ode, u_ode,
-                                                                       semi)
+        @trixi_timeit timer() "reset ∂v/∂t" set_zero!(dv_ode_)
 
-        add_source_terms!(dv_ode, v_ode, u_ode, semi, t)
+        @trixi_timeit timer() "system interaction" system_interaction!(dv_ode_, v_ode_,
+                                                                       u_ode_, semi)
+
+        add_source_terms!(dv_ode_, v_ode_, u_ode_, semi, t)
+
+        # Copy `dv_ode_` back to the order of the integration array if particles are sorted.
+        unsort_dv!(dv_ode, dv_ode_, semi)
     end
 
     return dv_ode
@@ -92,15 +102,26 @@ end
 
 # Update the systems and neighborhood searches (NHS) for a simulation
 # before calling `interact!` to compute forces.
-function update_systems_and_nhs(v_ode, u_ode, semi, t)
+# When particle sorting is used, this sorts the particles, copies the integration arrays
+# to sorted arrays in system order and returns these (see `particle_sorting.jl`).
+# Otherwise, this returns the integration arrays.
+# Note that the sorted copies are read-only. Modifying them has no effect on the simulation.
+function update_systems_and_nhs(v_ode_integration, u_ode_integration, semi, t)
     # First update step before updating the NHS
-    # (for example for writing the current coordinates in the TLSPH system)
-    foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
-        update_positions!(system, v, u, v_ode, u_ode, semi, t)
+    # (for example for writing the current coordinates in the TLSPH system).
+    foreach_system_wrapped(semi, v_ode_integration,
+                           u_ode_integration) do system, v, u
+        update_positions!(system, v, u, v_ode_integration, u_ode_integration, semi, t)
     end
 
-    # Update NHS
-    @trixi_timeit timer() "update nhs" update_nhs!(semi, u_ode)
+    # Update NHS. When particle sorting is used, this also sorts the particles.
+    @trixi_timeit timer() "update nhs" update_nhs!(semi, v_ode_integration,
+                                                   u_ode_integration)
+
+    # When particle sorting is used, copy the integration arrays to system order,
+    # so that the following updates and the interactions don't have to read the integration
+    # arrays through views (see `particle_sorting.jl`).
+    v_ode, u_ode = sorted_ode_arrays(v_ode_integration, u_ode_integration, semi)
 
     # Second update step.
     # This is used to calculate density and pressure of the fluid systems
@@ -127,6 +148,9 @@ function update_systems_and_nhs(v_ode, u_ode, semi, t)
     foreach_system_wrapped(semi, v_ode, u_ode) do system, v, u
         update_final!(system, v, u, v_ode, u_ode, semi, t)
     end
+
+    # Return the arrays in the new system order.
+    return v_ode, u_ode
 end
 
 # Some systems accumulate pairwise interaction state outside `dv_ode`. Reset that state once

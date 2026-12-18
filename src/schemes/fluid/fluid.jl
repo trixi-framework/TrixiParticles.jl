@@ -115,13 +115,11 @@ end
 
 @inline acceleration_source(system::AbstractFluidSystem) = system.acceleration
 
-function update_positions!(system::AbstractFluidSystem, v, u, v_ode, u_ode, semi, t)
+# `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
+# Particles that move outside of it are deactivated to prevent simulation crashes.
+function deactivate_out_of_bounds_particles!(system::AbstractFluidSystem, v, u, semi)
     nhs = get_neighborhood_search(system, semi)
 
-    # `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
-    # This function deactivates particles that move outside the bounding box to prevent
-    # simulation crashes.
-    # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
     deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
 end
 

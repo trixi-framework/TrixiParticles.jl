@@ -318,13 +318,11 @@ end
     return du
 end
 
-function update_positions!(system::OpenBoundarySystem, v, u, v_ode, u_ode, semi, t)
+# `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
+# Particles that move outside of it are deactivated to prevent simulation crashes.
+function deactivate_out_of_bounds_particles!(system::OpenBoundarySystem, v, u, semi)
     nhs = get_neighborhood_search(system.fluid_system, system, semi)
 
-    # `GridNeighborhoodSearch` with a `FullGridCellList` requires a bounding box.
-    # This function deactivates particles that move outside the bounding box to prevent
-    # simulation crashes.
-    # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
     deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
 end
 
@@ -465,8 +463,10 @@ function check_domain!(system, v, u, v_ode, u_ode, semi)
     update_system_buffer!(system.buffer)
     update_system_buffer!(fluid_system.buffer)
 
-    # Since particles have been transferred, the neighborhood searches must be updated
-    update_nhs!(semi, u_ode)
+    # Since particles have been transferred, the neighborhood searches must be updated.
+    # When particle sorting is used, this sorts the particles again. `v` and `u` stay valid,
+    # since they are views in the current system order (see `system_order_view`).
+    update_nhs!(semi, v_ode, u_ode)
 
     update_boundary_zone_indices!(system, u, boundary_zones, semi)
 
