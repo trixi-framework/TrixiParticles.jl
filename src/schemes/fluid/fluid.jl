@@ -20,6 +20,44 @@ end
     return v
 end
 
+# Setters for particles that a callback activates or creates (e.g. particle refinement).
+# They are only defined for fluid systems and have no general fallback for other systems
+# (calling them with another system type throws a `MethodError`).
+# The only exception is `set_particle_mass!`, which is also defined for `OpenBoundarySystem`.
+# WARNING!
+# Only use them inside a callback. OrdinaryDiffEq does not allow changing `v` and `u`
+# outside of callbacks.
+@inline function set_particle_velocity!(v, system::AbstractFluidSystem, particle,
+                                        particle_velocity)
+    # Use `current_velocity` instead of indexing `v` directly, since `v` can contain
+    # additional rows (e.g., the density with `ContinuityDensity`).
+    velocity = current_velocity(v, system)
+
+    for dim in 1:ndims(system)
+        velocity[dim, particle] = particle_velocity[dim]
+    end
+
+    return v
+end
+
+@inline function set_particle_position!(u, system::AbstractFluidSystem, particle, position)
+    coordinates = current_coordinates(u, system)
+
+    for dim in 1:ndims(system)
+        coordinates[dim, particle] = position[dim]
+    end
+
+    return u
+end
+
+# Unlike the setters above, this changes the system and not `v` or `u`.
+# Like them, it should only be used inside a callback and is defined for fluid systems only.
+@inline function set_particle_mass!(system::AbstractFluidSystem, particle, mass)
+    system.mass[particle] = mass
+
+    return system
+end
+
 function create_cache_density(initial_condition, ::SummationDensity)
     density = similar(initial_condition.density)
 
@@ -45,19 +83,22 @@ end
     return system.mass[particle]
 end
 
+# The smoothing length stored in the cache, i.e. the one passed to the constructor
+smoothing_length(system::AbstractFluidSystem) = system.cache.smoothing_length
+
 function smoothing_length(system::AbstractFluidSystem, particle)
     return smoothing_length(system, system.particle_refinement, particle)
 end
 
 function smoothing_length(system::AbstractFluidSystem, ::Nothing, particle)
-    return system.cache.smoothing_length
+    return smoothing_length(system)
 end
 
 function initial_smoothing_length(system::AbstractFluidSystem)
     return initial_smoothing_length(system, system.particle_refinement)
 end
 
-initial_smoothing_length(system, ::Nothing) = system.cache.smoothing_length
+initial_smoothing_length(system, ::Nothing) = smoothing_length(system)
 
 function initial_smoothing_length(system, refinement)
     # TODO
@@ -122,7 +163,7 @@ function update_positions!(system::AbstractFluidSystem, v, u, v_ode, u_ode, semi
     # This function deactivates particles that move outside the bounding box to prevent
     # simulation crashes.
     # Note that deactivating particles is only possible in combination with a 'SystemBuffer'.
-    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v, u, semi)
+    deactivate_out_of_bounds_particles!(system, buffer(system), nhs, v_ode, u_ode, semi)
 end
 
 function compute_density!(system, u, u_ode, semi, ::ContinuityDensity)
