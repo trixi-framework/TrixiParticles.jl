@@ -205,6 +205,17 @@ end
         v_soa = PermutedDimsArray(v_transposed, (2, 1))
         @test Tuple(v_soa[2, neighbor].data) == Tuple(v_soa[2, 3:6])
 
+        # `ThreadedBroadcastArray`s are unwrapped, so that PointNeighbors.jl can use
+        # its SIMD loops for `DenseMatrix` coordinates.
+        for array_ in (array, TrixiParticles.ThreadedBroadcastArray(array))
+            sorted_array = TrixiParticles.SortedODEArray(array_, Val(true))
+            v_sorted = TrixiParticles.wrap_array(sorted_array, 1:length(array),
+                                                 (TrixiParticles.StaticInt(4), 10))
+            @test v_sorted == v_soa
+            @test parent(v_sorted) isa TrixiParticles.PtrArray
+            @test parent(v_sorted) isa DenseMatrix
+        end
+
         # Can't vload along the strided dimension of a `PtrArray` with a stride.
         v_strided = view(v_transposed, 1:2:10, :)
         @test_throws ArgumentError v_strided[PointNeighbors.SIMDRange{4}(1), 2]

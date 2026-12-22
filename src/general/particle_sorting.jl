@@ -113,8 +113,13 @@ end
 @inline function wrap_array(array::SortedODEArray{<:Any, <:Any, true}, range, size)
     n_variables, n_particles = size
 
+    # Unwrap `ThreadedBroadcastArray`s. The `PermutedDimsArray` below doesn't use their
+    # broadcasting, and PointNeighbors.jl requires a `DenseMatrix` for some SIMD loops.
+    parent_ = parent(array)
+    raw_array = parent_ isa ThreadedBroadcastArray ? parent(parent_) : parent_
+
     # The parent is in SoA layout, so indexed as `n_particles × n_variables`.
-    transposed = wrap_array(parent(array), range, (n_particles, n_variables))
+    transposed = wrap_array(raw_array, range, (n_particles, n_variables))
 
     # Wrap the transposed array in a `PermutedDimsArray` to get the usual
     # `n_variables × n_particles` access that is compatible with the rest of the code.
