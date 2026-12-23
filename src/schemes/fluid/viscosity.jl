@@ -106,26 +106,25 @@ end
     # "In the case of shock tube problems, it is usual to turn the viscosity on for
     # approaching particles and turn it off for receding particles. In this way, the
     # viscosity is used for shocks and not rarefactions."
-    if vr < 0
-        h_a = smoothing_length(particle_system, particle)
-        h_b = smoothing_length(neighbor_system, neighbor)
-        h = (h_a + h_b) / 2
+    # Instead of a branch, the viscosity is computed for all particles, and its factor is
+    # set to zero for receding particles. This allows SIMD vectorization.
+    h_a = smoothing_length(particle_system, particle)
+    h_b = smoothing_length(neighbor_system, neighbor)
+    h = (h_a + h_b) / 2
 
-        rho_mean = (rho_a + rho_b) / 2
-        (; alpha, beta, epsilon) = viscosity
+    rho_mean = (rho_a + rho_b) / 2
+    (; alpha, beta, epsilon) = viscosity
 
-        # Since this is one of the most performance critical functions, using fast divisions
-        # here gives a significant speedup on GPUs.
-        # See the docs page "Development" for more details on `div_fast`.
-        mu = div_fast(h * vr, distance^2 + epsilon * h^2)
-        c = sound_speed
-        # TODO why is m_b inside the `div_fast` faster on H100 than `m_b * div_fast(...)`?
-        dv_viscosity = div_fast(m_b * alpha * c * mu - m_b * beta * mu^2, rho_mean) *
-                       grad_kernel
-        dv_particle += viscosity_correction * dv_viscosity
-    end
+    # Since this is one of the most performance critical functions, using fast divisions
+    # here gives a significant speedup on GPUs.
+    # See the docs page "Development" for more details on `div_fast`.
+    mu = div_fast(h * vr, distance^2 + epsilon * h^2)
+    c = sound_speed
+    # TODO why is m_b inside the `div_fast` faster on H100 than `m_b * div_fast(...)`?
+    factor = div_fast(m_b * alpha * c * mu - m_b * beta * mu^2, rho_mean)
+    dv_viscosity = ifelse(vr < 0, factor, zero(factor)) * grad_kernel
 
-    return dv_particle
+    return dv_particle + viscosity_correction * dv_viscosity
 end
 
 @doc raw"""
