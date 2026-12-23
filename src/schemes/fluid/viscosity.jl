@@ -137,13 +137,15 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `epsilon=0.01`: Parameter to prevent singularities. Must be positive.
 """
 struct ViscosityMorris{ELTYPE}
     nu::ELTYPE
     epsilon::ELTYPE
 
     function ViscosityMorris(; nu, epsilon=0.01)
+        epsilon > 0 || throw(ArgumentError("`epsilon` must be positive"))
+
         new{typeof(nu)}(nu, epsilon)
     end
 end
@@ -202,14 +204,18 @@ Viscosity by [Adami (2012)](@cite Adami2012).
 See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemented viscosity models.
 
 # Keywords
-- `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `nu`: Kinematic viscosity. Must be positive.
+- `epsilon=0.01`: Parameter to prevent singularities. Must be positive.
 """
 struct ViscosityAdami{ELTYPE}
     nu::ELTYPE
     epsilon::ELTYPE
 
     function ViscosityAdami(; nu, epsilon=0.01)
+        # The harmonic mean of the dynamic viscosities is `0 / 0` for `nu == 0`.
+        nu > 0 || throw(ArgumentError("`nu` must be positive"))
+        epsilon > 0 || throw(ArgumentError("`epsilon` must be positive"))
+
         new{typeof(nu)}(nu, epsilon)
     end
 end
@@ -320,9 +326,9 @@ and averaged as
 This model is appropriate for turbulent flows where unresolved scales contribute additional dissipation.
 
 # Keywords
-- `nu`:      Standard kinematic viscosity.
+- `nu`:      Standard kinematic viscosity. Must be positive.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities. Must be positive.
 """
 struct ViscosityAdamiSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -331,6 +337,11 @@ struct ViscosityAdamiSGS{ELTYPE}
 end
 
 function ViscosityAdamiSGS(; nu, C_S=0.1, epsilon=0.001)
+    # The harmonic mean of the dynamic viscosities is `0 / 0` for `nu == 0`
+    # and zero relative velocity.
+    nu > 0 || throw(ArgumentError("`nu` must be positive"))
+    epsilon > 0 || throw(ArgumentError("`epsilon` must be positive"))
+
     # The eltype is determined by the type of `nu`.
     return ViscosityAdamiSGS{typeof(nu)}(nu, C_S, epsilon)
 end
@@ -444,7 +455,7 @@ This model is appropriate for turbulent flows where unresolved scales contribute
 # Keywords
 - `nu`:      Standard kinematic viscosity.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities. Must be positive.
 """
 struct ViscosityMorrisSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -453,6 +464,8 @@ struct ViscosityMorrisSGS{ELTYPE}
 end
 
 function ViscosityMorrisSGS(; nu, C_S=0.1, epsilon=0.001)
+    epsilon > 0 || throw(ArgumentError("`epsilon` must be positive"))
+
     return ViscosityMorrisSGS{typeof(nu)}(nu, C_S, epsilon)
 end
 
@@ -529,6 +542,7 @@ See [the docs on viscosity](@ref viscosity_sph) for an overview and comparison o
 - `a`:       Yasuda parameter controlling the transition shape.
 - `n`:       Power-law index (shear-thinning/thickening behavior).
 - `epsilon`: Dimensionless regularization in the Adami viscous-force denominator.
+             Must be positive.
 - `shear_rate_epsilon`: Dimensionless lower bound for the distance used in the
                         pairwise shear-rate estimate, scaled by the smoothing length.
 """
@@ -544,6 +558,8 @@ end
 
 function ViscosityCarreauYasuda(; nu0, nu_inf, lambda, a, n, epsilon=0.01,
                                 shear_rate_epsilon=eps(typeof(nu0)))
+    epsilon > 0 || throw(ArgumentError("`epsilon` must be positive"))
+
     ViscosityCarreauYasuda{typeof(nu0)}(nu0, nu_inf, lambda, a, n, epsilon,
                                         shear_rate_epsilon)
 end
