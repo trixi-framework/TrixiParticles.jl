@@ -11,6 +11,8 @@ include("structure/structure.jl")
 # Monaghan-Kajtar repulsive boundary particles require the `WallBoundarySystem`
 # and the `TotalLagrangianSPHSystem`.
 include("boundary/wall_boundary/monaghan_kajtar.jl")
+# Property correction in particle shifting requires the wall and structure systems.
+include("fluid/shifting_techniques.jl")
 # Implicit incompressible SPH requires the `WallBoundarySystem`
 include("fluid/implicit_incompressible_sph/implicit_incompressible_sph.jl")
 

@@ -393,6 +393,18 @@
         @test count_rhs_allocations(sol) == 0
     end
 
+    @trixi_testset "fluid/periodic_channel_2d.jl with PST and property correction" begin
+        @trixi_test_nowarn trixi_include(@__MODULE__,
+                                         joinpath(examples_dir(), "fluid",
+                                                  "periodic_channel_2d.jl"),
+                                         tspan=(0.0, 0.02),
+                                         viscosity_wall=ViscosityAdami(nu=0.01),
+                                         shifting_technique=ParticleShiftingTechniqueSun2017(correct_properties=true),
+                                         extra_callback=UpdateCallback())
+        @test sol.retcode == ReturnCode.Success
+        @test maximum(abs, fluid_system.cache.velocity_correction) > 1e-3
+    end
+
     @trixi_testset "fluid/periodic_channel_2d.jl with TVF" begin
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(examples_dir(), "fluid",
