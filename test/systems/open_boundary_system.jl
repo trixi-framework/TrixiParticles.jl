@@ -198,4 +198,88 @@
                                                  SVector(Tuple(u_open_boundary[:,
                                                                                particle_new])))
     end
+
+    @testset "particles crossing the transition face back and forth" begin
+        # A particle that repeatedly crosses the transition face between the inflow and the
+        # fluid domain must not add a new particle to the inflow every time.
+        particle_spacing = 0.1
+        density = 1000.0
+
+        fluid = RectangularShape(particle_spacing, (20, 10), (0.0, 0.0); density)
+        smoothing_kernel = WendlandC2Kernel{2}()
+        fluid_system = EntropicallyDampedSPHSystem(fluid; smoothing_kernel,
+                                                   smoothing_length=1.5 * particle_spacing,
+                                                   sound_speed=10.0, buffer_size=20)
+
+        inflow = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 1.0]),
+                              face_normal=(1.0, 0.0), particle_spacing,
+                              density, open_boundary_layers=4,
+                              boundary_type=BidirectionalFlow(),
+                              reference_velocity=[1.0, 0.0])
+        open_boundary = OpenBoundarySystem(inflow; fluid_system,
+                                           boundary_model=BoundaryModelDynamicalPressureZhang(),
+                                           buffer_size=20)
+
+        cell_list = FullGridCellList(; min_corner=[-0.5, 0.0], max_corner=[2.5, 1.0])
+        neighborhood_search = GridNeighborhoodSearch{2}(; cell_list,
+                                                        update_strategy=ParallelUpdate())
+        semi = Semidiscretization(fluid_system, open_boundary; neighborhood_search)
+        ode = semidiscretize(semi, (0.0, 1.0))
+        v_ode, u_ode = ode.u0.x
+        TrixiParticles.initialize!(open_boundary, semi)
+
+        u_fluid = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+        v = TrixiParticles.wrap_v(v_ode, open_boundary, semi)
+        u = TrixiParticles.wrap_u(u_ode, open_boundary, semi)
+
+        count_active(system) = count(system.buffer.active_particle)
+        function find_particle(system, u, x, y)
+            return findfirst(axes(u, 2)) do particle
+                system.buffer.active_particle[particle] && isapprox(u[:, particle], [x, y])
+            end
+        end
+
+        # Move all particles by one particle spacing.
+        # One new particle is added for each particle entering the fluid domain.
+        u_fluid[1, fluid_system.buffer.active_particle] .+= particle_spacing
+        u[1, open_boundary.buffer.active_particle] .+= particle_spacing
+        TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, semi)
+        @test count_active(open_boundary) == 40
+        @test count_active(fluid_system) == 210
+
+        # Move all particles back by one particle spacing.
+        # The fluid particles become boundary particles and the last column is removed.
+        u_fluid[1, fluid_system.buffer.active_particle] .-= particle_spacing
+        u[1, open_boundary.buffer.active_particle] .-= particle_spacing
+        TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, semi)
+        @test count_active(open_boundary) == 40
+        @test count_active(fluid_system) == 200
+
+        # Now, a single particle crosses the transition face back and forth
+        particle = find_particle(open_boundary, u, -0.05, 0.05)
+        u[1, particle] = 0.01
+        TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, semi)
+
+        # There was already a particle at `x = -0.35`, and a new one was added at `-0.39`,
+        # which is too close.
+        @test count_active(open_boundary) == 39
+        @test count_active(fluid_system) == 201
+
+        # Make space for the new particle
+        u[1, find_particle(open_boundary, u, -0.35, 0.05)] = -0.301
+        for i in 1:5
+            fluid_particle = find_particle(fluid_system, u_fluid, 0.01, 0.05)
+            u_fluid[1, fluid_particle] = -0.01
+            TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, semi)
+            @test count_active(fluid_system) == 200
+
+            particle = find_particle(open_boundary, u, -0.01, 0.05)
+            u[1, particle] = 0.01
+            TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, semi)
+
+            # The new particle is only added the first time
+            @test count_active(open_boundary) == 40
+            @test count_active(fluid_system) == 201
+        end
+    end
 end
