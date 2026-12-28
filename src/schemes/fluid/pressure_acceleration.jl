@@ -36,8 +36,16 @@ end
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    # -m_b * (p_a + p_b) / (ρ_a * ρ_b) * ∇W_ab
-    return -m_b * div_fast(p_a + p_b, rho_a * rho_b) * W_a
+    #
+    # This is `-m_b * (p_a + p_b) / (ρ_a * ρ_b) * ∇W_ab`, written with explicit reciprocals.
+    # While this looks like *more* divisions, it actually saves one division per neighbor
+    # in the SIMD loops:
+    # `1 / ρ_a` is computed once per particle `a`, and `1 / ρ_b` is also used in the
+    # continuity equation and density diffusion.
+    # Because everything is inlined, the compiler can reuse these values.
+    # WARNING: Don't simplify this to `/ (ρ_a * ρ_b)` or `/ ρ_a / ρ_b`. The compiler turns
+    #          the latter into the former, and a division by the product can't be reused.
+    return -m_b * (p_a + p_b) * div_fast(1, rho_a) * div_fast(1, rho_b) * W_a
 end
 
 # Same as above, but not assuming symmetry of the kernel gradient. To be used with
