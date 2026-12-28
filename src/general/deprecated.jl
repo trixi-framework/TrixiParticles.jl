@@ -14,9 +14,13 @@
 #
 # The smoothing kernels of TrixiParticles.jl, which define the safe functions `kernel` and
 # `kernel_deriv_div_r` directly.
+# Note that we list the concrete Wendland kernels instead of `AbstractWendlandKernel`,
+# since a method for `AbstractWendlandKernel` would make `kernel_unsafe` methods of
+# custom subtypes of `AbstractWendlandKernel` ambiguous.
 const BuiltinSmoothingKernel = Union{GaussianKernel, SchoenbergCubicSplineKernel,
                                      SchoenbergQuarticSplineKernel,
-                                     SchoenbergQuinticSplineKernel, AbstractWendlandKernel,
+                                     SchoenbergQuinticSplineKernel, WendlandC2Kernel,
+                                     WendlandC4Kernel, WendlandC6Kernel,
                                      Poly6Kernel, SpikyKernel, LaguerreGaussKernel}
 
 # Fallbacks for custom kernels that only define the deprecated functions `kernel_unsafe`
@@ -25,9 +29,14 @@ const BuiltinSmoothingKernel = Union{GaussianKernel, SchoenbergCubicSplineKernel
 # `kernel_deriv_div_r_unsafe` may divide by `r`, so we keep the checks of the previous
 # implementation. The kernels of TrixiParticles.jl define more specific methods.
 @inline function kernel(kernel, r::Real, h)
-    # Zero out result if outside of compact support
-    compact_support_ = compact_support(kernel, h)
-    return ifelse(r < compact_support_, kernel_unsafe(kernel, r, h), zero(r))
+    # Zero out result if outside of compact support.
+    # Note that we can't use `ifelse` here because `kernel_unsafe` might not be defined
+    # outside of the compact support.
+    if r < compact_support(kernel, h)
+        return kernel_unsafe(kernel, r, h)
+    end
+
+    return zero(r)
 end
 
 @inline function kernel_deriv_div_r(kernel, r::Real, h)

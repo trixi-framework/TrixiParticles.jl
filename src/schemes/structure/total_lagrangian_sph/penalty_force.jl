@@ -32,7 +32,6 @@ end
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    volume_a = div_fast(m_a, rho_a)
     volume_b = div_fast(m_b, rho_b)
 
     kernel_weight = smoothing_kernel(system, initial_distance, particle)
@@ -45,29 +44,29 @@ end
     eps_a = F_a * initial_pos_diff - current_pos_diff
     eps_b = F_b * initial_pos_diff - current_pos_diff
 
-    # This is (E_a * delta_a + E_b * delta_b) * current_distance.
+    # This is `(E_a δ_a + E_b δ_b) * current_distance`.
     # Pulling the division by `current_distance` out allows us to do one division by
     # `current_distance^2` instead.
     delta_sum = E_a * dot(eps_a, current_pos_diff) + E_b * dot(eps_b, current_pos_diff)
 
-    # The division contains all scalar factors, which are then multiplied by
-    # the vector `current_pos_diff` at the end.
-    # We already divide by `m_a` to obtain an acceleration.
+    # With `X_ab = initial_pos_diff`, `x_ab = current_pos_diff`, `W_ab = W(|X_ab|)`
+    # and `V = m / rho`, we compute the acceleration `dv_a = f_a / m_a` with the force
+    #   f_a = alpha / 2 * V_a V_b W_ab / |X_ab|^2 * (E_a δ_a + E_b δ_b) * x_ab / |x_ab|
+    #       = alpha / 2 * V_a V_b W_ab * delta_sum / (|X_ab|^2 |x_ab|^2) * x_ab
+    #       = alpha / 2 * V_b W_ab * delta_sum / (rho_a |X_ab|^2 |x_ab|^2) * x_ab.
+    # The last equality uses `V_a / m_a == 1 / rho_a`, so that the denominator doesn't
+    # become subnormal for small particle spacings in single precision.
+    # For the particle itself, both distances are exactly zero, and so is `x_ab`.
+    # Replacing the zero product of distances by one avoids a branch.
+    #
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    # For the particle itself, `initial_distance == current_distance == 0`, and both
-    # `delta_sum` and `current_pos_diff` are exactly zero.
-    # To avoid branching in the hot loop, we clamp the denominator to the smallest
-    # positive normal number. Then, the result is exactly zero for the particle itself.
-    # We use `ifelse` instead of `max` because it is faster (see `clamp0`).
-    # This is significantly faster than `clamp_distance(initial_distance^2, h^2)`.
-    denominator = initial_distance^2 * current_distance^2 * m_a
-    denominator_ = ifelse(denominator < floatmin(denominator), floatmin(denominator),
-                          denominator)
-    dv_particle += div_fast((alpha / 2) * volume_a * volume_b * kernel_weight * delta_sum,
-                            denominator_) *
-                   current_pos_diff
+    distances = initial_distance^2 * current_distance^2
+    distances_ = ifelse(iszero(distances), one(distances), distances)
+
+    dv_particle += div_fast((alpha / 2) * volume_b * kernel_weight * delta_sum,
+                            rho_a * distances_) * current_pos_diff
 
     return dv_particle
 end

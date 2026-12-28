@@ -213,14 +213,14 @@ end
 # === Neighborhood search creation ===
 function create_neighborhood_search(neighborhood_search, system, neighbor)
     return copy_neighborhood_search(neighborhood_search, compact_support(system, neighbor),
-                                    nparticles(neighbor))
+                                    nparticles(system), nparticles(neighbor))
 end
 
 function create_neighborhood_search(neighborhood_search, system::TotalLagrangianSPHSystem,
                                     neighbor::TotalLagrangianSPHSystem)
     # TLSPH self-interaction is using a specialized neighborhood search
     return copy_neighborhood_search(neighborhood_search, zero(eltype(system)),
-                                    nparticles(neighbor))
+                                    nparticles(system), nparticles(neighbor))
 end
 
 # === Neighborhood search handlers ===
@@ -384,7 +384,8 @@ function SharedNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, syste
                                 for system in systems))
                     for neighbor in systems]
 
-    searches = [[copy_neighborhood_search(neighborhood_search, search_radius,
+    # Shared searches do not store query points.
+    searches = [[copy_neighborhood_search(neighborhood_search, search_radius, 0,
                                           nparticles(neighbor))
                  for search_radius in search_radii[neighbor_index]]
                 for (neighbor_index, neighbor) in pairs(systems)]

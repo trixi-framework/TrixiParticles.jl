@@ -27,23 +27,12 @@ abstract type AbstractSmoothingKernel{NDIMS} end
 # This doesn't branch, so it can be used in SIMD-vectorized loops.
 @inline function clamp_distance(distance, h)
     almostzero_ = almostzero(h)
-    # Note that we use `ifelse` instead of `max` here (see `clamp0`).
+    # `ifelse` compiles to a single `vmaxsd`, `max` needs extra instructions for `NaN`.
     return ifelse(distance < almostzero_, almostzero_, distance)
 end
 
-# Equivalent to `max(x, 0)`, except that `-0.0` is returned unchanged.
-# We use `ifelse` instead of `max` because `max` has to return `max(-0.0, 0.0) == 0.0`,
-# which adds extra instructions on x86.
-# `ifelse(x < 0, zero(x), x)` instead compiles to a single `vmaxsd` instruction.
-# Note that `Base.FastMath.max_fast` compiles to the same instruction, but `ifelse`
-# makes it explicit what happens without relying on fast-math semantics.
-@inline clamp0(x) = ifelse(x < 0, zero(x), x)
-
 # All kernel functions below are safe for all `r >= 0`. They are zero outside of
 # the compact support and don't divide by zero for `r == 0`.
-# For the piecewise polynomial kernels, the compact support is enforced by clamping
-# the base of the outermost power to zero, e.g., `clamp0(1 - q / 2)^4`, which is
-# a single instruction instead of a comparison and a selection.
 @inline function kernel_grad(kernel, pos_diff, distance, h)
     # Since this is used as `kernel_deriv / distance * pos_diff`, we already divide by `r`
     # (or rather skip a multiplication by `r`) inside `kernel_deriv_div_r`
@@ -64,9 +53,17 @@ end
 
 @inline function corrected_kernel_grad(kernel_, pos_diff, distance, h,
                                        ::KernelCorrection, system, particle)
-    return (kernel_grad(kernel_, pos_diff, distance, h) .-
+    grad = (kernel_grad(kernel_, pos_diff, distance, h) .-
             kernel(kernel_, distance, h) * dw_gamma(system, particle)) /
            kernel_correction_coefficient(system, particle)
+
+    # Outside of the compact support, `grad` is zero for valid correction values.
+    # However, the correction values of a particle without any neighbors (not even itself,
+    # e.g., when the interaction of a system with itself is disabled) are `0 / 0`.
+    # The gradient of such a particle can still be queried by a system with a larger
+    # compact support (e.g., for the asymmetric pressure acceleration), so we select zero
+    # outside of the compact support instead of relying on the correction values.
+    return ifelse(distance < compact_support(kernel_, h), grad, zero(grad))
 end
 
 @inline function corrected_kernel_grad(kernel, pos_diff, distance, h,
@@ -133,7 +130,10 @@ struct GaussianKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} end
     exp_q2 = @fastmath exp(q2)
 
     # This kernel is not zero at the end of the compact support, so we need to select zero.
-    return ifelse(q < 3, normalization_factor(kernel, h_inv) * exp_q2, zero(q))
+    # We compare `r` with the compact support instead of `q` with `3`, so that rounding
+    # errors in `q` can't move `r == compact_support(kernel, h)` inside of the support.
+    return ifelse(r < compact_support(kernel, h),
+                  normalization_factor(kernel, h_inv) * exp_q2, zero(q))
 end
 
 @inline function kernel_deriv_div_r(kernel::GaussianKernel, r::Real, h)
@@ -146,8 +146,10 @@ end
     exp_q2 = @fastmath exp(q2)
 
     # This kernel is not zero at the end of the compact support, so we need to select zero.
-    return ifelse(q < 3, -2 * normalization_factor(kernel, h_inv) * exp_q2 * h_inv^2,
-                  zero(q))
+    # We compare `r` with the compact support instead of `q` with `3`, so that rounding
+    # errors in `q` can't move `r == compact_support(kernel, h)` inside of the support.
+    return ifelse(r < compact_support(kernel, h),
+                  -2 * normalization_factor(kernel, h_inv) * exp_q2 * h_inv^2, zero(q))
 end
 
 @inline compact_support(::GaussianKernel, h) = 3 * h
@@ -198,7 +200,11 @@ struct SchoenbergCubicSplineKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = 1 * clamp0(2 - q)^3 / 4 - (q < 1) * (1 - q)^3
+    # Clamp `q` to the compact support.
+    # `ifelse` compiles to a single `vminsd`, `min` needs extra instructions for `NaN`.
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = 1 * (2 - q)^3 / 4 - (q < 1) * (1 - q)^3
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -207,7 +213,10 @@ end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = -3 * clamp0(2 - q)^2 / 4 + 3 * (q < 1) * (1 - q)^2
+    # Clamp `q` to the compact support (see above).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = -3 * (2 - q)^2 / 4 + 3 * (q < 1) * (1 - q)^2
     kernel_deriv = normalization_factor(kernel, h_inv) * result * h_inv
 
     # Since this is one of the most performance critical functions, using fast divisions
@@ -278,8 +287,11 @@ struct SchoenbergQuarticSplineKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} en
     h_inv = 1 / h
     q = r * h_inv
 
+    # Clamp `q` to the compact support (see `SchoenbergCubicSplineKernel`).
+    q = ifelse(q > 2.5f0, oftype(q, 2.5f0), q)
+
     # Note: using `5 // 2` here makes it 8x slower on GPUs for some reason
-    q5_2 = clamp0(2.5f0 - q)
+    q5_2 = 2.5f0 - q
     q3_2 = 1.5f0 - q
     q1_2 = 0.5f0 - q
 
@@ -295,8 +307,11 @@ end
     h_inv = 1 / h
     q = r * h_inv
 
+    # Clamp `q` to the compact support (see `SchoenbergCubicSplineKernel`).
+    q = ifelse(q > 2.5f0, oftype(q, 2.5f0), q)
+
     # Note: using `5 // 2` here makes it 8x slower on GPUs for some reason
-    q5_2 = clamp0(2.5f0 - q)
+    q5_2 = 2.5f0 - q
     q3_2 = 1.5f0 - q
     q1_2 = 0.5f0 - q
 
@@ -366,7 +381,10 @@ struct SchoenbergQuinticSplineKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} en
     h_inv = 1 / h
     q = r * h_inv
 
-    result = clamp0(3 - q)^5 - 6 * (q < 2) * (2 - q)^5 + 15 * (q < 1) * (1 - q)^5
+    # Clamp `q` to the compact support (see `SchoenbergCubicSplineKernel`).
+    q = ifelse(q > 3, oftype(q, 3), q)
+
+    result = (3 - q)^5 - 6 * (q < 2) * (2 - q)^5 + 15 * (q < 1) * (1 - q)^5
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -376,7 +394,10 @@ end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = -5 * clamp0(3 - q)^4 + 30 * (q < 2) * (2 - q)^4 -
+    # Clamp `q` to the compact support (see `SchoenbergCubicSplineKernel`).
+    q = ifelse(q > 3, oftype(q, 3), q)
+
+    result = -5 * (3 - q)^4 + 30 * (q < 2) * (2 - q)^4 -
              75 * (q < 1) * (1 - q)^4
 
     kernel_deriv = normalization_factor(kernel, h_inv) * result * h_inv
@@ -445,15 +466,21 @@ struct WendlandC2Kernel{NDIMS} <: AbstractWendlandKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    return normalization_factor(kernel, h_inv) * clamp0(1 - q / 2)^4 * (2 * q + 1)
+    # Clamp `q` to the compact support.
+    # `ifelse` compiles to a single `vminsd`, `min` needs extra instructions for `NaN`.
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    return normalization_factor(kernel, h_inv) * (1 - q / 2)^4 * (2 * q + 1)
 end
 
 @inline function kernel_deriv_div_r(kernel::WendlandC2Kernel, r::Real, h)
     h_inv = 1 / h
     q = r * h_inv
 
-    # This is zero for `q >= 2`.
-    return -5 * normalization_factor(kernel, h_inv) * clamp0(1 - q / 2)^3 * h_inv^2
+    # Clamp `q` to the compact support (see above).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    return -5 * normalization_factor(kernel, h_inv) * (1 - q / 2)^3 * h_inv^2
 end
 
 @inline function normalization_factor(::WendlandC2Kernel{2}, h_inv)
@@ -501,7 +528,10 @@ struct WendlandC4Kernel{NDIMS} <: AbstractWendlandKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = clamp0(1 - q / 2)^6 * (35 * q^2 / 12 + 3 * q + 1)
+    # Clamp `q` to the compact support (see `WendlandC2Kernel`).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = (1 - q / 2)^6 * (35 * q^2 / 12 + 3 * q + 1)
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -510,7 +540,10 @@ end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = oftype(r, -7 / 3) * (2 + 5 * q) * clamp0(1 - q / 2)^5 * h_inv^2
+    # Clamp `q` to the compact support (see `WendlandC2Kernel`).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = oftype(q, -7 / 3) * (2 + 5 * q) * (1 - q / 2)^5 * h_inv^2
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -560,7 +593,10 @@ struct WendlandC6Kernel{NDIMS} <: AbstractWendlandKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = clamp0(1 - q / 2)^8 * (4 * q^3 + 25 * q^2 / 4 + 4 * q + 1)
+    # Clamp `q` to the compact support (see `WendlandC2Kernel`).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = (1 - q / 2)^8 * (4 * q^3 + 25 * q^2 / 4 + 4 * q + 1)
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -569,8 +605,10 @@ end
     h_inv = 1 / h
     q = r * h_inv
 
-    result = oftype(r, -11 / 4) * (8 * q^2 + 7 * q + 2) * clamp0(1 - q / 2)^7 *
-             h_inv^2
+    # Clamp `q` to the compact support (see `WendlandC2Kernel`).
+    q = ifelse(q > 2, oftype(q, 2), q)
+
+    result = oftype(q, -11 / 4) * (8 * q^2 + 7 * q + 2) * (1 - q / 2)^7 * h_inv^2
 
     return normalization_factor(kernel, h_inv) * result
 end
@@ -624,17 +662,24 @@ struct Poly6Kernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    return normalization_factor(kernel, h_inv) * clamp0(1 - q^2)^3
+    # Clamp `q` to the compact support.
+    # `ifelse` compiles to a single `vminsd`, `min` needs extra instructions for `NaN`.
+    q = ifelse(q > 1, oftype(q, 1), q)
+
+    return normalization_factor(kernel, h_inv) * (1 - q^2)^3
 end
 
 @inline function kernel_deriv_div_r(kernel::Poly6Kernel, r::Real, h)
     h_inv = 1 / h
     q = r * h_inv
 
+    # Clamp `q` to the compact support (see above).
+    q = ifelse(q > 1, oftype(q, 1), q)
+
     # The kernel derivative is `-6 * q * (1 - q^2)^2 * h_inv` times the normalization
     # factor `θ`. The returned result is therefore `θ * (-6 * q * (1 - q^2)^2 * h_inv) / r`.
     # Since `q / r = h_inv`, the division by `r` is only a multiplication by `h_inv`.
-    return normalization_factor(kernel, h_inv) * -6 * clamp0(1 - q^2)^2 * h_inv^2
+    return normalization_factor(kernel, h_inv) * -6 * (1 - q^2)^2 * h_inv^2
 end
 
 @inline compact_support(::Poly6Kernel, h) = h
@@ -687,14 +732,21 @@ struct SpikyKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} end
     h_inv = 1 / h
     q = r * h_inv
 
-    return normalization_factor(kernel, h_inv) * clamp0(1 - q)^3
+    # Clamp `q` to the compact support.
+    # `ifelse` compiles to a single `vminsd`, `min` needs extra instructions for `NaN`.
+    q = ifelse(q > 1, oftype(q, 1), q)
+
+    return normalization_factor(kernel, h_inv) * (1 - q)^3
 end
 
 @inline function kernel_deriv_div_r(kernel::SpikyKernel, r::Real, h)
     h_inv = 1 / h
     q = r * h_inv
 
-    kernel_deriv = -3 * normalization_factor(kernel, h_inv) * clamp0(1 - q)^2 * h_inv
+    # Clamp `q` to the compact support (see above).
+    q = ifelse(q > 1, oftype(q, 1), q)
+
+    kernel_deriv = -3 * normalization_factor(kernel, h_inv) * (1 - q)^2 * h_inv
 
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
@@ -781,7 +833,10 @@ struct LaguerreGaussKernel{NDIMS} <: AbstractSmoothingKernel{NDIMS} end
     exp_q2 = @fastmath exp(q2)
 
     # This kernel is not zero at the end of the compact support, so we need to select zero.
-    return ifelse(q < 2, normalization_factor(kernel, h_inv) * poly * exp_q2, zero(q))
+    # We compare `r` with the compact support instead of `q` with `2`, so that rounding
+    # errors in `q` can't move `r == compact_support(kernel, h)` inside of the support.
+    return ifelse(r < compact_support(kernel, h),
+                  normalization_factor(kernel, h_inv) * poly * exp_q2, zero(q))
 end
 
 @inline function kernel_deriv_div_r(kernel::LaguerreGaussKernel, r::Real, h)
@@ -798,8 +853,10 @@ end
     exp_q2 = @fastmath exp(q2)
 
     # This kernel is not zero at the end of the compact support, so we need to select zero.
-    return ifelse(q < 2, normalization_factor(kernel, h_inv) * poly * exp_q2 * h_inv,
-                  zero(q))
+    # We compare `r` with the compact support instead of `q` with `2`, so that rounding
+    # errors in `q` can't move `r == compact_support(kernel, h)` inside of the support.
+    return ifelse(r < compact_support(kernel, h),
+                  normalization_factor(kernel, h_inv) * poly * exp_q2 * h_inv, zero(q))
 end
 
 @inline compact_support(::LaguerreGaussKernel, h) = 2 * h
