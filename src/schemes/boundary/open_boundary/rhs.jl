@@ -5,6 +5,12 @@ function interact!(dv, v_particle_system, u_particle_system,
                    neighbor_system, semi)
     (; fluid_system, cache) = particle_system
 
+    # Check this before the neighbor loop. Inside the loop, comparing system structs larger
+    # than 512 bytes compiles to a `memcmp` call, which is not available on GPUs.
+    # Passing the result as a `Val` also avoids a branch inside the loop, which is
+    # a few percent faster with SIMD on the CPU.
+    apply_density_diffusion = Val(particle_system === neighbor_system)
+
     sound_speed = system_sound_speed(fluid_system)
 
     system_coords = current_coordinates(u_particle_system, particle_system)
@@ -74,7 +80,8 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                           particle, neighbor, pos_diff,
                                                           distance, m_b, rho_a, rho_b,
                                                           v_a, v_b,
-                                                          grad_kernel)
+                                                          grad_kernel;
+                                                          apply_density_diffusion)
         dv[end, particle] += drho_particle
 
         # Open boundary pressure evolution matches the corresponding fluid system:
