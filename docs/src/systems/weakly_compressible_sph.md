@@ -56,10 +56,10 @@ by an additional term:
 ```math
 \frac{\mathrm{d}\rho_a}{\mathrm{d}t} =
     \sum_{b} m_b \frac{\rho_a}{\rho_b} v_{ab} \cdot \nabla W_{ab}
-    + \delta c \sum_{b} \bar{h}_{ab} V_b \psi_{ab} \cdot \nabla W_{ab},
+    + \delta c \sum_{b} \bar{h}_{ab} V_b \psi_{ab} \frac{r_{ab} \cdot \nabla W_{ab}}{\Vert r_{ab} \Vert^2},
 ```
 where ``\bar{h}_{ab} = \frac{1}{2}(h_a + h_b)`` is the averaged smoothing length,
-``V_b = m_b / \rho_b`` is the volume of particle ``b`` and ``\psi_{ab}`` depends on
+``V_b = m_b / \rho_b`` is the volume of particle ``b`` and the scalar ``\psi_{ab}`` depends on
 the density diffusion method (see
 [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion) for available terms).
 Also, ``\rho_a`` denotes the density of particle ``a`` and ``r_{ab} = r_a - r_b`` is the

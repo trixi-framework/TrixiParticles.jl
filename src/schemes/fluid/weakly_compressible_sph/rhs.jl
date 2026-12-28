@@ -44,8 +44,10 @@ function interact!(dv, v_particle_system, u_particle_system,
                                                         backend, particle;
                                                         init) do particle, neighbor,
                                                                  pos_diff, distance
-            grad_kernel = smoothing_kernel_grad(particle_system, pos_diff, distance,
-                                                particle)
+            # Without correction, this returns a `RadialKernelGradient`, which turns
+            # most vector operations into scalar operations.
+            grad_kernel = smoothing_kernel_grad_radial(particle_system, pos_diff, distance,
+                                                       particle)
 
             # `foreach_neighbor` makes sure that `neighbor` is in bounds of `neighbor_system`
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)

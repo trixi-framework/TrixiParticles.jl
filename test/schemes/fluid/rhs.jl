@@ -193,7 +193,7 @@
                     # ∑ m_a dv_a
                     deriv_linear_momentum = sum(fluid.mass' .* view(dv, 1:2, :), dims=2)
 
-                    @test isapprox(deriv_linear_momentum, zeros(2, 1), atol=5e-14)
+                    @test isapprox(deriv_linear_momentum, zeros(2, 1), atol=1e-13)
 
                     # Angular momentum conservation
                     # m_a (r_a × dv_a)

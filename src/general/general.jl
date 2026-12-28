@@ -6,6 +6,7 @@ include("corrections.jl")
 include("smoothing_kernels.jl")
 # TODO remove in the next major release.
 include("deprecated.jl")
+include("radial_kernel_gradient.jl")
 include("initial_condition.jl")
 include("buffer.jl")
 include("interpolation.jl")
