@@ -3,6 +3,7 @@ include("smoothing_kernels.jl")
 # TODO remove in the next major release.
 include("deprecated.jl")
 include("corrections.jl")
+include("radial_kernel_gradient.jl")
 include("density_calculator.jl")
 include("semidiscretization.jl")
 include("interpolation.jl")
