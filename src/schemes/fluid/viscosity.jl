@@ -63,7 +63,7 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 - `epsilon=0.01`: Parameter to prevent singularities.
 """
 struct ArtificialViscosityMonaghan{ELTYPE, BETA}
-    # The type parameter `BETA` is the boolean `beta == 0`, so that the terms with `beta`
+    # The type parameter `BETA` is the boolean `beta != 0`, so that the terms with `beta`
     # can be removed at compile time (see `beta_term`).
     alpha   :: ELTYPE
     beta    :: ELTYPE
