@@ -30,10 +30,9 @@ The commonly used density diffusion term by [Molteni (2009)](@cite Molteni2009).
 The term ``\psi_{ab}`` in the continuity equation in
 [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion) is defined by
 ```math
-\psi_{ab} = 2(\rho_a - \rho_b) \frac{r_{ab}}{\Vert r_{ab} \Vert^2},
+\psi_{ab} = 2(\rho_a - \rho_b),
 ```
-where ``\rho_a`` and ``\rho_b`` denote the densities of particles ``a`` and ``b`` respectively
-and ``r_{ab} = r_a - r_b`` is the difference of the coordinates of particles ``a`` and ``b``.
+where ``\rho_a`` and ``\rho_b`` denote the densities of particles ``a`` and ``b`` respectively.
 
 See [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion)
 for an overview and comparison of implemented density diffusion terms.
@@ -48,13 +47,7 @@ end
 
 @inline function density_diffusion_psi(::DensityDiffusionMolteniColagrossi, rho_a, rho_b,
                                        pos_diff, distance, system, particle, neighbor)
-    # Since this is one of the most performance critical functions, using fast divisions
-    # here gives a significant speedup on GPUs.
-    # See the docs page "Development" for more details on `div_fast`.
-    # `clamp_distance` makes this safe for `distance == 0` and computes a zero result
-    # in that case to avoid branching in the hot loop.
-    distance_ = clamp_distance(distance, smoothing_length(system, particle))
-    return div_fast(2 * (rho_a - rho_b), distance_^2) * pos_diff
+    return 2 * (rho_a - rho_b)
 end
 
 @doc raw"""
@@ -65,7 +58,7 @@ A density diffusion term by [Ferrari (2009)](@cite Ferrari2009).
 The term ``\psi_{ab}`` in the continuity equation in
 [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion) is defined by
 ```math
-\psi_{ab} = \frac{\rho_a - \rho_b}{h_a + h_b} \frac{r_{ab}}{\Vert r_{ab} \Vert},
+\psi_{ab} = \frac{\rho_a - \rho_b}{h_a + h_b} \Vert r_{ab} \Vert,
 ```
 where ``\rho_a`` and ``\rho_b`` denote the densities of particles ``a`` and ``b`` respectively,
 ``r_{ab} = r_a - r_b`` is the difference of the coordinates of particles ``a`` and ``b`` and
@@ -83,13 +76,13 @@ end
 
 @inline function density_diffusion_psi(::DensityDiffusionFerrari, rho_a, rho_b,
                                        pos_diff, distance, system, particle, neighbor)
+    h_a = smoothing_length(system, particle)
+    h_b = smoothing_length(system, neighbor)
+
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    h = smoothing_length(system, particle) + smoothing_length(system, neighbor)
-    # `clamp_distance` makes this safe for `distance == 0` and computes a zero result
-    # in that case to avoid branching in the hot loop.
-    return div_fast((rho_a - rho_b), h * clamp_distance(distance, h)) * pos_diff
+    return div_fast((rho_a - rho_b) * distance, h_a + h_b)
 end
 
 @doc raw"""
@@ -102,8 +95,7 @@ term, which is nicely written down by [Antuono (2012)](@cite Antuono2012).
 The term ``\psi_{ab}`` in the continuity equation in
 [`AbstractDensityDiffusion`](@ref TrixiParticles.AbstractDensityDiffusion) is defined by
 ```math
-\psi_{ab} = 2\left(\rho_a - \rho_b - \frac{1}{2}\big(\nabla\rho^L_a + \nabla\rho^L_b\big) \cdot r_{ab}\right)
-    \frac{r_{ab}}{\Vert r_{ab} \Vert^2},
+\psi_{ab} = 2(\rho_a - \rho_b) - \left(\nabla\rho^L_a + \nabla\rho^L_b\right) \cdot r_{ab},
 ```
 where ``\rho_a`` and ``\rho_b`` denote the densities of particles ``a`` and ``b`` respectively
 and ``r_{ab} = r_a - r_b`` is the difference of the coordinates of particles ``a`` and ``b``.
@@ -157,28 +149,22 @@ function allocate_buffer(initial_condition, density_diffusion, buffer)
     return allocate_buffer(initial_condition, buffer), density_diffusion
 end
 
-@propagate_inbounds function density_diffusion_psi(density_diffusion::DensityDiffusionAntuono,
-                                                   rho_a, rho_b, pos_diff, distance, system,
+@propagate_inbounds function density_diffusion_psi(::DensityDiffusionAntuono, rho_a, rho_b,
+                                                   pos_diff, distance, system,
                                                    particle, neighbor)
     (; density_diffusion_normalized_density_gradient) = system.cache
 
     # First term by Molteni & Colagrossi
-    result = 2 * (rho_a - rho_b)
+    psi = 2 * (rho_a - rho_b)
 
     # Second correction term
     normalized_gradient_a = extract_svector(density_diffusion_normalized_density_gradient,
                                             system, particle)
     normalized_gradient_b = extract_svector(density_diffusion_normalized_density_gradient,
                                             system, neighbor)
-    result -= dot(normalized_gradient_a + normalized_gradient_b, pos_diff)
+    psi -= dot(normalized_gradient_a + normalized_gradient_b, pos_diff)
 
-    # Since this is one of the most performance critical functions, using fast divisions
-    # here gives a significant speedup on GPUs.
-    # See the docs page "Development" for more details on `div_fast`.
-    # `clamp_distance` makes this safe for `distance == 0` and computes a zero result
-    # in that case to avoid branching in the hot loop.
-    distance_ = clamp_distance(distance, smoothing_length(system, particle))
-    return div_fast(result, distance_^2) * pos_diff
+    return psi
 end
 
 function update!(density_diffusion::DensityDiffusionAntuono, v, u, system, semi)
@@ -221,26 +207,33 @@ function update!(density_diffusion::DensityDiffusionAntuono, v, u, system, semi)
     return density_diffusion
 end
 
+# Add the density diffusion term `δ * h_ab * c * V_b * ψ_ab * (r_ab ⋅ ∇W_ab) / |r_ab|^2`.
+# Only `ψ_ab` depends on the density diffusion formulation.
 @propagate_inbounds function add_density_diffusion(drho_particle,
                                                    density_diffusion::AbstractDensityDiffusion,
                                                    particle_system::Union{AbstractFluidSystem,
                                                                           OpenBoundarySystem{<:BoundaryModelDynamicalPressureZhang}},
                                                    particle, neighbor, pos_diff,
                                                    distance, m_b, rho_a, rho_b, grad_kernel)
+    (; delta) = density_diffusion
+    sound_speed = system_sound_speed(particle_system)
+
+    h_a = smoothing_length(particle_system, particle)
+    h_b = smoothing_length(particle_system, neighbor)
+    h_ab = (h_a + h_b) / 2
+
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
     volume_b = div_fast(m_b, rho_b)
+
     psi = density_diffusion_psi(density_diffusion, rho_a, rho_b, pos_diff, distance,
                                 particle_system, particle, neighbor)
-    density_diffusion_term = volume_b * dot(psi, grad_kernel)
 
-    smoothing_length_avg = (smoothing_length(particle_system, particle) +
-                            smoothing_length(particle_system, neighbor)) / 2
+    # `(r_ab ⋅ ∇W_ab) / |r_ab|^2`.
+    factor = radial_factor(grad_kernel, pos_diff, distance, h_a)
 
-    (; delta) = density_diffusion
-    sound_speed = system_sound_speed(particle_system)
-    drho_particle += delta * smoothing_length_avg * sound_speed * density_diffusion_term
+    drho_particle += delta * h_ab * sound_speed * volume_b * psi * factor
 
     return drho_particle
 end
