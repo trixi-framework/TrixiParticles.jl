@@ -816,13 +816,12 @@ function restart_v(system::OpenBoundarySystem, data)
     return v_total
 end
 
-function restore_previous_state!(system::OpenBoundarySystem, file)
+function restore_previous_state!(system::OpenBoundarySystem, values, file)
     # We cannot simply use `update_boundary_zone_indices!` because rounding errors during file I/O
     # may result in particles being located outside their intended boundary zone, even though they
     # were written as active particles.
     set_zero!(system.boundary_zone_indices)
 
-    values = vtk2trixi(file; create_initial_condition=false)
     system.boundary_zone_indices[each_integrated_particle(system)] .= values.zone_id
 
     # With a fluid with particle refinement, the particles carry the masses and smoothing

@@ -154,7 +154,7 @@
         error_str = "restart file '$(files_uniform[1])' has no field(s) 'mass', " *
                     "'smoothing_length', 'target_spacing'. Systems with particle " *
                     "refinement can only be restarted from files that were written by " *
-                    "a simulation with particle refinement"
+                    "a simulation with particle refinement."
         @test_throws ArgumentError(error_str) semidiscretize(create_semi(), (0.0, 1.0);
                                                              restart_with=files_uniform)
     end
@@ -214,5 +214,69 @@
               open_boundary.smoothing_length[particles]
         @test open_boundary_restart.mass[2] == 0.123
         @test open_boundary_restart.smoothing_length[2] == 0.0456
+    end
+
+    @testset verbose=true "Reusing `ode` After Resize Throws and `needs_startup` Resets" begin
+        fluid_system = EntropicallyDampedSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, sound_speed,
+                                                   particle_refinement=refinement,
+                                                   buffer_size=4)
+        semi = Semidiscretization(fluid_system,
+                                  WallBoundarySystem(tank.boundary, boundary_model);
+                                  neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.001))
+        cb = TrixiParticles.ParticleRefinementCallback()
+        integrator = init(ode, SymplecticPositionVerlet(), dt=1e-4, save_everystep=false,
+                          callback=cb)
+
+        @test !integrator.p.semi.systems[1].cache.needs_startup[]
+        @test_throws ArgumentError("`semi` was resized in place by a previous simulation. " *
+                                   "Call `semidiscretize` again before solving.") init(ode,
+                                                                                       SymplecticPositionVerlet(),
+                                                                                       dt=1e-4,
+                                                                                       save_everystep=false,
+                                                                                       callback=cb)
+    end
+
+    @testset verbose=true "WCSPH Restart" begin
+        fluid_wcsph = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                  smoothing_length, state_equation,
+                                                  density_calculator=ContinuityDensity(),
+                                                  particle_refinement=refinement,
+                                                  buffer_size=4)
+        semi_w = Semidiscretization(fluid_wcsph,
+                                    WallBoundarySystem(tank.boundary, boundary_model);
+                                    neighborhood_search,
+                                    parallelization_backend=SerialBackend())
+        ode_w = semidiscretize(semi_w, (0.0, 0.001))
+        integrator_w = init(ode_w, SymplecticPositionVerlet(), dt=1e-4,
+                            save_everystep=false,
+                            callback=TrixiParticles.ParticleRefinementCallback())
+        step!(integrator_w)
+        semi_w = integrator_w.p.semi
+        fs_w = semi_w.systems[1]
+
+        dir_w = mktempdir()
+        trixi2vtk(integrator_w.u, semi_w, integrator_w.t; output_directory=dir_w,
+                  overwrite=false)
+        files_w = (joinpath(dir_w, "fluid_1.vtu"), joinpath(dir_w, "boundary_1.vtu"))
+
+        fluid_wcsph2 = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, state_equation,
+                                                   density_calculator=ContinuityDensity(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size=4)
+        semi_w2 = Semidiscretization(fluid_wcsph2,
+                                     WallBoundarySystem(tank.boundary, boundary_model);
+                                     neighborhood_search,
+                                     parallelization_backend=SerialBackend())
+        ode_w_restart = semidiscretize(semi_w2, (0.0, 0.002); restart_with=files_w)
+        fs_w_restart = ode_w_restart.p.semi.systems[1]
+
+        @test count_active(fs_w_restart) == count_active(fs_w)
+        @test !fs_w_restart.cache.needs_startup[]
+        active_w = TrixiParticles.each_active_particle(fs_w)
+        @test fs_w_restart.mass[1:length(active_w)] == fs_w.mass[active_w]
     end
 end

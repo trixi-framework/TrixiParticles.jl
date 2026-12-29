@@ -94,6 +94,13 @@ function initial_refinement!(cb::ParticleRefinementCallback, u, t, integrator)
     semi = integrator.p.semi
     check_refinement_buffers(semi)
 
+    v_ode, u_ode = integrator.u.x
+    if length(v_ode) != sum(length, semi.ranges_v) ||
+       length(u_ode) != sum(length, semi.ranges_u)
+        throw(ArgumentError("`semi` was resized in place by a previous simulation. " *
+                            "Call `semidiscretize` again before solving."))
+    end
+
     # After a restart, the particles are already graded and the startup is skipped
     any_needs_refinement_startup(semi) || return integrator
 
@@ -106,6 +113,10 @@ function initial_refinement!(cb::ParticleRefinementCallback, u, t, integrator)
         apply_refinement!(integrator) do semi, v_ode, u_ode
             refinement_startup!(semi, v_ode, u_ode, n_rounds)
         end
+    end
+
+    foreach_system(semi) do system
+        set_needs_refinement_startup!(system, false)
     end
 
     return integrator

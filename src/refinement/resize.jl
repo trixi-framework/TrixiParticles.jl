@@ -216,8 +216,8 @@ function resize_system!(system::AbstractFluidSystem, n)
     refinement = get_refinement(system)
     (; reference_density) = refinement
 
-    # `initial_condition` keeps the initial particles and buffer particles. Restarting
-    # from a resized system is not supported yet.
+    # `initial_condition` keeps the initial particles and buffer particles;
+    # `resize_systems_for_restart!` resizes the system when restarting from a larger file.
     #
     # The new particles are inactive placeholders. Their values are set when they are
     # activated.

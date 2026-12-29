@@ -37,7 +37,7 @@ function set_initial_conditions!(v0_ode, u0_ode, semi, restart_with::Tuple{Varar
         v0_system .= Adapt.adapt(semi.parallelization_backend, v_restart)
         u0_system .= Adapt.adapt(semi.parallelization_backend, u_restart)
 
-        restore_previous_state!(system, restart_file)
+        restore_previous_state!(system, restart_data, restart_file)
     end
 end
 
@@ -92,21 +92,20 @@ function write_density_and_pressure!(v_restart, system::EntropicallyDampedSPHSys
     return v_restart
 end
 
-restore_previous_state!(system, restart_file) = system
+restore_previous_state!(system, data, restart_file) = system
 
-function restore_previous_state!(system::AbstractFluidSystem, restart_file)
-    return restore_previous_state!(system, get_refinement(system), restart_file)
+function restore_previous_state!(system::AbstractFluidSystem, data, restart_file)
+    return restore_previous_state!(system, get_refinement(system), data, restart_file)
 end
 
-restore_previous_state!(system, ::Nothing, restart_file) = system
+restore_previous_state!(system, ::Nothing, data, restart_file) = system
 
 # Restore the data that changes with particle refinement (see `write2vtk_refinement!`).
 # `restart_u` has already placed the particles of the file at the beginning of the system.
-function restore_previous_state!(system, refinement, restart_file)
+function restore_previous_state!(system, refinement, data, restart_file)
     (; reference_density) = refinement
     (; target_spacing) = system.cache
 
-    data = vtk2trixi(restart_file; create_initial_condition=false)
     check_refinement_restart_data(data, (:mass, :smoothing_length, :target_spacing),
                                   restart_file)
     restore_masses_and_smoothing_lengths!(system, data)
@@ -131,7 +130,7 @@ function restore_previous_state!(system, refinement, restart_file)
 end
 
 # Restore the masses and smoothing lengths of the particles of the restart file, which
-# `restart_u` has placed at the beginning of the system
+# `restart_u` has placed at the beginning of the system.
 function restore_masses_and_smoothing_lengths!(system, data)
     for particle in eachindex(data.mass)
         set_particle_mass!(system, particle, data.mass[particle])
@@ -148,7 +147,7 @@ function check_refinement_restart_data(data, fields, restart_file)
     throw(ArgumentError("restart file '$restart_file' has no field(s) " *
                         join(("'$field'" for field in missing_fields), ", ") * ". " *
                         "Systems with particle refinement can only be restarted from " *
-                        "files that were written by a simulation with particle refinement"))
+                        "files that were written by a simulation with particle refinement."))
 end
 
 function initialize_neighborhood_searches!(semi, u0_ode,
