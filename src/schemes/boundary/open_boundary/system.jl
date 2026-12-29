@@ -737,8 +737,15 @@ function interpolate_velocity!(system::OpenBoundarySystem, boundary_zone,
 
         # We can do this because we require the neighborhood search to support querying neighbors
         # of arbitrary positions (see `PointNeighbors.requires_update` and `check_configuration`).
-        foreach_point_neighbor(system, neighbor_system, sample_points, neighbor_coords,
-                               semi; points) do point, neighbor, pos_diff, distance
+        # Call `PointNeighbors.foreach_point_neighbor` directly because `sample_points`
+        # are arbitrary positions, not particles of `system`.
+        neighborhood_search = get_neighborhood_search(system, neighbor_system, semi)
+        foreach_point_neighbor(sample_points, neighbor_coords, neighborhood_search;
+                               points,
+                               parallelization_backend=semi.parallelization_backend) do point,
+                                                                                        neighbor,
+                                                                                        pos_diff,
+                                                                                        distance
             m_b = @inbounds hydrodynamic_mass(neighbor_system, neighbor)
             rho_b = @inbounds current_density(v_neighbor, neighbor_system, neighbor)
             volume_b = m_b / rho_b

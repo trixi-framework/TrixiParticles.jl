@@ -136,6 +136,21 @@
         end
     end
 
+    @testset verbose=true "Average Pressure" begin
+        # The particles are 0.15 apart, inside the search radius 0.24 of the largest
+        # smoothing length. They only average each other's pressure if they are within
+        # the larger of both compact supports `2 h`.
+        function average_pressure(smoothing_lengths)
+            system = edac_system(pair; average_pressure_reduction=true)
+            _, semi = rhs(system; smoothing_lengths)
+
+            return semi.systems[1].cache.pressure_average
+        end
+
+        @test average_pressure([0.07, 0.07]) == [50.0, 20.0]
+        @test average_pressure([0.07, 0.08]) ≈ [35.0, 35.0]
+    end
+
     @testset verbose=true "Fluid-Fluid Pair" begin
         h_a, h_b = 0.1, 0.12
         beta_a = pair_beta(h_a, 0.5, 1100.0)

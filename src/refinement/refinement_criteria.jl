@@ -217,12 +217,6 @@ function apply_spatial_criterion!(system,
     foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords, semi;
                            points=each_integrated_particle(system)) do particle, neighbor,
                                                                        _, distance
-        # Only boundary particles within the compact support of the pair count.
-        # The neighborhood search can also return pairs that are further apart.
-        # The neighborhood search makes sure that `particle` and `neighbor` are in bounds.
-        (@inbounds pair_in_support(system, neighbor_system, particle, neighbor,
-                                   distance)) || return
-
         # Not `initial_condition.particle_spacing`: a `RigidBodySystem` overrides it,
         # and it is `-1` for an initial condition without a spacing.
         # Convert it, so that a `Float64` boundary does not promote a `Float32` fluid.
@@ -464,12 +458,6 @@ function add_vorticity!(system,
     foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords, semi;
                            points=each_integrated_particle(system)) do particle, neighbor,
                                                                        pos_diff, distance
-        # Skip pairs outside of the compact supports of both particles. Their kernel
-        # gradients are zero, so this only saves work.
-        # The neighborhood search makes sure that `particle` and `neighbor` are in bounds.
-        (@inbounds pair_in_support(system, neighbor_system, particle, neighbor,
-                                   distance)) || return
-
         # Skip the particle itself and neighbors with (almost) the same position,
         # where the kernel gradient would divide by zero (see `almostzero`)
         distance < almostzero(@inbounds smoothing_length(system, particle)) && return

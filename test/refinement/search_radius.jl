@@ -381,4 +381,76 @@
             @test all(isfinite, dv)
         end
     end
+
+    @testset verbose=true "Variable Smoothing Length Pair Filtering" begin
+        # Two fluid particles 0.15 apart; search radius is `2 * 0.12 = 0.24`.
+        # With `h_a = h_b = 0.07`, the larger compact support is `0.14 < 0.15` -> skipped.
+        # With `h_a = 0.07, h_b = 0.08`, `2 * max(h_a, h_b) = 0.16 >= 0.15` -> visited.
+        fluid_ic = InitialCondition(; coordinates=[0.0 0.15; 0.0 0.0],
+                                    mass=[0.5, 0.5], density=[1000.0, 1000.0],
+                                    particle_spacing=0.1)
+        fluid_system = EntropicallyDampedSPHSystem(fluid_ic; smoothing_kernel,
+                                                   smoothing_length=0.12, sound_speed,
+                                                   particle_refinement=refinement,
+                                                   buffer_size=2)
+        wall_ic = InitialCondition(; coordinates=[0.15; 0.0;;], mass=[0.5],
+                                   density=[1000.0], particle_spacing=0.1)
+        wall_model = BoundaryModelMonaghanKajtar(0.1, 0.1, 0.1, 0.1)
+        wall_system = WallBoundarySystem(wall_ic, wall_model)
+
+        # Fluid-fluid pair filtering
+        semi_ff = Semidiscretization(fluid_system; neighborhood_search=grid_nhs,
+                                     parallelization_backend=SerialBackend())
+        v_ode, u_ode = semidiscretize(semi_ff, (0.0, 0.0)).u0.x
+        TrixiParticles.update_nhs!(semi_ff, u_ode)
+        u_fluid = TrixiParticles.wrap_u(u_ode, fluid_system, semi_ff)
+        coords_ff = TrixiParticles.current_coordinates(u_fluid, fluid_system)
+
+        function count_pairs(sys1, sys2, c1, c2, semi)
+            points = TrixiParticles.each_integrated_particle(sys1)
+            counts = zeros(Int, length(points))
+            TrixiParticles.foreach_point_neighbor(sys1, sys2, c1, c2, semi;
+                                                  points) do p, _, _, _
+                counts[p] += 1
+            end
+            return counts
+        end
+
+        TrixiParticles.set_particle_smoothing_length!(fluid_system, 1, 0.07)
+        TrixiParticles.set_particle_smoothing_length!(fluid_system, 2, 0.07)
+        @test count_pairs(fluid_system, fluid_system, coords_ff, coords_ff, semi_ff) ==
+              [1, 1]
+
+        TrixiParticles.set_particle_smoothing_length!(fluid_system, 2, 0.08)
+        @test count_pairs(fluid_system, fluid_system, coords_ff, coords_ff, semi_ff) ==
+              [2, 2]
+
+        # Monaghan-Kajtar wall-fluid pair filtering
+        fluid_one = InitialCondition(; coordinates=[0.0; 0.0;;], mass=[0.5],
+                                     density=[1000.0], particle_spacing=0.1)
+        fluid_mk = EntropicallyDampedSPHSystem(fluid_one; smoothing_kernel,
+                                               smoothing_length=0.12, sound_speed,
+                                               particle_refinement=refinement,
+                                               buffer_size=2)
+        semi_mk = Semidiscretization(fluid_mk, wall_system;
+                                     neighborhood_search=grid_nhs,
+                                     parallelization_backend=SerialBackend())
+        _, u_mk_ode = semidiscretize(semi_mk, (0.0, 0.0)).u0.x
+        TrixiParticles.update_nhs!(semi_mk, u_mk_ode)
+        c_f = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_mk_ode, fluid_mk,
+                                                                       semi_mk),
+                                                 fluid_mk)
+        c_w = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_mk_ode,
+                                                                       wall_system,
+                                                                       semi_mk),
+                                                 wall_system)
+
+        TrixiParticles.set_particle_smoothing_length!(fluid_mk, 1, 0.07)
+        @test count_pairs(fluid_mk, wall_system, c_f, c_w, semi_mk) == [0]
+        @test !TrixiParticles.pair_in_support(wall_system, fluid_mk, 1, 1, 0.15)
+
+        TrixiParticles.set_particle_smoothing_length!(fluid_mk, 1, 0.08)
+        @test count_pairs(fluid_mk, wall_system, c_f, c_w, semi_mk) == [1]
+        @test TrixiParticles.pair_in_support(wall_system, fluid_mk, 1, 1, 0.15)
+    end
 end

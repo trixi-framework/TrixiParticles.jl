@@ -2,13 +2,37 @@
 # Loop over all pairs of particles and neighbors within the kernel cutoff.
 # `f(particle, neighbor, pos_diff, distance)` is called for every particle-neighbor pair.
 # By default, loop over `eachparticle(system)`.
-@inline function PointNeighbors.foreach_point_neighbor(f, system::AbstractSystem,
+@inline function PointNeighbors.foreach_point_neighbor(f::F, system::AbstractSystem,
                                                        neighbor_system::AbstractSystem,
                                                        system_coords, neighbor_coords, semi;
                                                        points=eachparticle(system),
-                                                       parallelization_backend=semi.parallelization_backend)
+                                                       parallelization_backend=semi.parallelization_backend) where {F}
     neighborhood_search = get_neighborhood_search(system, neighbor_system, semi)
+    foreach_point_neighbor_impl(f,
+                                Val(has_variable_smoothing_length(system,
+                                                                  neighbor_system)),
+                                system, neighbor_system, system_coords,
+                                neighbor_coords, neighborhood_search;
+                                points, parallelization_backend)
+end
+
+@inline function foreach_point_neighbor_impl(f::F, ::Val{false}, system, neighbor_system,
+                                             system_coords, neighbor_coords,
+                                             neighborhood_search; points,
+                                             parallelization_backend) where {F}
     foreach_point_neighbor(f, system_coords, neighbor_coords, neighborhood_search;
+                           points, parallelization_backend)
+end
+
+# With variable smoothing lengths, `GridNeighborhoodSearch` uses a uniform search radius
+# (the compact support of the largest smoothing length), so pairs outside the larger of
+# both compact supports must be skipped.
+@inline function foreach_point_neighbor_impl(f::F, ::Val{true}, system, neighbor_system,
+                                             system_coords, neighbor_coords,
+                                             neighborhood_search; points,
+                                             parallelization_backend) where {F}
+    f_ = skip_unsupported_pairs(f, system, neighbor_system, nothing)
+    foreach_point_neighbor(f_, system_coords, neighbor_coords, neighborhood_search;
                            points, parallelization_backend)
 end
 
@@ -943,6 +967,20 @@ end
 # don't contribute. A pair within the larger of both compact supports interacts, also
 # beyond the compact support of the particle with the smaller smoothing length.
 
+# Wrap `f` to skip pairs outside of the larger of both compact supports
+@inline function skip_unsupported_pairs(f::F, system, neighbor_system,
+                                        skip_value) where {F}
+    return @inline function (particle, neighbor, pos_diff, distance)
+        # The neighborhood search makes sure that `particle` and `neighbor` are in bounds
+        if !(@inbounds pair_in_support(system, neighbor_system, particle, neighbor,
+                                       distance))
+            return skip_value
+        end
+
+        return f(particle, neighbor, pos_diff, distance)
+    end
+end
+
 # Whether a pair is within the larger of both compact supports
 @propagate_inbounds function pair_in_support(system, neighbor_system, particle, neighbor,
                                              distance)
@@ -959,16 +997,16 @@ end
                                              particle, neighbor, distance)
     h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
 
-    return distance <= compact_support(pair_smoothing_kernel(system), max(h_a, h_b))
+    return distance <= compact_support(pair_smoothing_kernel(system, neighbor_system),
+                           max(h_a, h_b))
 end
 
-# The smoothing lengths used for the hydrodynamic interaction of a pair.
-# `system` must be a system with its own smoothing length for this interaction, so pass
-# the fluid system first when the other system is a structure.
+# The smoothing lengths used for the hydrodynamic interaction of a pair
 @propagate_inbounds function pair_smoothing_lengths(system, neighbor_system, particle,
                                                     neighbor)
-    h_a = pair_smoothing_length(system, particle, nothing)
-    h_b = pair_smoothing_length(neighbor_system, neighbor, h_a)
+    h_a_ = pair_smoothing_length(system, particle, nothing)
+    h_b = pair_smoothing_length(neighbor_system, neighbor, h_a_)
+    h_a = isnothing(h_a_) ? h_b : h_a_
 
     return h_a, h_b
 end
@@ -1005,4 +1043,15 @@ end
 
 @inline function pair_smoothing_kernel(system::TotalLagrangianSPHSystem)
     return system.boundary_model.smoothing_kernel
+end
+
+@inline function pair_smoothing_kernel(::Union{WallBoundarySystem{<:BoundaryModelMonaghanKajtar},
+                                               RigidBodySystem{<:BoundaryModelMonaghanKajtar},
+                                               TotalLagrangianSPHSystem{<:BoundaryModelMonaghanKajtar}})
+    return nothing
+end
+
+@inline function pair_smoothing_kernel(system, neighbor_system)
+    kernel_ = pair_smoothing_kernel(system)
+    return isnothing(kernel_) ? pair_smoothing_kernel(neighbor_system) : kernel_
 end
