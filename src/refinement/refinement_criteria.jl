@@ -35,9 +35,11 @@ end
 region_criterion = SolutionRefinementCriterion(region_target_spacing)
 ```
 
-A solution criterion can only decrease the target spacing,
-and it does not apply to particles near boundaries (see [`SpatialRefinementCriterion`](@ref)).
-With multiple solution criteria, the smallest requested spacing is used.
+A solution criterion acts as an upper bound on the target spacing (applied after
+[`update_target_spacing!`](@ref)) and does not apply to particles near boundaries
+(see [`SpatialRefinementCriterion`](@ref)). Particles finer than the requested spacing can
+still coarsen smoothly up to it. With multiple solution criteria, the smallest requested
+spacing is used.
 
 !!! note "GPU"
     The function is called for all particles in parallel, which is a GPU kernel when
@@ -56,7 +58,7 @@ struct SolutionRefinementCriterion{F} <: AbstractRefinementCriterion
 end
 
 # Set the target spacing of the particles in the regions of the refinement criteria
-# and mark them as fixed for the target spacing update (Alg. 4 in Haftu et al.).
+# (Alg. 4 in Haftu et al.).
 @inline apply_refinement_criteria!(system, v_ode, u_ode, semi) = system
 
 @inline function apply_refinement_criteria!(system::AbstractFluidSystem, v_ode, u_ode, semi)
@@ -66,29 +68,34 @@ end
 @inline apply_refinement_criteria!(system, ::Nothing, v_ode, u_ode, semi) = system
 
 function apply_refinement_criteria!(system, refinement, v_ode, u_ode, semi)
+    apply_spatial_criteria!(system, refinement, v_ode, u_ode, semi)
+    apply_solution_criteria!(system, refinement, v_ode, u_ode, semi)
+
+    return system
+end
+
+@inline apply_spatial_criteria!(system, v_ode, u_ode, semi) = system
+
+@inline function apply_spatial_criteria!(system::AbstractFluidSystem, v_ode, u_ode, semi)
+    return apply_spatial_criteria!(system, get_refinement(system), v_ode, u_ode, semi)
+end
+
+@inline apply_spatial_criteria!(system, ::Nothing, v_ode, u_ode, semi) = system
+
+function apply_spatial_criteria!(system, refinement, v_ode, u_ode, semi)
     (; refinement_criteria) = refinement
 
     # The target spacing persists between refinement calls and is not reset here.
-    # Only reset which particles are fixed in this call.
+    # Only reset which particles are fixed by spatial criteria in this call.
     set_zero!(system.cache.is_fixed)
 
-    # The spatial criteria run first, since the solution criteria skip the particles
-    # that the spatial criteria fixed (`MarkBoundary` before `SolutionAdaptive`
-    # in the code of Haftu et al.).
-    # Split the criteria by type once.
     spatial_criteria = filter(criterion -> criterion isa SpatialRefinementCriterion,
                               refinement_criteria)
-    solution_criteria = filter(criterion -> criterion isa SolutionRefinementCriterion,
-                               refinement_criteria)
 
     if !isempty(spatial_criteria)
         foreach_system(semi) do neighbor_system
             apply_spatial_criterion!(system, neighbor_system, v_ode, u_ode, semi)
         end
-    end
-
-    if !isempty(solution_criteria)
-        apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
     end
 
     return system
@@ -140,6 +147,23 @@ function apply_spatial_criterion!(system,
     return system
 end
 
+@inline apply_solution_criteria!(system, v_ode, u_ode, semi) = system
+
+@inline function apply_solution_criteria!(system::AbstractFluidSystem, v_ode, u_ode, semi)
+    return apply_solution_criteria!(system, get_refinement(system), v_ode, u_ode, semi)
+end
+
+@inline apply_solution_criteria!(system, ::Nothing, v_ode, u_ode, semi) = system
+
+function apply_solution_criteria!(system, refinement::ParticleRefinement, v_ode, u_ode,
+                                  semi)
+    solution_criteria = filter(criterion -> criterion isa SolutionRefinementCriterion,
+                               refinement.refinement_criteria)
+    isempty(solution_criteria) && return system
+
+    return apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
+end
+
 function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
     (; target_spacing, is_fixed) = system.cache
     (; max_spacing) = get_refinement(system)
@@ -160,11 +184,10 @@ function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
         # The criteria are only active where they request a spacing below `max_spacing`
         requested_spacing < max_spacing || return
 
-        # A solution criterion can only decrease the spacing of the previous call.
-        # TODO: Revisit coarsening across nested criteria with `refinement/graded-inflow`.
+        # A solution criterion acts as an upper bound on the target spacing without
+        # fixing `is_fixed`, so finer particles can still coarsen up to it.
         @inbounds target_spacing[particle] = min(target_spacing[particle],
                                                  requested_spacing)
-        @inbounds is_fixed[particle] = true
     end
 
     return system

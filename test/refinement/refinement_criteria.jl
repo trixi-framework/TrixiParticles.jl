@@ -195,8 +195,9 @@
         # particles near boundaries, so they keep the boundary spacing.
         @test all(target_spacing[near_wall] .== wall_spacing)
 
-        # All other particles take the target spacing and are fixed
-        @test all(is_fixed)
+        # All other particles take the target spacing without being marked fixed
+        @test all(is_fixed[near_wall])
+        @test !any(is_fixed[far_from_wall])
         @test all(target_spacing[far_from_wall] .== target)
 
         # A finer spacing of the previous call is kept away from boundaries,
@@ -220,7 +221,28 @@
 
         @test all(target_spacing[near_wall] .== wall_spacing)
         @test all(target_spacing[far_from_wall] .== target)
-        @test all(is_fixed)
+        @test all(is_fixed[near_wall])
+        @test !any(is_fixed[far_from_wall])
+    end
+
+    @testset "Solution Criterion Allows Coarsening Up To Requested Spacing" begin
+        target = 0.08
+        fluid_system, semi, v_ode, u_ode = setup(solution_criterion(target))
+        (; target_spacing) = fluid_system.cache
+
+        # Finer particles coarsen by `spacing_ratio` per call
+        target_spacing .= 0.03
+        TrixiParticles.apply_spatial_criteria!(fluid_system, v_ode, u_ode, semi)
+        TrixiParticles.update_target_spacing!(fluid_system, v_ode, u_ode, semi)
+        TrixiParticles.apply_solution_criteria!(fluid_system, v_ode, u_ode, semi)
+        @test all(target_spacing .≈ 1.05 * 0.03)
+
+        # Coarsening is capped at the requested upper bound (`0.08 < max_spacing`)
+        target_spacing .= 0.078
+        TrixiParticles.apply_spatial_criteria!(fluid_system, v_ode, u_ode, semi)
+        TrixiParticles.update_target_spacing!(fluid_system, v_ode, u_ode, semi)
+        TrixiParticles.apply_solution_criteria!(fluid_system, v_ode, u_ode, semi)
+        @test all(target_spacing .== target)
     end
 
     @testset "Solution Criterion Without Spatial Criterion" begin
@@ -231,7 +253,7 @@
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
         # Without a spatial criterion, the boundary spacing is not used
-        @test all(is_fixed)
+        @test !any(is_fixed)
         @test all(target_spacing .== target)
     end
 
@@ -253,7 +275,7 @@
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
         # The smallest requested spacing is used
-        @test all(is_fixed)
+        @test !any(is_fixed)
         @test all(target_spacing[x .< 0.5] .== 0.08)
         @test all(target_spacing[x .>= 0.5] .== 0.03)
     end
@@ -279,8 +301,10 @@
 
         TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
-        @test all(is_fixed[1:n_fluid])
+        @test all(is_fixed[1:n_fluid][near_wall])
+        @test !any(is_fixed[1:n_fluid][far_from_wall])
         @test !any(is_fixed[inactive])
+        @test all(target_spacing[1:n_fluid][far_from_wall] .== 0.03)
         @test all(target_spacing[inactive] .== particle_spacing)
     end
 end

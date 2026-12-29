@@ -361,11 +361,14 @@ function refinement!(semi, v_ode, u_ode)
         neighborhood_search = get_neighborhood_search(system, semi)
         update_nhs!(neighborhood_search, system, system, u, u, semi)
 
-        # Set the target spacing near boundaries and in criterion regions (Alg. 4)
-        apply_refinement_criteria!(system, v_ode, u_ode, semi)
+        # Set the target spacing near boundaries (spatial criteria)
+        apply_spatial_criteria!(system, v_ode, u_ode, semi)
 
         # Update the target spacing of all other particles (Alg. 1)
         update_target_spacing!(system, v_ode, u_ode, semi)
+
+        # Apply solution criteria as an upper bound on non-boundary-fixed particles
+        apply_solution_criteria!(system, v_ode, u_ode, semi)
     end
 
     # Merge before splitting, every particle below `m_max` is a candidate (Alg. 3).
