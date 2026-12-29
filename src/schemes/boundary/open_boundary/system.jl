@@ -117,9 +117,13 @@ function OpenBoundarySystem(boundary_zones::Union{BoundaryZone, Nothing}...;
     smoothing_length = initial_smoothing_length(fluid_system)
 
     if has_variable_smoothing_length(fluid_system)
-        boundary_smoothing_length = spacing_to_smoothing_length(fluid_system,
-                                                                initial_conditions.particle_spacing)
-        smoothing_length = fill(boundary_smoothing_length, nparticles(initial_conditions))
+        refinement = get_refinement(fluid_system)
+        NDIMS = ndims(initial_conditions)
+        smoothing_length = map(mass) do m
+            dx_p = m > 0 ? (m / refinement.reference_density)^(1 / NDIMS) :
+                   initial_conditions.particle_spacing
+            spacing_to_smoothing_length(fluid_system, dx_p)
+        end
     end
 
     boundary_candidates = fill(false, nparticles(initial_conditions))
@@ -530,10 +534,6 @@ end
         return system
     end
 
-    # The particle can carry the smoothing length and the mass of a fluid particle
-    # that was converted into this zone, so reset both to the values of the zone.
-    set_particle_smoothing_length!(system, particle, initial_smoothing_length(system))
-
     impose_rest_density!(v, system, particle, system.boundary_model)
 
     # Ensure the mass matches the density and the volume of an open boundary particle
@@ -541,6 +541,13 @@ end
     volume = boundary_zone.initial_condition.particle_spacing^ndims(system)
     set_variable_particle_mass!(system, particle,
                                 current_density(v, system, particle) * volume)
+
+    # In a bidirectional zone (or with variable-spacing inflow), restore the particle's
+    # own smoothing length from its mass rather than a single global value.
+    h_reset = has_variable_smoothing_length(system) ?
+              spacing_to_smoothing_length(system, particle_spacing(system, particle)) :
+              initial_smoothing_length(system)
+    set_particle_smoothing_length!(system, particle, h_reset)
 
     impose_rest_pressure!(v, system, particle, system.boundary_model)
 

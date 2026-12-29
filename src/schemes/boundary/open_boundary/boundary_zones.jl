@@ -272,8 +272,15 @@ function BoundaryZone(; boundary_face, face_normal, density, particle_spacing,
         ic.pressure .= pressure_ref.(coordinates_svector, 0)
     end
     if prescribed_density
-        ic.density .= density_ref.(coordinates_svector, 0)
-        ic.mass .= ic.density * ic.particle_spacing^NDIMS
+        new_density = density_ref.(coordinates_svector, 0)
+        if isnothing(initial_condition)
+            ic.density .= new_density
+            ic.mass .= ic.density * ic.particle_spacing^NDIMS
+        else
+            # Preserve per-particle volumes for user-supplied (possibly variable-mass) ICs.
+            ic.mass .= (ic.mass ./ ic.density) .* new_density
+            ic.density .= new_density
+        end
     end
     if prescribed_velocity
         ic.velocity .= stack(velocity_ref.(coordinates_svector, 0))
@@ -537,7 +544,7 @@ function current_boundary_zone(system, particle)
 end
 
 function remove_outside_particles(initial_condition, spanning_set, zone_origin)
-    (; coordinates, velocity, density, particle_spacing) = initial_condition
+    (; coordinates, velocity, density, mass, pressure, particle_spacing) = initial_condition
 
     in_zone = fill(true, nparticles(initial_condition))
 
@@ -548,8 +555,12 @@ function remove_outside_particles(initial_condition, spanning_set, zone_origin)
         in_zone[particle] = is_in_boundary_zone(spanning_set, particle_position)
     end
 
-    return InitialCondition(; coordinates=coordinates[:, in_zone], density=first(density),
-                            velocity=velocity[:, in_zone], particle_spacing)
+    return InitialCondition(; coordinates=coordinates[:, in_zone],
+                            velocity=velocity[:, in_zone],
+                            density=density[in_zone],
+                            mass=mass[in_zone],
+                            pressure=pressure[in_zone],
+                            particle_spacing)
 end
 
 function wrap_reference_function(function_::Nothing, ref_dummy)

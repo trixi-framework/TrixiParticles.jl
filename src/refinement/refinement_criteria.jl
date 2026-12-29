@@ -201,6 +201,17 @@ end
 
 @inline apply_spatial_criterion!(system, neighbor_system, v_ode, u_ode, semi) = system
 
+@propagate_inbounds function spatial_neighbor_spacing(refinement, neighbor_system, neighbor)
+    return boundary_particle_spacing(neighbor_system, neighbor)
+end
+
+@propagate_inbounds function spatial_neighbor_spacing(refinement,
+                                                      neighbor_system::OpenBoundarySystem,
+                                                      neighbor)
+    return clamp(particle_spacing(neighbor_system, neighbor),
+                 refinement.min_spacing, refinement.max_spacing)
+end
+
 function apply_spatial_criterion!(system,
                                   neighbor_system::Union{WallBoundarySystem,
                                                          TotalLagrangianSPHSystem,
@@ -208,6 +219,7 @@ function apply_spatial_criterion!(system,
                                                          OpenBoundarySystem},
                                   v_ode, u_ode, semi)
     (; target_spacing, is_fixed) = system.cache
+    refinement = get_refinement(system)
 
     u = wrap_u(u_ode, system, semi)
     u_neighbor = wrap_u(u_ode, neighbor_system, semi)
@@ -218,11 +230,12 @@ function apply_spatial_criterion!(system,
                            points=each_integrated_particle(system)) do particle, neighbor,
                                                                        _, distance
         # Not `initial_condition.particle_spacing`: a `RigidBodySystem` overrides it,
-        # and it is `-1` for an initial condition without a spacing.
+        # and `OpenBoundarySystem` uses per-particle spacing clamped to `[min, max]`.
         # Convert it, so that a `Float64` boundary does not promote a `Float32` fluid.
         neighbor_spacing = convert(eltype(system),
-                                   @inbounds boundary_particle_spacing(neighbor_system,
-                                                                       neighbor))
+                                   @inbounds spatial_neighbor_spacing(refinement,
+                                                                      neighbor_system,
+                                                                      neighbor))
 
         # The first boundary in this call overwrites the target spacing of the previous
         # call, further boundaries can only decrease it (`MarkBoundary` in the code
