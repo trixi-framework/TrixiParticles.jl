@@ -112,7 +112,8 @@ function WeaklyCompressibleSPHSystem(initial_condition; smoothing_kernel,
     ELTYPE = eltype(initial_condition)
     n_particles = nparticles(initial_condition)
 
-    mass = copy(initial_condition.mass)
+    # Use a `ConstantVector` if all particles have the same mass.
+    mass = constant_vector_or_copy(initial_condition.mass)
     pressure = similar(initial_condition.pressure)
 
     if ndims(smoothing_kernel) != NDIMS

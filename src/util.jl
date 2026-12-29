@@ -325,3 +325,30 @@ end
 
     return dest
 end
+
+# A vector with the same value in all entries.
+# This is used for particle masses when all particles have the same mass,
+# so that the mass does not have to be loaded from memory for each particle.
+struct ConstantVector{T} <: AbstractVector{T}
+    value  :: T
+    length :: Int
+end
+
+@inline Base.size(x::ConstantVector) = (x.length,)
+
+@inline function Base.getindex(x::ConstantVector, i::Int)
+    @boundscheck checkbounds(x, i)
+    return x.value
+end
+
+# A `ConstantVector` is immutable, so a copy can return the same vector (like for ranges).
+Base.copy(x::ConstantVector) = x
+
+# Use a `ConstantVector` if all entries of `x` are equal and a copy of `x` otherwise.
+function constant_vector_or_copy(x)
+    if !isempty(x) && all(==(first(x)), x)
+        return ConstantVector(first(x), length(x))
+    end
+
+    return copy(x)
+end
