@@ -137,7 +137,7 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `epsilon=0.01`: Parameter to prevent singularities.
 """
 struct ViscosityMorris{ELTYPE}
     nu::ELTYPE
@@ -184,11 +184,15 @@ end
     mu_a = nu_a * rho_a
     mu_b = nu_b * rho_b
 
+    # `clamp_distance` makes this safe for `distance == 0` and `epsilon == 0`.
+    # The result is then exactly zero, since `pos_diff` is exactly zero.
+    distance_ = clamp_distance(distance, h)
+
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
     dv_viscosity = div_fast(m_b * (mu_a + mu_b) * dot(pos_diff, grad_kernel),
-                            rho_a * rho_b * (distance^2 + epsilon * h^2)) * v_diff
+                            rho_a * rho_b * (distance_^2 + epsilon * h^2)) * v_diff
     dv_particle += viscosity_correction * dv_viscosity
 
     return dv_particle
@@ -202,14 +206,17 @@ Viscosity by [Adami (2012)](@cite Adami2012).
 See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemented viscosity models.
 
 # Keywords
-- `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities
+- `nu`: Kinematic viscosity. Must be positive.
+- `epsilon=0.01`: Parameter to prevent singularities.
 """
 struct ViscosityAdami{ELTYPE}
     nu::ELTYPE
     epsilon::ELTYPE
 
     function ViscosityAdami(; nu, epsilon=0.01)
+        # The harmonic mean of the dynamic viscosities is `0 / 0` for `nu == 0`.
+        nu > 0 || throw(ArgumentError("`nu` must be positive"))
+
         new{typeof(nu)}(nu, epsilon)
     end
 end
@@ -227,9 +234,13 @@ end
     volume_a = div_fast(m_a, rho_a)
     volume_b = div_fast(m_b, rho_b)
 
+    # `clamp_distance` makes this safe for `distance == 0` and `epsilon == 0`.
+    # The result is then exactly zero, since `pos_diff` is exactly zero.
+    distance_ = clamp_distance(distance, h)
+
     # eta_tilde = 2 * (eta_a * eta_b) / (eta_a + eta_b)
-    # tmp = eta_tilde / (distance^2 + epsilon * h^2) / m_a
-    tmp = div_fast(2 * eta_a * eta_b, (eta_a + eta_b) * (distance^2 + epsilon * h^2) * m_a)
+    # tmp = eta_tilde / (distance_^2 + epsilon * h^2) / m_a
+    tmp = div_fast(2 * eta_a * eta_b, (eta_a + eta_b) * (distance_^2 + epsilon * h^2) * m_a)
 
     # This formulation was introduced by Hu and Adams (2006). https://doi.org/10.1016/j.jcp.2005.09.001
     # They argued that the formulation is more flexible because of the possibility to formulate
@@ -320,9 +331,9 @@ and averaged as
 This model is appropriate for turbulent flows where unresolved scales contribute additional dissipation.
 
 # Keywords
-- `nu`:      Standard kinematic viscosity.
+- `nu`:      Standard kinematic viscosity. Must be positive.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities.
 """
 struct ViscosityAdamiSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -331,6 +342,10 @@ struct ViscosityAdamiSGS{ELTYPE}
 end
 
 function ViscosityAdamiSGS(; nu, C_S=0.1, epsilon=0.001)
+    # The harmonic mean of the dynamic viscosities is `0 / 0` for `nu == 0`
+    # and zero relative velocity.
+    nu > 0 || throw(ArgumentError("`nu` must be positive"))
+
     # The eltype is determined by the type of `nu`.
     return ViscosityAdamiSGS{typeof(nu)}(nu, C_S, epsilon)
 end
@@ -383,10 +398,13 @@ end
     # and then the Smagorinsky eddy viscosity:
     #   ν_SGS = (C_S * h̄)^2 * S_mag.
     #
+    # `clamp_distance` makes this safe for `distance == 0` and `epsilon == 0`.
+    distance_ = clamp_distance(distance, smoothing_length_average)
+
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    S_mag = div_fast(sqrt(dot(v_diff, v_diff)), (distance + epsilon))
+    S_mag = div_fast(sqrt(dot(v_diff, v_diff)), (distance_ + epsilon))
     nu_SGS = (viscosity.C_S * smoothing_length_average)^2 * S_mag
 
     # Effective kinematic viscosity is the sum of the standard and SGS parts.
@@ -444,7 +462,7 @@ This model is appropriate for turbulent flows where unresolved scales contribute
 # Keywords
 - `nu`:      Standard kinematic viscosity.
 - `C_S`:     Smagorinsky constant.
-- `epsilon=0.001`: Parameter to prevent singularities
+- `epsilon=0.001`: Parameter to prevent singularities.
 """
 struct ViscosityMorrisSGS{ELTYPE}
     nu      :: ELTYPE # Kinematic viscosity [e.g., 1e-6 m²/s]
@@ -485,10 +503,14 @@ end
 
     # SGS part: Compute the subgrid-scale eddy viscosity.
     # See comments above for `ViscosityAdamiSGS`.
+    # `clamp_distance` makes this and the viscous term below safe for `distance == 0`
+    # and `epsilon == 0`.
+    distance_ = clamp_distance(distance, h)
+
     # Since this is one of the most performance critical functions, using fast divisions
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
-    S_mag = div_fast(sqrt(dot(v_diff, v_diff)), (distance + epsilon))
+    S_mag = div_fast(sqrt(dot(v_diff, v_diff)), (distance_ + epsilon))
     nu_SGS = (viscosity.C_S * h)^2 * S_mag
 
     # Effective viscosities include the SGS term.
@@ -503,7 +525,7 @@ end
     # here gives a significant speedup on GPUs.
     # See the docs page "Development" for more details on `div_fast`.
     dv_viscosity = div_fast(m_b * (mu_a + mu_b) * dot(pos_diff, grad_kernel),
-                            rho_a * rho_b * (distance^2 + epsilon * h^2)) * v_diff
+                            rho_a * rho_b * (distance_^2 + epsilon * h^2)) * v_diff
     dv_particle += viscosity_correction * dv_viscosity
 
     return dv_particle
@@ -571,7 +593,8 @@ end
 
     # Approximate the shear-rate magnitude from the pairwise velocity difference.
     # Bound the denominator below by shear_rate_epsilon times the average smoothing length.
-    shear_rate_distance = max(distance,
+    # `clamp_distance` makes this safe for `distance == 0` and `shear_rate_epsilon == 0`.
+    shear_rate_distance = max(clamp_distance(distance, smoothing_length_average),
                               viscosity.shear_rate_epsilon *
                               smoothing_length_average)
     # Since this is one of the most performance critical functions, using fast divisions
