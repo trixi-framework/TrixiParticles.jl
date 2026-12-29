@@ -121,11 +121,11 @@ end
     return system.coordinates
 end
 
-@inline function current_velocity(v, system::WallBoundarySystem, particle)
+@propagate_inbounds function current_velocity(v, system::WallBoundarySystem, particle)
     return current_velocity(v, system, system.prescribed_motion, particle)
 end
 
-@inline function current_velocity(v, system, prescribed_motion, particle)
+@propagate_inbounds function current_velocity(v, system, prescribed_motion, particle)
     (; cache, ismoving) = system
 
     if ismoving[]
@@ -187,7 +187,7 @@ end
     return current_pressure(v, system.boundary_model, system)
 end
 
-@inline function hydrodynamic_mass(system::WallBoundarySystem, particle)
+@propagate_inbounds function hydrodynamic_mass(system::WallBoundarySystem, particle)
     return system.boundary_model.hydrodynamic_mass[particle]
 end
 
