@@ -62,8 +62,8 @@ end
                                  target_spacing=nothing, outlet_cutoff=0.9,
                                  flow_direction=nothing)
 
-Solution refinement criterion that refines fluid particles in regions of high vorticity
-(solution adaptivity in Haftu et al.).
+Refinement criterion based on the solution that refines fluid particles in regions of high
+vorticity (solution adaptivity in [Haftu et al. (2022)](@cite Haftu2022)).
 
 The vorticity ``\omega_a = \nabla \times v_a`` of each particle is computed as
 ```math
@@ -72,19 +72,24 @@ The vorticity ``\omega_a = \nabla \times v_a`` of each particle is computed as
 with the symmetric kernel gradient ``\nabla W_{ab}``.
 The smoothed vorticity of a particle is the largest vorticity magnitude in its
 neighborhood, ``w_a = \max_b |\omega_b|``, including the particle itself.
-A particle is refined to `target_spacing` if
+With ``\omega_{\max} = \max_a |\omega_a|`` (which equals ``\max_a w_a``), a particle is
+refined to `target_spacing` if
 ```math
-w_a > \max(\text{relative\_threshold} \cdot \omega_{\max}, \text{absolute\_threshold}),
+w_a > \max(\text{relative\_threshold} \cdot \omega_{\max}, \text{absolute\_threshold}).
 ```
-where ``\omega_{\max}`` is the largest vorticity magnitude of all particles of the system.
 
-As a solution criterion, it can only decrease the target spacing,
-and it does not apply to particles near boundaries (see [`SpatialRefinementCriterion`](@ref)).
+As a solution criterion, it acts as an upper bound on the target spacing (applied after
+[`update_target_spacing!`](@ref)), and particles finer than `target_spacing` can still
+coarsen smoothly up to it. When [`SpatialRefinementCriterion`](@ref) is also in
+`refinement_criteria`, particles near boundaries keep the boundary spacing and this
+criterion does not apply to them; if `VorticityRefinementCriterion` is used alone, it
+applies everywhere.
 The vorticity is only computed when the refinement runs.
 
 # Keywords
-- `relative_threshold=0.05`: Refine where the vorticity exceeds this fraction of the
-                             largest vorticity in the system (5 % in Haftu et al.).
+- `relative_threshold=0.05`: Refine where the smoothed vorticity exceeds this fraction of
+                             the largest vorticity in the system (5 % in
+                             [Haftu et al. (2022)](@cite Haftu2022)).
 - `absolute_threshold=0.01`: Lower bound for the threshold, so that the criterion does not
                              refine a (nearly) resting fluid. The value has the unit of
                              the vorticity (1/s), so it depends on the flow.
@@ -100,6 +105,12 @@ The vorticity is only computed when the refinement runs.
 - `flow_direction=nothing`: Direction of the flow for `outlet_cutoff`, e.g., `(1.0, 0.0)`.
                             The default is the positive x-direction.
                             The vector does not need to be normalized.
+
+# Examples
+```julia
+refinement_criteria = (SpatialRefinementCriterion(),
+                       VorticityRefinementCriterion(flow_direction=(1.0, 0.0)))
+```
 """
 struct VorticityRefinementCriterion{ELTYPE, TS, OC, FD} <: AbstractRefinementCriterion
     relative_threshold :: ELTYPE
@@ -112,6 +123,22 @@ end
 function VorticityRefinementCriterion(; relative_threshold=0.05, absolute_threshold=0.01,
                                       target_spacing=nothing, outlet_cutoff=0.9,
                                       flow_direction=nothing)
+    if relative_threshold < 0
+        throw(ArgumentError("`relative_threshold` must be non-negative"))
+    end
+
+    if absolute_threshold < 0
+        throw(ArgumentError("`absolute_threshold` must be non-negative"))
+    end
+
+    if !isnothing(target_spacing) && !(target_spacing > 0)
+        throw(ArgumentError("`target_spacing` must be positive"))
+    end
+
+    if !isnothing(outlet_cutoff) && !(0 < outlet_cutoff <= 1)
+        throw(ArgumentError("`outlet_cutoff` must be in `(0, 1]`"))
+    end
+
     relative_threshold, absolute_threshold = promote(relative_threshold,
                                                      absolute_threshold)
 
@@ -242,6 +269,12 @@ function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
     v = wrap_v(v_ode, system, semi)
     u = wrap_u(u_ode, system, semi)
 
+    # Compute the vorticity once if any `VorticityRefinementCriterion` is present
+    if any(c -> c isa VorticityRefinementCriterion, solution_criteria)
+        compute_vorticity!(system, v_ode, u_ode, semi)
+        smooth_vorticity!(system, u_ode, semi)
+    end
+
     # Compute the data that the criteria need for all particles, like the vorticity
     criteria_data = map(solution_criteria) do criterion
         return prepare_refinement_criterion!(criterion, system, v_ode, u_ode, semi)
@@ -254,7 +287,8 @@ function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
         (@inbounds is_fixed[particle]) && return
 
         requested_spacings = map(solution_criteria, criteria_data) do criterion, data
-            return requested_target_spacing(criterion, data, system, particle, v, u)
+            return @inbounds requested_target_spacing(criterion, data, system, particle,
+                                                      v, u)
         end
         requested_spacing = reduce(min, requested_spacings)
 
@@ -287,9 +321,6 @@ function prepare_refinement_criterion!(criterion::VorticityRefinementCriterion, 
     (; smoothed_vorticity) = system.cache
     ELTYPE = eltype(system)
 
-    compute_vorticity!(system, v_ode, u_ode, semi)
-    smooth_vorticity!(system, u_ode, semi)
-
     # Every particle is its own neighbor in `smooth_vorticity!`, so the largest smoothed
     # vorticity is the largest vorticity magnitude. Inactive particles have zero vorticity.
     # Note that the code of Haftu et al. uses the largest signed vorticity
@@ -306,14 +337,14 @@ function prepare_refinement_criterion!(criterion::VorticityRefinementCriterion, 
     return (; threshold, flow_direction, outlet_position, target_spacing=spacing)
 end
 
-@inline function requested_target_spacing(::VorticityRefinementCriterion, data, system,
-                                          particle, v, u)
+@propagate_inbounds function requested_target_spacing(::VorticityRefinementCriterion, data,
+                                                      system, particle, v, u)
     (; threshold, flow_direction, outlet_position, target_spacing) = data
     (; smoothed_vorticity) = system.cache
 
     # `apply_solution_criteria!` only passes particles that are in bounds
-    x = @inbounds current_coords(u, system, particle)
-    if (@inbounds smoothed_vorticity[particle]) > threshold &&
+    x = current_coords(u, system, particle)
+    if smoothed_vorticity[particle] > threshold &&
        dot(x, flow_direction) < outlet_position
         return target_spacing
     end
@@ -360,13 +391,27 @@ function outlet_position_along_flow(outlet_cutoff, flow_direction, system)
     n_initial = nparticles(initial_condition) - n_buffer
     coordinates = view(initial_condition.coordinates, :, 1:n_initial)
 
-    # Position of the initial fluid particles along the flow direction.
-    # Use broadcasting instead of a loop over the particles, which also works on GPUs.
-    position_along_flow = sum(coordinates .* flow_direction, dims=1)
-    position_min, position_max = extrema(position_along_flow)
+    # Position of the initial fluid particles along the flow direction
+    position_along_flow = vec(transpose(coordinates) * flow_direction)
+    position_min = minimum(position_along_flow)
+    position_max = maximum(position_along_flow)
 
     return convert(eltype(system),
                    position_min + outlet_cutoff * (position_max - position_min))
+end
+
+function check_refinement_criteria(system, refinement)
+    for criterion in refinement.refinement_criteria
+        if criterion isa VorticityRefinementCriterion &&
+           !isnothing(criterion.flow_direction)
+            if length(criterion.flow_direction) != ndims(system)
+                throw(ArgumentError("`flow_direction` must have length $(ndims(system)) " *
+                                    "for a $(ndims(system))D simulation"))
+            end
+        end
+    end
+
+    return system
 end
 
 # The vorticity is a scalar in 2D and a vector in 3D
@@ -376,6 +421,16 @@ end
 # (`Vorticity` in the code of Haftu et al.).
 function compute_vorticity!(system, v_ode, u_ode, semi)
     set_zero!(system.cache.vorticity)
+
+    # Ensure `SummationDensity` caches are populated even on direct `refinement!` calls
+    # or startup rounds 2..n (where `shift_particles!` did not recompute density).
+    foreach_system(semi) do neighbor_system
+        if neighbor_system isa AbstractFluidSystem
+            u_neighbor = wrap_u(u_ode, neighbor_system, semi)
+            compute_density!(neighbor_system, u_neighbor, u_ode, semi,
+                             neighbor_system.density_calculator)
+        end
+    end
 
     # As in the code of Haftu et al. (`Vorticity` with `sources=fluids_with_io`),
     # walls and structures do not contribute to the vorticity, only fluids and open
@@ -396,7 +451,7 @@ function add_vorticity!(system,
                         neighbor_system::Union{AbstractFluidSystem, OpenBoundarySystem},
                         v_ode, u_ode, semi)
     (; vorticity) = system.cache
-    n_components = n_vorticity_components(ndims(system))
+    n_components = Val(n_vorticity_components(ndims(system)))
 
     v = wrap_v(v_ode, system, semi)
     u = wrap_u(u_ode, system, semi)
@@ -431,9 +486,7 @@ function add_vorticity!(system,
 
         vorticity_ = m_b / rho_b * vorticity_kernel_cross(grad_kernel, v_b - v_a)
 
-        for i in 1:n_components
-            @inbounds vorticity[(particle - 1) * n_components + i] += vorticity_[i]
-        end
+        @inbounds add_vorticity_vector!(vorticity, vorticity_, particle, n_components)
     end
 
     return system
@@ -448,11 +501,22 @@ end
     return cross(grad_kernel, v_diff)
 end
 
-@propagate_inbounds function vorticity_magnitude(vorticity, particle,
-                                                 ::Val{N}) where {N}
-    vorticity_ = SVector(ntuple(i -> vorticity[(particle - 1) * N + i], Val(N)))
+@propagate_inbounds function vorticity_vector(vorticity, particle, ::Val{N}) where {N}
+    return SVector(ntuple(i -> vorticity[(particle - 1) * N + i], Val(N)))
+end
 
-    return norm(vorticity_)
+@propagate_inbounds function add_vorticity_vector!(vorticity, val, particle,
+                                                   ::Val{N}) where {N}
+    for i in 1:N
+        vorticity[(particle - 1) * N + i] += val[i]
+    end
+
+    return vorticity
+end
+
+@propagate_inbounds function vorticity_magnitude(vorticity, particle,
+                                                 n_components::Val)
+    return norm(vorticity_vector(vorticity, particle, n_components))
 end
 
 # The largest vorticity magnitude in the neighborhood of each active particle,
@@ -477,11 +541,12 @@ function smooth_vorticity!(system, u_ode, semi)
     init = zero(eltype(system))
 
     @threaded semi for particle in each_integrated_particle(system)
-        smoothed_vorticity_ = mapreduce_neighbor(max, system_coords, system_coords,
-                                                 neighborhood_search, backend,
-                                                 particle;
-                                                 init) do particle, neighbor,
-                                                          _, distance
+        smoothed_vorticity_ = @inbounds mapreduce_neighbor(max, system_coords,
+                                                           system_coords,
+                                                           neighborhood_search, backend,
+                                                           particle;
+                                                           init) do particle, neighbor,
+                                                                    _, distance
             # Only neighbors within the compact support of the pair count.
             # The neighborhood search makes sure that `particle` and `neighbor` are
             # in bounds.

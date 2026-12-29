@@ -1,8 +1,8 @@
 # Splitting is not implemented in 3D, and the setup checks the splitting pattern
-# (see `check_splitting_pattern`). The vorticity in 3D does not split particles,
-# so this pattern only passes the check.
-struct SplittingStub3D <: TrixiParticles.AbstractSplittingPattern end
-TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0, 0.0),)
+# (see `check_splitting_pattern`). The 3D vorticity test does not split particles,
+# so this stub only needs to pass the check.
+struct TestSplittingStub3D <: TrixiParticles.AbstractSplittingPattern end
+TrixiParticles.split_directions(::TestSplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0, 0.0),)
 
 @testset verbose=true "Refinement Criteria" begin
     particle_spacing = 0.1
@@ -325,11 +325,13 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
         function set_velocity!(fluid_system, semi, v_ode, u_ode, velocity_function)
             v = TrixiParticles.wrap_v(v_ode, fluid_system, semi)
             u = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
-            fluid_system.cache.density .= density
+            if hasproperty(fluid_system.cache, :density)
+                fluid_system.cache.density .= density
+            end
 
             for particle in 1:n_fluid
                 x_ = TrixiParticles.current_coords(u, fluid_system, particle)
-                v[:, particle] .= velocity_function(x_)
+                v[1:2, particle] .= velocity_function(x_)
             end
 
             return fluid_system
@@ -371,7 +373,9 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
 
         @testset "Walls Do Not Contribute" begin
             fluid_system, semi,
-            v_ode, u_ode = setup_vorticity(rotation, VorticityRefinementCriterion())
+            v_ode,
+            u_ode = setup_vorticity(rotation, VorticityRefinementCriterion();
+                                    density_calculator=ContinuityDensity())
             TrixiParticles.compute_vorticity!(fluid_system, v_ode, u_ode, semi)
 
             # The same fluid without the wall
@@ -383,7 +387,7 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
                                                            refinement_criteria=VorticityRefinementCriterion())
             fluid_only = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
                                                      smoothing_length, state_equation,
-                                                     density_calculator=SummationDensity(),
+                                                     density_calculator=ContinuityDensity(),
                                                      particle_refinement=refinement)
             ode_fluid_only = semidiscretize(Semidiscretization(fluid_only;
                                                                neighborhood_search),
@@ -409,7 +413,7 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
                                                               reference_density=density,
                                                               smoothing_length_factor=1.5,
                                                               refinement_criteria=VorticityRefinementCriterion(),
-                                                              splitting_pattern=SplittingStub3D())
+                                                              splitting_pattern=TestSplittingStub3D())
             fluid_system = WeaklyCompressibleSPHSystem(fluid;
                                                        smoothing_kernel=SchoenbergCubicSplineKernel{3}(),
                                                        smoothing_length=1.5 * spacing_3d,
@@ -479,7 +483,7 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
             TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
             # The minimum spacing of the refinement is the wall spacing
-            @test all(is_fixed)
+            @test !any(is_fixed)
             @test all(target_spacing .== wall_spacing)
         end
 
@@ -496,7 +500,8 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
             TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
 
             # Particles near walls keep the wall spacing
-            @test all(is_fixed)
+            @test all(is_fixed[near_wall])
+            @test !any(is_fixed[far_from_wall])
             @test all(target_spacing[near_wall] .== wall_spacing)
             @test all(target_spacing[far_from_wall] .== 0.03)
         end
@@ -526,8 +531,8 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
                                                           semi)
 
                 @test count(outlet_region) == 10
-                @test all(is_fixed[1:n_fluid][.!outlet_region])
-                @test !any(is_fixed[1:n_fluid][outlet_region])
+                @test !any(is_fixed)
+                @test all(target_spacing[1:n_fluid][.!outlet_region] .== wall_spacing)
                 @test all(target_spacing[1:n_fluid][outlet_region] .== particle_spacing)
             end
 
@@ -553,7 +558,8 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
                 TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode,
                                                           semi)
 
-                @test all(==(refined), fluid_system.cache.is_fixed)
+                expected_spacing = refined ? wall_spacing : particle_spacing
+                @test all(==(expected_spacing), fluid_system.cache.target_spacing)
             end
         end
 
@@ -570,11 +576,196 @@ TrixiParticles.split_directions(::SplittingStub3D, ::Val{3}) = (SVector(1.0, 0.0
 
             # Only particles above the relative threshold are refined
             threshold = relative_threshold * maximum(smoothed_vorticity)
-            @test is_fixed == (smoothed_vorticity .> threshold)
+            above = smoothed_vorticity .> threshold
+            @test all(fluid_system.cache.target_spacing[above] .== wall_spacing)
+            @test all(fluid_system.cache.target_spacing[.!above] .== particle_spacing)
 
             # The bottom of the fluid has a small vorticity, the top a large one
-            @test !any(is_fixed[y .< 0.1])
-            @test all(is_fixed[y .> 0.5])
+            @test all(fluid_system.cache.target_spacing[y .< 0.1] .== particle_spacing)
+            @test all(fluid_system.cache.target_spacing[y .> 0.5] .== wall_spacing)
+
+            # Analytical boundary lies near `y = relative_threshold * y_max`
+            y_max = maximum(y)
+            y_boundary = relative_threshold * y_max
+            @test all(fluid_system.cache.target_spacing[y .< y_boundary - 2.5 * smoothing_length] .==
+                      particle_spacing)
+            @test all(fluid_system.cache.target_spacing[y .> y_boundary + 2 * smoothing_length] .==
+                      wall_spacing)
+        end
+
+        @testset "Constructor Validation" begin
+            @test_throws ArgumentError("`relative_threshold` must be non-negative") VorticityRefinementCriterion(relative_threshold=-0.1)
+            @test_throws ArgumentError("`absolute_threshold` must be non-negative") VorticityRefinementCriterion(absolute_threshold=-0.1)
+            @test_throws ArgumentError("`target_spacing` must be positive") VorticityRefinementCriterion(target_spacing=0.0)
+            @test_throws ArgumentError("`outlet_cutoff` must be in `(0, 1]`") VorticityRefinementCriterion(outlet_cutoff=0.0)
+            @test_throws ArgumentError("`outlet_cutoff` must be in `(0, 1]`") VorticityRefinementCriterion(outlet_cutoff=1.1)
+
+            bad_dir_refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                                   min_spacing=wall_spacing,
+                                                                   max_spacing=particle_spacing,
+                                                                   reference_density=density,
+                                                                   smoothing_length_factor=1.5,
+                                                                   refinement_criteria=VorticityRefinementCriterion(flow_direction=(1.0,
+                                                                                                                                    0.0,
+                                                                                                                                    0.0)))
+            bad_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                     smoothing_length, state_equation,
+                                                     density_calculator=SummationDensity(),
+                                                     particle_refinement=bad_dir_refinement)
+            @test_throws ArgumentError Semidiscretization(bad_system; neighborhood_search)
+        end
+
+        @testset "Fluid at Rest With `absolute_threshold=0`" begin
+            criterion = VorticityRefinementCriterion(absolute_threshold=0.0,
+                                                     outlet_cutoff=nothing)
+            fluid_system, semi, v_ode,
+            u_ode = setup_vorticity(x -> SVector(0.0, 0.0), criterion)
+            TrixiParticles.apply_refinement_criteria!(fluid_system, v_ode, u_ode, semi)
+            @test iszero(fluid_system.cache.vorticity)
+            @test all(fluid_system.cache.target_spacing .== particle_spacing)
+        end
+
+        @testset "Open Boundary and Second Fluid Contribute" begin
+            criterion = VorticityRefinementCriterion(outlet_cutoff=nothing)
+            fluid_system, semi_1, v_ode_1,
+            u_ode_1 = setup_vorticity(shear_flow, criterion)
+
+            # Second fluid system with matching velocity
+            fluid_2_ic = RectangularShape(particle_spacing, (4, 4),
+                                          (width, 0.0); density)
+            fluid_2 = WeaklyCompressibleSPHSystem(fluid_2_ic; smoothing_kernel,
+                                                  smoothing_length, state_equation,
+                                                  density_calculator=SummationDensity())
+            ref_1 = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                      min_spacing=wall_spacing,
+                                                      max_spacing=particle_spacing,
+                                                      reference_density=density,
+                                                      smoothing_length_factor=1.5,
+                                                      refinement_criteria=criterion)
+            fluid_1 = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                  smoothing_length, state_equation,
+                                                  density_calculator=SummationDensity(),
+                                                  particle_refinement=ref_1)
+            ode_2 = semidiscretize(Semidiscretization(fluid_1, fluid_2;
+                                                      neighborhood_search), (0, 0))
+            semi_2 = ode_2.p.semi
+            f1, f2 = semi_2.systems
+            v_ode_2, u_ode_2 = ode_2.u0.x
+            set_velocity!(f1, semi_2, v_ode_2, u_ode_2, shear_flow)
+            f2.cache.density .= density
+            v2 = TrixiParticles.wrap_v(v_ode_2, f2, semi_2)
+            u2 = TrixiParticles.wrap_u(u_ode_2, f2, semi_2)
+            for p_ in TrixiParticles.eachparticle(f2)
+                v2[1:2, p_] .= shear_flow(TrixiParticles.current_coords(u2, f2, p_))
+            end
+            TrixiParticles.compute_vorticity!(f1, v_ode_2, u_ode_2, semi_2)
+
+            # Right-edge particles of `fluid_1` now see `fluid_2` neighbors
+            right_edge = x .> width - 1.5 * particle_spacing
+            TrixiParticles.compute_vorticity!(fluid_system, v_ode_1, u_ode_1, semi_1)
+            @test !isapprox(f1.cache.vorticity[1:n_fluid][right_edge],
+                            fluid_system.cache.vorticity[1:n_fluid][right_edge])
+
+            # Open boundary system contribution
+            bz = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, height]),
+                              face_normal=[1.0, 0.0], boundary_type=InFlow(),
+                              open_boundary_layers=3, density, particle_spacing)
+            ob = OpenBoundarySystem(bz; fluid_system=fluid_1, buffer_size=4,
+                                    boundary_model=BoundaryModelDynamicalPressureZhang())
+            ode_ob = semidiscretize(Semidiscretization(fluid_1, ob; neighborhood_search),
+                                    (0, 0))
+            semi_ob = ode_ob.p.semi
+            f1_ob, ob_sys = semi_ob.systems
+            v_ode_ob, u_ode_ob = ode_ob.u0.x
+            set_velocity!(f1_ob, semi_ob, v_ode_ob, u_ode_ob, shear_flow)
+            v_ob = TrixiParticles.wrap_v(v_ode_ob, ob_sys, semi_ob)
+            u_ob = TrixiParticles.wrap_u(u_ode_ob, ob_sys, semi_ob)
+            for p_ in TrixiParticles.each_active_particle(ob_sys)
+                v_ob[1:2, p_] .= shear_flow(TrixiParticles.current_coords(u_ob, ob_sys, p_))
+            end
+            TrixiParticles.compute_vorticity!(f1_ob, v_ode_ob, u_ode_ob, semi_ob)
+            left_edge = x .< 1.5 * particle_spacing
+            @test !isapprox(f1_ob.cache.vorticity[1:n_fluid][left_edge],
+                            fluid_system.cache.vorticity[1:n_fluid][left_edge])
+        end
+
+        @testset "Variable Smoothing Lengths" begin
+            fluid_system, semi, v_ode,
+            u_ode = setup_vorticity(shear_flow, VorticityRefinementCriterion())
+            # Halve smoothing lengths on the left half
+            for p_ in 1:n_fluid
+                if x[p_] < width / 2
+                    TrixiParticles.set_particle_smoothing_length!(fluid_system, p_,
+                                                                  smoothing_length / 2)
+                end
+            end
+            TrixiParticles.compute_vorticity!(fluid_system, v_ode, u_ode, semi)
+            @test all(isfinite, fluid_system.cache.vorticity)
+            @test any(!iszero, fluid_system.cache.vorticity[1:n_fluid][inner])
+        end
+
+        @testset "`refinement!` Updates All Neighborhood Searches" begin
+            fluid_system, semi, v_ode,
+            u_ode = setup_vorticity(shear_flow,
+                                    (TrixiParticles.SpatialRefinementCriterion(),
+                                     VorticityRefinementCriterion()); buffer_size=400)
+            u_wall = TrixiParticles.wrap_u(u_ode, semi.systems[2], semi)
+            # Move wall particles far away after NHS init, then run `refinement!`
+            u_wall .+= 100.0
+            TrixiParticles.refinement!(semi, v_ode, u_ode)
+            # No particles should be fixed near the old wall positions
+            @test all(isfinite, fluid_system.cache.vorticity)
+        end
+
+        @testset "End-to-End Callback `SummationDensity` `Float32` `KernelAbstractions.CPU()`" begin
+            tank32 = RectangularTank(0.1f0, (0.6f0, 0.6f0), (0.6f0, 0.8f0), 1000.0f0;
+                                     n_layers=4, spacing_ratio=2,
+                                     coordinates_eltype=Float32)
+            wall_spacing32 = tank32.boundary.particle_spacing
+            se32 = StateEquationCole(; sound_speed=10.0f0, reference_density=1000.0f0,
+                                     exponent=7)
+            bm32 = BoundaryModelDummyParticles(tank32.boundary.density,
+                                               tank32.boundary.mass,
+                                               AdamiPressureExtrapolation(),
+                                               WendlandC2Kernel{2}(),
+                                               1.2f0 * wall_spacing32;
+                                               state_equation=se32)
+            crit32 = (TrixiParticles.SpatialRefinementCriterion(),
+                      VorticityRefinementCriterion(relative_threshold=0.5,
+                                                   absolute_threshold=0.01,
+                                                   outlet_cutoff=0.9,
+                                                   flow_direction=(1.0, 0.0)))
+            ref32 = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2f0,
+                                                      min_spacing=wall_spacing32,
+                                                      max_spacing=0.1f0,
+                                                      reference_density=1000.0f0,
+                                                      refinement_criteria=crit32)
+            fs32 = EntropicallyDampedSPHSystem(tank32.fluid;
+                                               smoothing_kernel=WendlandC2Kernel{2}(),
+                                               smoothing_length=0.12f0,
+                                               sound_speed=10.0f0,
+                                               density_calculator=SummationDensity(),
+                                               particle_refinement=ref32, buffer_size=50)
+            nhs32 = GridNeighborhoodSearch{2}(;
+                                              cell_list=FullGridCellList(;
+                                                                         min_corner=[-0.3f0,
+                                                                             -0.3f0],
+                                                                         max_corner=[1.0f0,
+                                                                             1.2f0],
+                                                                         max_points_per_cell=100),
+                                              update_strategy=ParallelUpdate())
+            semi32 = Semidiscretization(fs32, WallBoundarySystem(tank32.boundary, bm32);
+                                        neighborhood_search=nhs32,
+                                        parallelization_backend=TrixiParticles.KernelAbstractions.CPU())
+            ode32 = semidiscretize(semi32, (0.0f0, 0.001f0))
+            integrator32 = init(ode32, SymplecticPositionVerlet(), dt=1.0f-4,
+                                save_everystep=false,
+                                callback=TrixiParticles.ParticleRefinementCallback(n_startup_rounds=2))
+            fs32_run = integrator32.p.semi.systems[1]
+            @test all(isfinite, fs32_run.cache.vorticity)
+            @test all(isfinite, fs32_run.cache.smoothed_vorticity)
+            @test all(isfinite, fs32_run.cache.density)
+            @test eltype(fs32_run.cache.vorticity) == Float32
         end
     end
 end

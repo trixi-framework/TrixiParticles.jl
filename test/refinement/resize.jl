@@ -165,10 +165,6 @@
             @test buffer.active_particle_count[] == length(active)
             @test buffer.eachparticle == 1:n_new
             @test length(TrixiParticles.smoothing_length(fluid_system)) == n_new
-
-            # The vorticity is a scalar in 2D
-            @test length(fluid_system.cache.vorticity) == n_new
-            @test length(fluid_system.cache.smoothed_vorticity) == n_new
         end
 
         @testset "`show`" begin
@@ -217,6 +213,10 @@
                      :split_candidate, :merge_partner, :merge_pair)
                     @test length(getproperty(fluid_system.cache, name)) == n_new
                 end
+
+                # Without `VorticityRefinementCriterion`, vorticity caches stay empty
+                @test isempty(fluid_system.cache.vorticity)
+                @test isempty(fluid_system.cache.smoothed_vorticity)
             end
         end
 
@@ -485,6 +485,20 @@
         u = TrixiParticles.wrap_u(u_ode, open_boundary, p.semi)
         TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, p.semi)
         @test length(open_boundary.fluid_candidates) == n_new
+    end
+
+    @testset verbose=true "Vorticity Caches" begin
+        ref_vort = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2, min_spacing=0.025,
+                                                     max_spacing=0.05,
+                                                     smoothing_length_factor=1.5,
+                                                     reference_density,
+                                                     refinement_criteria=VorticityRefinementCriterion())
+        fluid_vort = wcsph(tank.fluid; particle_refinement=ref_vort, buffer_size=4)
+        v_ode, u_ode, p = semidiscretize_systems(fluid_vort)
+        n_new = nparticles(fluid_vort) + 5
+        TrixiParticles.resize_systems!(v_ode, u_ode, p.semi, [n_new])
+        @test length(fluid_vort.cache.vorticity) == n_new
+        @test length(fluid_vort.cache.smoothed_vorticity) == n_new
     end
 
     @testset verbose=true "Rejected Configurations" begin

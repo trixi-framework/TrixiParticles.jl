@@ -20,7 +20,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     set the target spacing of the particles, which is graded up to `max_spacing` of
     `ParticleRefinement` (#1385).
   - The `VorticityRefinementCriterion` refines particles where the vorticity is large
-    (#TODO).
+    (#1417).
   - Particles are split with `HexagonalSplitting` or `TriangularSplitting` and merged
     according to their target spacing (#1386, #1387).
   - After splitting and merging, the particles are shifted with `ShiftingHaftu`.

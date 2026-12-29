@@ -548,8 +548,11 @@ function create_cache_refinement(initial_condition, refinement)
     density_correction = zeros(ELTYPE, n_particles)
 
     # Vorticity criterion (see `VorticityRefinementCriterion`)
-    vorticity = zeros(ELTYPE, n_vorticity_components(NDIMS) * n_particles)
-    smoothed_vorticity = zeros(ELTYPE, n_particles)
+    has_vorticity = any(c -> c isa VorticityRefinementCriterion,
+                        refinement.refinement_criteria)
+    n_vorticity = has_vorticity ? n_particles : 0
+    vorticity = zeros(ELTYPE, n_vorticity_components(NDIMS) * n_vorticity)
+    smoothed_vorticity = zeros(ELTYPE, n_vorticity)
 
     return (; target_spacing, target_spacing_tmp, is_fixed, split_candidate, merge_partner,
             merge_pair, shift, total_shift, relative_shift, velocity_correction,
@@ -580,8 +583,10 @@ function resize_cache_refinement!(cache, refinement, system, n, spacing)
     resize_and_fill!(pressure_correction, n, zero(ELTYPE))
     resize_and_fill!(density_correction, n, zero(ELTYPE))
 
-    resize_and_fill!(vorticity, n_vorticity_components(NDIMS) * n, zero(ELTYPE))
-    resize_and_fill!(smoothed_vorticity, n, zero(ELTYPE))
+    if !isempty(smoothed_vorticity)
+        resize_and_fill!(vorticity, n_vorticity_components(NDIMS) * n, zero(ELTYPE))
+        resize_and_fill!(smoothed_vorticity, n, zero(ELTYPE))
+    end
 
     return cache
 end
