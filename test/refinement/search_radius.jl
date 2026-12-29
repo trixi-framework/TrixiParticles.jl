@@ -113,7 +113,7 @@
                                              parallelization_backend=SerialBackend())
         TrixiParticles.smoothing_length(semi.systems[1])[1] = 2 * max_spacing
 
-        @test_logs (:warn, r"but particle refinement requires at least") match_mode=:any TrixiParticles.check_refinement_search_radii(semi)
+        @test_logs (:warn, r"but particle refinement requires at least") match_mode=:any TrixiParticles.check_refinement_setup(semi)
     end
 
     @testset verbose=true "Second Fluid" begin

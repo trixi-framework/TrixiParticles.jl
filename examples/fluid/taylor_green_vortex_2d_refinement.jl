@@ -134,13 +134,11 @@ info_callback = InfoCallback(interval=100)
 
 saving_callback = SolutionSavingCallback(dt=0.02)
 
-pp_callback = nothing
-
 # The refinement callback builds the graded particle distribution when it is initialized,
-# so it comes before the saving callback and the `UpdateCallback`
+# so it comes before the saving callback and the `UpdateCallback`.
 refinement_callback = ParticleRefinementCallback(interval=10)
 
-callbacks = CallbackSet(refinement_callback, info_callback, saving_callback, pp_callback,
+callbacks = CallbackSet(refinement_callback, info_callback, saving_callback,
                         UpdateCallback())
 
 # Limit the time step by the smallest smoothing length

@@ -7,7 +7,7 @@ function drift!(du_ode, v_ode, u_ode, p, t)
             v = wrap_v(v_ode, system, semi)
             u = wrap_u(u_ode, system, semi)
 
-            reset_inactive_du!(du, system, buffer(system))
+            reset_inactive_du!(du, system, buffer(system), semi)
             set_velocity!(du, v, u, system, semi, t)
         end
     end
@@ -18,11 +18,22 @@ end
 # After the integrator is resized (see `ParticleRefinementCallback`), the new entries
 # of the OrdinaryDiffEq caches are uninitialized. `set_velocity!` only writes active
 # particles, so the entries of inactive particles in `du` would keep this garbage
-# (possibly NaN) and propagate it into `u_ode`.
-# Only systems with a `SystemBuffer` have inactive particles.
-@inline reset_inactive_du!(du, system, buffer) = du
+# (possibly NaN) and propagate it into `u_ode`. Resizing a fluid system also shifts
+# subsequent systems (such as open boundaries) into newly allocated memory, so every
+# `SystemBuffer` system in a simulation with refinement needs `du` zeroed.
+# Simulations without refinement pay zero cost (compile-time constant `false`).
+@inline any_system_has_refinement(::Tuple{}) = false
 
-function reset_inactive_du!(du, system, ::SystemBuffer)
+@inline function any_system_has_refinement(systems::Tuple)
+    return !isnothing(get_refinement(first(systems))) ||
+           any_system_has_refinement(Base.tail(systems))
+end
+
+@inline reset_inactive_du!(du, system, buffer, semi) = du
+
+function reset_inactive_du!(du, system, ::SystemBuffer, semi)
+    any_system_has_refinement(semi.systems) || return du
+
     set_zero!(du)
 
     return du

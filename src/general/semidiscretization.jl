@@ -147,7 +147,7 @@ function Semidiscretization(systems::Union{AbstractSystem, Nothing}...;
                               integrate_tlsph)
 
     # This needs the neighborhood searches, so it cannot be done in `check_configuration`
-    check_refinement_search_radii(semi)
+    check_refinement_setup(semi)
 
     return semi
 end

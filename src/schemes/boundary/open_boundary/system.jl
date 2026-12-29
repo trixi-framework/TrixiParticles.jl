@@ -665,7 +665,8 @@ end
         dist_free_surface = boundary_zone.zone_width - dist_to_transition
 
         # Width of the free-surface region where shifting is disabled.
-        free_surface_region_width = compact_support(system, system, particle)
+        free_surface_region_width = compact_support(system_smoothing_kernel(system),
+                                                    initial_smoothing_length(system))
         # Width of the ramp region behind the free-surface region where shifting is ramped
         # from zero to the unmodified value.
         ramp_width = free_surface_region_width

@@ -492,6 +492,9 @@
                                                   "pipe_flow_2d_refinement.jl"))
         @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
+        @test length(TrixiParticles.each_active_particle(fluid_system)) >
+              nparticles(pipe.fluid)
+        @test minimum(fluid_system.cache.target_spacing) ≈ min_spacing
     end
 
     @trixi_testset "fluid/pipe_flow_3d.jl" begin
@@ -614,6 +617,9 @@
                                          tspan=(0.0, 0.1))
         @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
+        @test length(TrixiParticles.each_active_particle(fluid_system)) >
+              nparticles(fluid)
+        @test minimum(fluid_system.cache.target_spacing) ≈ min_spacing
     end
 
     @trixi_testset "fluid/sphere_surface_tension_2d.jl" begin

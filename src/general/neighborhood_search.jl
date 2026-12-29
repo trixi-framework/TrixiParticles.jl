@@ -319,7 +319,7 @@ function create_neighborhood_search(neighborhood_search, system, neighbor)
                                    nparticles(system), nparticles(neighbor))
 
     # The cells store the particles of `neighbor`, which need a larger capacity
-    # when `neighbor` is a fluid with particle refinement
+    # when `neighbor` is a fluid with particle refinement.
     return ensure_refinement_cell_capacity(nhs, neighbor, nparticles(system))
 end
 
@@ -493,7 +493,7 @@ function SharedNHSHandler(neighborhood_search::AbstractNeighborhoodSearch, syste
 
     # Shared searches do not store query points.
     # The cells store the particles of `neighbor`, which need a larger capacity
-    # when `neighbor` is a fluid with particle refinement
+    # when `neighbor` is a fluid with particle refinement.
     searches = [[ensure_refinement_cell_capacity(copy_neighborhood_search(neighborhood_search,
                                                                           search_radius, 0,
                                                                           nparticles(neighbor)),

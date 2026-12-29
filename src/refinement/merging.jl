@@ -1,9 +1,9 @@
 # Merge pairs of particles of fluid systems with particle refinement
 # (Alg. 3 in Haftu et al. [Haftu2022](@cite)).
 # `merge_particles!(semi, v_ode, u_ode; before_splitting=false)` merges a particle with its
-# nearest neighbor if both particles choose each other, if their distance is smaller than
-# `(h_a + h_b) / 2` and if the merged mass is smaller than `max_mass_factor` times the
-# smaller reference mass of both particles.
+# nearest eligible neighbor if both particles choose each other, if their distance is
+# smaller than `(h_a + h_b) / 2` and if the merged mass is smaller than `max_mass_factor`
+# times the smaller reference mass of both particles.
 #
 # As in the code of Haftu et al., merging is done in two phases:
 # - Before splitting (`before_splitting=true`), all particles below `max_mass_factor`
@@ -188,9 +188,9 @@ function apply_merging!(system, v, u, semi)
         pos_diff = periodic_pos_diff(pos_a - pos_b, periodic_box)
         distance = norm(pos_diff)
 
-        # The center of mass (Eq. 32)
+        # The center of mass (Eq. 32). Keep coordinates unwrapped, consistent with
+        # `apply_splitting!` and `apply_shift!`.
         position = pos_a - m_b / m_merged * pos_diff
-        position = PointNeighbors.periodic_coords(position, periodic_box)
 
         # Smoothing length such that the kernel of the merged particle at its center
         # matches the kernels of both particles there (Eq. 34)
@@ -234,6 +234,7 @@ end
 # The minimum image of `pos_diff` in a periodic box.
 # PointNeighbors only has this inside of its neighbor loops (`compute_periodic_distance`,
 # which only wraps a `pos_diff` that is beyond the search radius), so it is repeated here.
+# TODO: Upstream a public minimum-image helper to PointNeighbors.jl.
 @inline periodic_pos_diff(pos_diff, ::Nothing) = pos_diff
 
 @inline function periodic_pos_diff(pos_diff, periodic_box)

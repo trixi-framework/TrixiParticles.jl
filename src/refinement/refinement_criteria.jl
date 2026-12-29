@@ -160,7 +160,8 @@ function apply_solution_criteria!(system, solution_criteria, v_ode, u_ode, semi)
         # The criteria are only active where they request a spacing below `max_spacing`
         requested_spacing < max_spacing || return
 
-        # A solution criterion can only decrease the spacing of the previous call
+        # A solution criterion can only decrease the spacing of the previous call.
+        # TODO: Revisit coarsening across nested criteria with `refinement/graded-inflow`.
         @inbounds target_spacing[particle] = min(target_spacing[particle],
                                                  requested_spacing)
         @inbounds is_fixed[particle] = true
@@ -189,10 +190,11 @@ end
 # A boundary without a positive particle spacing (e.g., an initial condition without a
 # spacing, which stores `-1`) would give a target spacing that is not positive
 # (`SpatialRefinementCriterion`) and switch off the boundary rule of the splitting.
-function check_boundary_spacing(fluid_system, refinement, systems)
+function check_boundary_spacing(systems)
     foreach_system(systems) do system
         if system isa Union{WallBoundarySystem, TotalLagrangianSPHSystem,
                  RigidBodySystem, OpenBoundarySystem} &&
+           nparticles(system) > 0 &&
            !(boundary_particle_spacing(system, 1) > 0)
             throw(ArgumentError("particle refinement needs the particle " *
                                 "spacing of the boundary, but the system " *

@@ -482,4 +482,33 @@
         TrixiParticles.check_domain!(open_boundary, v, u, v_ode, u_ode, p.semi)
         @test length(open_boundary.fluid_candidates) == n_new
     end
+
+    @testset verbose=true "Rejected Configurations" begin
+        fluid_precomputed = wcsph(tank.fluid; particle_refinement=refinement,
+                                  buffer_size=4)
+        semi = Semidiscretization(fluid_precomputed,
+                                  WallBoundarySystem(tank.boundary, boundary_model);
+                                  neighborhood_search=GridNeighborhoodSearch{2}(update_strategy=SerialUpdate()),
+                                  neighborhood_search_handler=PairsNHSHandler,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        nhs_mat = Matrix{Any}(semi.neighborhood_search_handler.neighborhood_searches)
+        nhs_mat[1,
+                2] = TrixiParticles.copy_neighborhood_search(TrixiParticles.PrecomputedNeighborhoodSearch{2}(),
+                                                             0.1,
+                                                             nparticles(fluid_precomputed),
+                                                             nparticles(tank.boundary))
+        handler = TrixiParticles.PairsNHSHandler(nhs_mat)
+        semi_precomputed = TrixiParticles.@set semi.neighborhood_search_handler = handler
+        @test_throws ArgumentError("resizing a system with `PrecomputedNeighborhoodSearch` is not supported") TrixiParticles.resize_systems!(v_ode,
+                                                                                                                                             u_ode,
+                                                                                                                                             semi_precomputed,
+                                                                                                                                             [
+                                                                                                                                                 nparticles(fluid_precomputed) +
+                                                                                                                                                 5,
+                                                                                                                                                 nparticles(tank.boundary)
+                                                                                                                                             ])
+    end
 end

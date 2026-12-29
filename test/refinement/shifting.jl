@@ -53,6 +53,22 @@
         return v_ode, u_ode, ode.p.semi
     end
 
+    @testset verbose=true "ShiftingHaftu Constructor and Kernel Check" begin
+        @test_throws ArgumentError("`max_iterations` must be at least 1") TrixiParticles.ShiftingHaftu(max_iterations=0)
+        @test_throws ArgumentError("`tolerance` must be non-negative") TrixiParticles.ShiftingHaftu(tolerance=-0.1)
+        @test TrixiParticles.ShiftingHaftu(tolerance=0.0).tolerance == 0.0
+        @test_throws ArgumentError("`theta` must be positive") TrixiParticles.ShiftingHaftu(theta=0.0)
+        @test_throws ArgumentError("`max_shift_factor` must be positive") TrixiParticles.ShiftingHaftu(max_shift_factor=0.0)
+
+        fluid_bad_kernel = EntropicallyDampedSPHSystem(tank.fluid;
+                                                       smoothing_kernel=WendlandC4Kernel{2}(),
+                                                       smoothing_length, sound_speed,
+                                                       particle_refinement=refinement,
+                                                       buffer_size=4)
+        @test_throws ArgumentError Semidiscretization(fluid_bad_kernel; neighborhood_search,
+                                                      parallelization_backend=SerialBackend())
+    end
+
     # The fluid of the tank with the particle `center` moved by `offset`
     function perturbed_fluid(offset)
         fluid = deepcopy(tank.fluid)

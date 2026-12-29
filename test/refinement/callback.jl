@@ -29,12 +29,25 @@
         @test TrixiParticles.default_n_startup_rounds(systems) == 12
         @test TrixiParticles.default_n_startup_rounds(systems[2:3]) == 3
         @test TrixiParticles.default_n_startup_rounds(systems[3:3]) == 0
+    end
+
+    @testset verbose=true "ParticleRefinement Constructor" begin
+        function refinement_(; min_spacing=0.05, max_spacing=0.1, spacing_ratio=1.2,
+                             smoothing_length_factor=1.2, reference_density=1000.0)
+            return TrixiParticles.ParticleRefinement(; spacing_ratio, min_spacing,
+                                                     max_spacing, smoothing_length_factor,
+                                                     reference_density)
+        end
 
         error_str = "`spacing_ratio` must be larger than 1"
         @test_throws ArgumentError(error_str) refinement_(spacing_ratio=1.0)
         error_str = "`min_spacing` must be positive and not larger than `max_spacing`"
         @test_throws ArgumentError(error_str) refinement_(min_spacing=0.2)
         @test_throws ArgumentError(error_str) refinement_(min_spacing=0.0)
+        error_str = "`smoothing_length_factor` must be positive"
+        @test_throws ArgumentError(error_str) refinement_(smoothing_length_factor=0.0)
+        error_str = "`reference_density` must be positive"
+        @test_throws ArgumentError(error_str) refinement_(reference_density=0.0)
     end
 
     @testset verbose=true "Show of ParticleRefinement" begin
@@ -57,7 +70,7 @@
             │ splitting pattern: ……………………………… HexagonalSplitting                                               │
             │ max mass factor: …………………………………… 1.05                                                             │
             │ min mass factor: …………………………………… 0.5                                                              │
-            │ shifting technique: …………………………… ShiftingHaftu{Float64}(100, 0.002, 0.5, 0.05)                    │
+            │ shifting technique: …………………………… ShiftingHaftu(max_iterations=100…eta=0.5, max_shift_factor=0.05) │
             └──────────────────────────────────────────────────────────────────────────────────────────────────┘"""
         @test repr("text/plain", refinement) == show_box
     end
@@ -71,6 +84,7 @@
             │ ParticleRefinementCallback                                                                       │
             │ ══════════════════════════                                                                       │
             │ interval: ……………………………………………………… 1                                                                │
+            │ n_startup_rounds: ………………………………… auto                                                             │
             └──────────────────────────────────────────────────────────────────────────────────────────────────┘"""
         @test repr("text/plain", callback) == show_box
 
@@ -82,6 +96,7 @@
             │ ParticleRefinementCallback                                                                       │
             │ ══════════════════════════                                                                       │
             │ dt: ……………………………………………………………………… 0.1                                                              │
+            │ n_startup_rounds: ………………………………… auto                                                             │
             └──────────────────────────────────────────────────────────────────────────────────────────────────┘"""
         @test repr("text/plain", callback) == show_box
 
@@ -278,5 +293,105 @@
         @test length(inactive) == 10
         @test all(iszero(du[i, particle]) for i in axes(du, 1), particle in inactive)
         @test all(isfinite, du_ode)
+    end
+
+    @testset verbose=true "`dt` Variant Skips Final Time" begin
+        integrator = create_integrator(TrixiParticles.ParticleRefinementCallback(dt=0.0002,
+                                                                                 n_startup_rounds=0);
+                                       tspan=(0.0, 0.0002))
+        solve!(integrator)
+        fluid_system = integrator.p.semi.systems[1]
+        @test count_active(fluid_system) == n_initial
+    end
+
+    @testset verbose=true "Early Return Without Refined Systems" begin
+        fluid_system = EntropicallyDampedSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, sound_speed)
+        semi = Semidiscretization(fluid_system; neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.0002))
+        integrator = init(ode, SymplecticPositionVerlet(), dt=1e-4, save_everystep=false,
+                          callback=TrixiParticles.ParticleRefinementCallback())
+        @test integrator.p.semi.systems[1] === semi.systems[1]
+        step!(integrator)
+        @test integrator.t > 0
+    end
+
+    @testset verbose=true "WCSPH Startup and Resize" begin
+        fluid_system = WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, state_equation,
+                                                   density_calculator=ContinuityDensity(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size=10)
+        semi = Semidiscretization(fluid_system,
+                                  WallBoundarySystem(tank.boundary, boundary_model);
+                                  neighborhood_search,
+                                  parallelization_backend=SerialBackend())
+        ode = semidiscretize(semi, (0.0, 0.001))
+        integrator = init(ode, SymplecticPositionVerlet(), dt=1e-4, save_everystep=false,
+                          callback=TrixiParticles.ParticleRefinementCallback())
+        fluid_system = integrator.p.semi.systems[1]
+
+        @test count_active(fluid_system) > n_initial
+        for _ in 1:3
+            step!(integrator)
+        end
+        @test all(isfinite, integrator.u)
+    end
+
+    @testset verbose=true "PolyesterBackend Startup" begin
+        fluid_system = EntropicallyDampedSPHSystem(tank.fluid; smoothing_kernel,
+                                                   smoothing_length, sound_speed,
+                                                   particle_refinement=refinement,
+                                                   buffer_size=10)
+        semi = Semidiscretization(fluid_system,
+                                  WallBoundarySystem(tank.boundary, boundary_model);
+                                  neighborhood_search,
+                                  parallelization_backend=PolyesterBackend())
+        ode = semidiscretize(semi, (0.0, 0.001))
+        integrator = init(ode, SymplecticPositionVerlet(), dt=1e-4, save_everystep=false,
+                          callback=TrixiParticles.ParticleRefinementCallback())
+        @test count_active(integrator.p.semi.systems[1]) > n_initial
+    end
+
+    @testset verbose=true "KernelAbstractions.CPU() Float32" begin
+        tank32 = RectangularTank(0.1f0, (0.6f0, 0.6f0), (0.6f0, 0.8f0), 1000.0f0;
+                                 n_layers=4, spacing_ratio=2, coordinates_eltype=Float32)
+        wall_spacing32 = tank32.boundary.particle_spacing
+        se32 = StateEquationCole(; sound_speed=10.0f0, reference_density=1000.0f0,
+                                 exponent=7)
+        bm32 = BoundaryModelDummyParticles(tank32.boundary.density, tank32.boundary.mass,
+                                           AdamiPressureExtrapolation(),
+                                           WendlandC2Kernel{2}(), 1.2f0 * wall_spacing32;
+                                           state_equation=se32)
+        ref32 = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2f0,
+                                                  min_spacing=wall_spacing32,
+                                                  max_spacing=0.1f0,
+                                                  reference_density=1000.0f0)
+        fs32 = EntropicallyDampedSPHSystem(tank32.fluid;
+                                           smoothing_kernel=WendlandC2Kernel{2}(),
+                                           smoothing_length=0.12f0, sound_speed=10.0f0,
+                                           particle_refinement=ref32, buffer_size=10)
+        nhs32 = GridNeighborhoodSearch{2}(;
+                                          cell_list=FullGridCellList(;
+                                                                     min_corner=[-0.3f0,
+                                                                         -0.3f0],
+                                                                     max_corner=[1.0f0,
+                                                                         1.2f0],
+                                                                     max_points_per_cell=100),
+                                          update_strategy=ParallelUpdate())
+        semi32 = Semidiscretization(fs32, WallBoundarySystem(tank32.boundary, bm32);
+                                    neighborhood_search=nhs32,
+                                    parallelization_backend=TrixiParticles.KernelAbstractions.CPU())
+        ode32 = semidiscretize(semi32, (0.0f0, 0.001f0))
+        integrator32 = init(ode32, SymplecticPositionVerlet(), dt=1.0f-4,
+                            save_everystep=false,
+                            callback=TrixiParticles.ParticleRefinementCallback())
+        @test count_active(integrator32.p.semi.systems[1]) > nparticles(tank32.fluid)
+        for _ in 1:3
+            step!(integrator32)
+        end
+        @test eltype(integrator32.u) == Float32
+        @test all(isfinite, integrator32.u)
     end
 end

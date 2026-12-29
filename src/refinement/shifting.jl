@@ -23,6 +23,12 @@ iterations.
 The code of Haftu et al. instead uses three iterations with `theta=1` and a maximum shift
 of `0.00625` times the smoothing length.
 
+Iterative Eq. 15 shifting assumes complete kernel support (e.g., bounded or periodic
+flows without free surfaces). At an unconfined free surface, the shift magnitude may not
+drop below `tolerance`, so all `max_iterations` iterations run and particles can move by up
+to `max_iterations * max_shift_factor * h` per refinement call. If used with free
+surfaces, consider lowering `max_iterations` or `max_shift_factor`.
+
 Velocity and pressure are corrected for all density calculators. The density is only
 corrected with [`ContinuityDensity`](@ref), since [`SummationDensity`](@ref) computes
 the density from the shifted positions before it is used again.
@@ -40,7 +46,50 @@ function ShiftingHaftu(; max_iterations=100, tolerance=2e-3, theta=0.5,
         throw(ArgumentError("`max_iterations` must be at least 1"))
     end
 
+    if tolerance < 0
+        throw(ArgumentError("`tolerance` must be non-negative"))
+    end
+
+    if !(theta > 0)
+        throw(ArgumentError("`theta` must be positive"))
+    end
+
+    if !(max_shift_factor > 0)
+        throw(ArgumentError("`max_shift_factor` must be positive"))
+    end
+
     return ShiftingHaftu(max_iterations, promote(tolerance, theta, max_shift_factor)...)
+end
+
+function convert_shifting_eltype(shifting::ShiftingHaftu, ELTYPE)
+    return ShiftingHaftu(shifting.max_iterations,
+                         convert(ELTYPE, shifting.tolerance),
+                         convert(ELTYPE, shifting.theta),
+                         convert(ELTYPE, shifting.max_shift_factor))
+end
+
+function Base.show(io::IO, shifting::ShiftingHaftu)
+    @nospecialize shifting # reduce precompilation time
+
+    print(io, "ShiftingHaftu(max_iterations=", shifting.max_iterations,
+          ", tolerance=", shifting.tolerance, ", theta=", shifting.theta,
+          ", max_shift_factor=", shifting.max_shift_factor, ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", shifting::ShiftingHaftu)
+    @nospecialize shifting # reduce precompilation time
+
+    if get(io, :compact, false)
+        show(io, shifting)
+    else
+        setup = [
+            "max iterations" => shifting.max_iterations,
+            "tolerance" => shifting.tolerance,
+            "theta" => shifting.theta,
+            "max shift factor" => shifting.max_shift_factor
+        ]
+        summary_box(io, "ShiftingHaftu", setup)
+    end
 end
 
 # Shift the particles of fluid systems with particle refinement after splitting and merging
@@ -164,13 +213,13 @@ end
 function apply_shift!(system, u, semi, theta, max_shift_factor)
     (; shift, total_shift, relative_shift) = system.cache
 
-    # The kernels in this file use `Val(ndims(system))`, which is a constant of the system
-    # type. A local variable `NDIMS = ndims(system)` captured by a kernel is a runtime value
-    # inside the kernel, so `Val(NDIMS)` would be a dynamic call, which fails on GPUs.
-
     set_zero!(relative_shift)
 
     @threaded semi for particle in each_integrated_particle(system)
+        # The kernels in this file use `Val(ndims(system))`, which is a constant of the
+        # system type. A local variable `NDIMS = ndims(system)` captured by a kernel is a
+        # runtime value inside the kernel, so `Val(NDIMS)` would be a dynamic call, which
+        # fails on GPUs.
         # `each_integrated_particle` only returns particles that are in bounds
         shift_a = @inbounds extract_svector_flat(shift, Val(ndims(system)), particle)
         shift_norm = norm(shift_a)
@@ -330,3 +379,15 @@ end
 @inline kernel_inflection_point(::SchoenbergCubicSplineKernel) = 2 / 3
 @inline kernel_inflection_point(::SchoenbergQuinticSplineKernel) = 0.759298480738450
 @inline kernel_inflection_point(::WendlandC2Kernel) = 1 / 2
+
+function check_refinement_shifting(system, refinement)
+    return check_refinement_shifting(system, refinement.refinement_shifting)
+end
+
+check_refinement_shifting(system, ::Nothing) = system
+
+function check_refinement_shifting(system, ::ShiftingHaftu)
+    kernel_inflection_point(system_smoothing_kernel(system))
+
+    return system
+end

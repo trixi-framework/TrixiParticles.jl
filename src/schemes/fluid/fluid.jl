@@ -507,8 +507,9 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
             end
         end
 
-        check_boundary_spacing(fluid_system, get_refinement(fluid_system), systems)
+        check_boundary_spacing(systems)
         check_splitting_pattern(fluid_system, get_refinement(fluid_system))
+        check_refinement_shifting(fluid_system, get_refinement(fluid_system))
     end
 
     if !(fluid_system isa ParticlePackingSystem) && !isnothing(fluid_system.surface_tension)

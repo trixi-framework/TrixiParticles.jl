@@ -14,10 +14,10 @@ struct ParticleRefinement{ELTYPE, RC, SP, SC}
     refinement_criteria :: RC     # Tuple of refinement criteria
     splitting_pattern   :: SP     # How a particle is split (e.g., `HexagonalSplitting`)
     # Particles heavier than `max_mass_factor * m_ref` are split, where `m_ref` is the mass
-    # that corresponds to the target spacing of the particle (see `reference_mass`)
-    max_mass_factor::ELTYPE
-    min_mass_factor::ELTYPE # Merge limit after splitting, see `merge_particles!`
-    refinement_shifting::SC     # Shifting after splitting and merging, see `shift_particles!`
+    # that corresponds to the target spacing of the particle (see `reference_mass`).
+    max_mass_factor     :: ELTYPE
+    min_mass_factor     :: ELTYPE # Merge limit after splitting, see `merge_particles!`
+    refinement_shifting :: SC     # Shifting after splitting and merging, see `shift_particles!`
 end
 
 """
@@ -111,6 +111,14 @@ function ParticleRefinement(; spacing_ratio, min_spacing, max_spacing,
     if !(0 < min_spacing <= max_spacing)
         throw(ArgumentError("`min_spacing` must be positive and not larger than " *
                             "`max_spacing`"))
+    end
+
+    if !(smoothing_length_factor > 0)
+        throw(ArgumentError("`smoothing_length_factor` must be positive"))
+    end
+
+    if !(reference_density > 0)
+        throw(ArgumentError("`reference_density` must be positive"))
     end
 
     # An empty tuple or another type would fail inside the refinement kernel
@@ -213,7 +221,8 @@ end
 
 ensure_refinement_cell_capacity(nhs, cell_list, neighbor, n_query_points) = nhs
 
-# Only the `DynamicVectorOfVectors` backend has a fixed capacity per cell
+# Only the `DynamicVectorOfVectors` backend has a fixed capacity per cell.
+# TODO: Upstream a public "copy with capacity" helper to PointNeighbors.jl.
 function ensure_refinement_cell_capacity(nhs,
                                          cell_list::FullGridCellList{<:PointNeighbors.DynamicVectorOfVectors},
                                          neighbor, n_query_points)
@@ -251,7 +260,8 @@ function refinement_points_per_cell(system, refinement, cell_size)
 end
 
 # Warn if a neighborhood search of a fluid with refinement has a smaller search radius
-# than the compact support of the largest smoothing length a particle can have.
+# than the compact support of the largest smoothing length a particle can have, and
+# validate open boundary spacings.
 # Such a search silently misses neighbors of the coarsest particles.
 # The search radius is only chosen when the neighborhood searches are created, since
 # `update_nhs!` and `resize_systems!` keep it. So it is enough to check it here.
@@ -268,7 +278,7 @@ end
 #   `check_open_boundary_spacing`).
 # - The smoothing length of a merged particle (Eq. 34) is only replaced by Eq. 35
 #   in `shift_particles!`.
-function check_refinement_search_radii(semi)
+function check_refinement_setup(semi)
     foreach_system(semi) do system
         check_open_boundary_spacing(system)
 
@@ -433,8 +443,11 @@ function convert_refinement_eltype(refinement::ParticleRefinement, ELTYPE)
                               convert(ELTYPE, reference_density), refinement_criteria,
                               convert_splitting_eltype(splitting_pattern, ELTYPE),
                               convert(ELTYPE, max_mass_factor),
-                              convert(ELTYPE, min_mass_factor), refinement_shifting)
+                              convert(ELTYPE, min_mass_factor),
+                              convert_shifting_eltype(refinement_shifting, ELTYPE))
 end
+
+convert_shifting_eltype(::Nothing, ELTYPE) = nothing
 
 # `x^(1 / NDIMS)` and `x^NDIMS`, e.g., to convert between particle volume and spacing.
 # With `Float32` arguments, `^` computes in `Float64` on the CPU, which some GPUs don't

@@ -181,7 +181,7 @@ const SPLIT_BUFFER_GROWTH_FACTOR = 1.25
 function capacity_after_split(system::AbstractFluidSystem, n_new_particles)
     n_new_particles == 0 && return nparticles(system)
 
-    # The refinement callback checks this before the simulation starts (#1389). The fluid
+    # `check_refinement_buffers` checks this before the simulation starts. The fluid
     # system constructors don't, so that systems with particle refinement can be built
     # without a buffer when they are never split (e.g. in unit tests).
     require_system_buffer(system, "splitting particles")

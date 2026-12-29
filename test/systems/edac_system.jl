@@ -111,15 +111,15 @@
                                                                               acceleration=(0.0))
         end
 
-        # corrections whose values EDAC never computes
+        # Corrections whose values EDAC never computes
+        smoothing_kernel = Val(:smoothing_kernel)
+        TrixiParticles.ndims(::Val{:smoothing_kernel}) = 2
+
         @testset "Unsupported correction `$(nameof(typeof(correction)))`" for correction in
                                                                               (KernelCorrection(),
                                                                                GradientCorrection(),
                                                                                BlendedGradientCorrection(0.5),
                                                                                MixedKernelGradientCorrection())
-            smoothing_kernel = Val(:smoothing_kernel)
-            TrixiParticles.ndims(::Val{:smoothing_kernel}) = 2
-
             error_str = "`$(nameof(typeof(correction)))` is not supported by " *
                         "`EntropicallyDampedSPHSystem`"
             @test_throws ArgumentError(error_str) EntropicallyDampedSPHSystem(setups[1];

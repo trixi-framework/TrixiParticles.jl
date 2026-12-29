@@ -16,10 +16,8 @@
 # of the resized systems are recreated with the new number of particles.
 #
 # This changes the length of `v_ode` and `u_ode`. The integrator holds copies of these
-# vectors, so a callback that calls this function has to resize the integrator as well.
-# Note that `resize!(integrator, n)` does not work here: `u` and `v` are an `ArrayPartition`
-# whose parts have different lengths, and the integrator caches (`uprev`, `k`, `fsal`, ...)
-# have to be resized too. The callback that does both follows in #1389.
+# vectors, so `ParticleRefinementCallback` resizes the integrator as well using
+# `resize!(integrator, (length(v_ode), length(u_ode)))`.
 function resize_systems!(v_ode, u_ode, semi, n_particles)
     (; systems) = semi
 
@@ -36,9 +34,9 @@ function resize_systems!(v_ode, u_ode, semi, n_particles)
     end
 
     # Copy all of `v_ode` and `u_ode`. Resizing is rare (splitting grows the buffer only
-    # when it is almost full, see #1386), and moving the data of the systems behind a
-    # resized one in place would copy as well, since broadcasting unaliases the overlapping
-    # views.
+    # when it is almost full, see `capacity_after_split`), and moving the data of the
+    # systems behind a resized one in place would copy as well, since broadcasting
+    # unaliases the overlapping views.
     v_old = copy(v_ode)
     u_old = copy(u_ode)
     ranges_v_old = copy(semi.ranges_v)
@@ -120,9 +118,23 @@ function check_resize(system, n, system_index, semi)
     # resized, and `check_configuration` rejects a correction for those. Per-particle
     # caches of a correction would not be resized.
     check_resize_scheme(system)
+    check_resize_neighborhood_searches(semi.neighborhood_search_handler, system_index)
 
     return system
 end
+
+function check_resize_neighborhood_searches(handler::PairsNHSHandler, system_index)
+    for nhs in view(handler.neighborhood_searches, system_index, :)
+        if nhs isa PrecomputedNeighborhoodSearch
+            throw(ArgumentError("resizing a system with `PrecomputedNeighborhoodSearch` " *
+                                "is not supported"))
+        end
+    end
+
+    return handler
+end
+
+check_resize_neighborhood_searches(handler, system_index) = handler
 
 check_resize_scheme(system) = system
 
@@ -246,14 +258,14 @@ end
 # With a `SharedNHSHandler`, several pairs of systems use the same search, which is
 # initialized only once.
 function initialize_resized_neighborhood_searches!(semi, u_ode, resized)
-    initialized = []
+    initialized = IdSet{Any}()
 
     foreach_system(semi) do system
         foreach_system(semi) do neighbor
             resized[system_indices(neighbor, semi)] || return
 
             nhs = get_neighborhood_search(system, neighbor, semi)
-            any(nhs_initialized -> nhs_initialized === nhs, initialized) && return
+            (nhs in initialized) && return
             push!(initialized, nhs)
 
             u_system = wrap_u(u_ode, system, semi)

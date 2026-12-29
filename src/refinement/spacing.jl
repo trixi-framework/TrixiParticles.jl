@@ -4,8 +4,8 @@
 # the spacing of the previous call. This way, the refinement band around the fixed particles
 # grows by one neighborhood per call.
 # Coarsening up to `max_spacing` can exceed the initial spacing, which cuts the support of
-# a particle at the search radius. The search radius follows `max_smoothing_length` (#1389),
-# and `check_refinement_search_radii` warns otherwise.
+# a particle at the search radius. The search radius follows `max_smoothing_length`,
+# and `check_refinement_setup` warns otherwise.
 @inline update_target_spacing!(system, v_ode, u_ode, semi) = system
 
 @inline function update_target_spacing!(system::AbstractFluidSystem, v_ode, u_ode, semi)

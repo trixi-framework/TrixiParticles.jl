@@ -25,14 +25,18 @@ before the startup, and the `UpdateCallback` initializes the shifting velocities
 of the particles before the startup.
 
 # Keywords
-- `interval=1`:     Apply refinement at the end of every `interval` time steps.
-                    Refinement is not applied after the last time step.
-- `dt`:             Apply refinement in regular intervals of `dt` in terms of integration
-                    time by adding additional `tstops` (note that this may change
-                    the solution). Only one of `interval` and `dt` can be set.
-- `n_startup_rounds`: Number of refinement rounds before the time integration.
-                    By default, three times the number of spacing levels between
-                    `min_spacing` and `max_spacing` (with the ratio `spacing_ratio`)
+- `interval=1`:                 Apply refinement at the end of every `interval` time steps.
+                                Refinement is not applied after the last time step.
+- `dt=0.0`:                     Apply refinement in regular intervals of `dt` in terms of
+                                integration time by adding additional `tstops` (note that
+                                this may change the solution). Refinement is skipped at the
+                                final time `tspan[2]`. Only one of `interval` and `dt` can
+                                be set.
+- `n_startup_rounds=nothing`:   Number of refinement rounds before the time integration.
+                                By default, three times the number of spacing levels
+                                between `min_spacing` and `max_spacing` (with the ratio
+                                `spacing_ratio`), using the maximum across all refined
+                                systems.
                     of the system with the most levels, at least three.
 """
 function ParticleRefinementCallback(; interval::Integer=-1, dt=0.0,
@@ -62,7 +66,8 @@ function ParticleRefinementCallback(; interval::Integer=-1, dt=0.0,
     refinement_callback = ParticleRefinementCallback(interval, n_startup_rounds)
 
     if dt > 0
-        # Add a `tstop` every `dt`
+        # Add a `tstop` every `dt`. Skip refinement at the final time so that the final
+        # solution is not modified, matching `save_final_solution=false` for `interval`.
         return PeriodicCallback(refinement_callback, dt,
                                 initialize=(initial_refinement!),
                                 save_positions=(false, false))
@@ -130,6 +135,12 @@ end
 
 # `affect!`
 function (refinement_callback::ParticleRefinementCallback)(integrator)
+    # Skip refinement at the final time when using `PeriodicCallback` (`dt` variant)
+    if refinement_callback.interval isa AbstractFloat &&
+       integrator.t >= integrator.sol.prob.tspan[2]
+        return integrator
+    end
+
     @trixi_timeit timer() "refinement" apply_refinement!(refinement!, integrator)
 
     return integrator
@@ -138,6 +149,8 @@ end
 # Apply `refinement_function!(semi, v_ode, u_ode)` and update the integrator
 function apply_refinement!(refinement_function!, integrator)
     semi = integrator.p.semi
+    any(system -> !isnothing(get_refinement(system)), semi.systems) || return integrator
+
     v_ode, u_ode = integrator.u.x
 
     length_v = length(v_ode)
@@ -153,7 +166,7 @@ function apply_refinement!(refinement_function!, integrator)
     refinement_function!(semi, v_ode, u_ode)
 
     # Refinement resizes `v_ode` and `u_ode` when new particles don't fit
-    # into the existing buffer (see `resize_systems!`)
+    # into the existing buffer (see `resize_systems!`).
     if length(v_ode) != length_v || length(u_ode) != length_u
         resize!(integrator, (length(v_ode), length(u_ode)))
     end
@@ -165,7 +178,7 @@ function apply_refinement!(refinement_function!, integrator)
     update_systems_and_nhs(v_ode, u_ode, semi, integrator.t)
 
     # Shifting velocities that are only computed in the `UpdateCallback` are not
-    # updated above (e.g. `ParticleShiftingTechnique` with `update_everystage=false`)
+    # updated above (e.g. `ParticleShiftingTechnique` with `update_everystage=false`).
     foreach_system(semi) do system
         update_shifting_from_callback!(system, shifting_technique(system), v_ode, u_ode,
                                        semi)
@@ -198,7 +211,9 @@ function Base.show(io::IO, ::MIME"text/plain",
     else
         refinement_cb = cb.affect!
         setup = [
-            "interval" => refinement_cb.interval
+            "interval" => refinement_cb.interval,
+            "n_startup_rounds" => isnothing(refinement_cb.n_startup_rounds) ? "auto" :
+                                  refinement_cb.n_startup_rounds
         ]
         summary_box(io, "ParticleRefinementCallback", setup)
     end
@@ -214,7 +229,9 @@ function Base.show(io::IO, ::MIME"text/plain",
     else
         refinement_cb = cb.affect!.affect!
         setup = [
-            "dt" => refinement_cb.interval
+            "dt" => refinement_cb.interval,
+            "n_startup_rounds" => isnothing(refinement_cb.n_startup_rounds) ? "auto" :
+                                  refinement_cb.n_startup_rounds
         ]
         summary_box(io, "ParticleRefinementCallback", setup)
     end

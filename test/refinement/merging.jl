@@ -514,4 +514,21 @@
                                                                                                    v_ode,
                                                                                                    u_ode)
     end
+
+    @testset verbose=true "PolyesterBackend Merging" begin
+        fluid_system = wcsph(buffer_size=4)
+        semi = Semidiscretization(fluid_system; neighborhood_search,
+                                  parallelization_backend=PolyesterBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        v_ode, u_ode = ode.u0.x
+        semi = ode.p.semi
+        fluid_system = semi.systems[1]
+        n_active = fluid_system.buffer.active_particle_count[]
+
+        TrixiParticles.set_particle_mass!(fluid_system, particle_a, 3.0)
+        TrixiParticles.set_particle_mass!(fluid_system, particle_b, 4.0)
+        TrixiParticles.merge_particles!(semi, v_ode, u_ode)
+
+        @test fluid_system.buffer.active_particle_count[] == n_active - 1
+    end
 end

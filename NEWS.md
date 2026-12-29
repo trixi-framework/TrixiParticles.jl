@@ -14,10 +14,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     boundaries and structures use the smoothing lengths of both particles of a pair
     (#1372, #1373, #1374).
   - The EDAC pressure evolution and pressure acceleration support variable smoothing
-    lengths (#1383). `EntropicallyDampedSPHSystem` rejects `KernelCorrection`,
-    `GradientCorrection`, `BlendedGradientCorrection` and `MixedKernelGradientCorrection`
-    with an `ArgumentError`: it never computed their correction values, so they gave wrong
-    results.
+    lengths (#1383).
   - Fluid systems with a `SystemBuffer` can grow during the simulation (#1384).
   - The refinement criteria `SpatialRefinementCriterion` and `SolutionRefinementCriterion`
     set the target spacing of the particles, which is graded up to `max_spacing` of
@@ -33,7 +30,13 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
     particles (#1389).
   - Refinement works together with an `OpenBoundarySystem` (#1390).
   - Refinement runs on GPUs. The function of a `SolutionRefinementCriterion` is called as
-    `target_spacing(system, particle, v, u)`, without `semi` (#TODO).
+    `target_spacing(system, particle, v, u)` (#1416).
+
+### API Changes
+
+- `EntropicallyDampedSPHSystem` now rejects `KernelCorrection`, `GradientCorrection`,
+  `BlendedGradientCorrection` and `MixedKernelGradientCorrection` with an `ArgumentError`
+  (#1383): EDAC never computed their correction values, so they gave wrong results.
 
 ## Version 0.5.4
 
