@@ -1012,4 +1012,23 @@ end
         @test isapprox(result_full.density, result_restart.density, rtol=5.0f-6)
         @test isapprox(result_full.pressure, result_restart.pressure, rtol=5.0f-4)
     end
+
+    @trixi_testset "fluid/taylor_green_vortex_2d_refinement.jl" begin
+        trixi_include_changeprecision(Float32, @__MODULE__,
+                                      joinpath(examples_dir(), "fluid",
+                                               "taylor_green_vortex_2d_refinement.jl"),
+                                      tspan=(0.0f0, 0.05f0), sol=nothing)
+
+        semi_gpu = Semidiscretization(fluid_system;
+                                      neighborhood_search=nhs,
+                                      parallelization_backend=Main.parallelization_backend)
+        ode_gpu = semidiscretize(semi_gpu, tspan)
+        sol_gpu = solve(ode_gpu, RDPK3SpFSAL49();
+                        abstol=1.0f-5, reltol=1.0f-3, dtmax=dt_max,
+                        save_everystep=false, callback=callbacks)
+
+        @test sol_gpu.retcode == ReturnCode.Success
+        @test length(TrixiParticles.each_active_particle(sol_gpu.prob.p.semi.systems[1])) >
+              nparticles(fluid)
+    end
 end

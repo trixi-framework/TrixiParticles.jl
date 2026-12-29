@@ -69,6 +69,8 @@ end
     # Density of recycled buffer particles is obtained following the EoS (Zhang et al. 2025)
     inverse_state_equation!(density, density_rest, state_equation, pressure_boundary,
                             particle)
+
+    return v
 end
 
 @inline impose_rest_pressure!(v, system, particle, boundary_model) = v
