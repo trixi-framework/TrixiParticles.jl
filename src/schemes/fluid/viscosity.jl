@@ -62,15 +62,22 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
               choosing a value of `beta=2.0` and `alpha=1.0`.
 - `epsilon=0.01`: Parameter to prevent singularities.
 """
-struct ArtificialViscosityMonaghan{ELTYPE}
+struct ArtificialViscosityMonaghan{ELTYPE, BETA}
+    # The type parameter `BETA` is the boolean `beta != 0`, so that the terms with `beta`
+    # can be removed at compile time (see `beta_term`).
     alpha   :: ELTYPE
     beta    :: ELTYPE
     epsilon :: ELTYPE
 
     function ArtificialViscosityMonaghan(; alpha, beta=0.0, epsilon=0.01)
-        new{typeof(alpha)}(alpha, beta, epsilon)
+        new{typeof(alpha), !iszero(beta)}(alpha, beta, epsilon)
     end
 end
+
+# The term `beta * x` of the artificial viscosity, which is removed at compile time
+# for `beta = 0`.
+@inline beta_term(viscosity::ArtificialViscosityMonaghan, x) = viscosity.beta * x
+@inline beta_term(::ArtificialViscosityMonaghan{<:Any, false}, x) = zero(x)
 
 # See, e.g.,
 # Joseph J. Monaghan. "Smoothed Particle Hydrodynamics".
@@ -102,30 +109,46 @@ end
     # v_ab ⋅ r_ab
     vr = dot(v_diff, pos_diff)
 
+    h_a = smoothing_length(particle_system, particle)
+    h_b = smoothing_length(neighbor_system, neighbor)
+    h = (h_a + h_b) / 2
+
+    (; alpha, epsilon) = viscosity
+    c = sound_speed
+
+    # The viscosity is
+    #     -m_b * (-alpha * c * mu + beta * mu^2) / rho_mean * grad_kernel
+    # with `mu = h * vr / (distance^2 + epsilon * h^2)`
+    # and `rho_mean = (rho_a + rho_b) / 2`.
+    # Since this is one of the most performance critical functions and divisions are
+    # expensive (especially when SIMD-vectorized), we compute both divisions with
+    # a single division:
+    #      m_b * (alpha * c * mu / rho_mean - beta * mu * mu / rho_mean) * grad_kernel
+    #    = m_b * (alpha * c - beta * mu) * mu / rho_mean * grad_kernel
+    #    = 2 * m_b * (alpha * c - beta * tmp * rho_sum) * tmp * grad_kernel
+    # with `rho_sum = rho_a + rho_b` and `tmp = mu / rho_sum`.
+    #`div_fast` gives a significant speedup on GPUs.
+    # See the docs page "Development" for more details on `div_fast`.
+    rho_sum = rho_a + rho_b
+    # `inv_denominator = 1 / (distance^2 + epsilon * h^2)`.
+    # Note that `dot(pos_diff, pos_diff)` has usually already been computed
+    # by the neighborhood search and can be reused with inlining, unlike `distance^2`.
+    inv_denominator = div_fast(1, (dot(pos_diff, pos_diff) + epsilon * h^2) * rho_sum)
+    tmp = h * vr * inv_denominator
+
+    # Factors that are constant for all neighbors are combined first
+    factor = 2 * m_b * (alpha * c - beta_term(viscosity, tmp * rho_sum)) * tmp
+
     # Monaghan 2005 p. 1741 (doi: 10.1088/0034-4885/68/8/r01):
     # "In the case of shock tube problems, it is usual to turn the viscosity on for
     # approaching particles and turn it off for receding particles. In this way, the
     # viscosity is used for shocks and not rarefactions."
-    if vr < 0
-        h_a = smoothing_length(particle_system, particle)
-        h_b = smoothing_length(neighbor_system, neighbor)
-        h = (h_a + h_b) / 2
+    # We don't use a branch here, but compute the viscosity for all neighbors and discard it
+    # for receding particles. The sign of `vr` is hard to predict for the CPU, so a branch
+    # is much slower, and it would prevent SIMD vectorization.
+    dv_viscosity = ifelse(vr < 0, factor, zero(factor)) * grad_kernel
 
-        rho_mean = (rho_a + rho_b) / 2
-        (; alpha, beta, epsilon) = viscosity
-
-        # Since this is one of the most performance critical functions, using fast divisions
-        # here gives a significant speedup on GPUs.
-        # See the docs page "Development" for more details on `div_fast`.
-        mu = div_fast(h * vr, distance^2 + epsilon * h^2)
-        c = sound_speed
-        # TODO why is m_b inside the `div_fast` faster on H100 than `m_b * div_fast(...)`?
-        dv_viscosity = div_fast(m_b * alpha * c * mu - m_b * beta * mu^2, rho_mean) *
-                       grad_kernel
-        dv_particle += viscosity_correction * dv_viscosity
-    end
-
-    return dv_particle
+    return dv_particle + viscosity_correction * dv_viscosity
 end
 
 @doc raw"""

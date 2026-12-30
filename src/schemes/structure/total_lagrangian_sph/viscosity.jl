@@ -75,10 +75,11 @@ end
         # Since this is one of the most performance critical functions, using fast divisions
         # here gives a significant speedup on GPUs.
         # See the docs page "Development" for more details on `div_fast`.
-        (; alpha, beta, epsilon) = viscosity
+        (; alpha, epsilon) = viscosity
         mu = div_fast(h * vr, (current_distance^2 + epsilon * h^2))
         c = sound_speed
-        pi_ab = div_fast(alpha * c * mu - beta * mu^2, rho_mean) * grad_kernel
+        pi_ab = div_fast(alpha * c * mu - beta_term(viscosity, mu^2), rho_mean) *
+                grad_kernel
 
         det_F = det(F_a)
         if abs(det_F) < 1.0f-9
