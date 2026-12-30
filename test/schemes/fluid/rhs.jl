@@ -971,17 +971,17 @@
         viscosities = (ArtificialViscosityMonaghan(alpha=0.02, beta=0.0),
                        ArtificialViscosityMonaghan(alpha=0.02, beta=2.0, epsilon=0.0),
                        ViscosityMorris(nu=1e-3),
-                       ViscosityMorris(nu=1e-3, epsilon=0.0),
+                       ViscosityMorris(nu=1e-3, epsilon=0.01),
                        ViscosityAdami(nu=1e-3),
-                       ViscosityAdami(nu=1e-3, epsilon=0.0),
+                       ViscosityAdami(nu=1e-3, epsilon=0.01),
                        ViscosityAdamiSGS(nu=1e-3),
                        ViscosityAdamiSGS(nu=1e-3, epsilon=0.0),
                        ViscosityMorrisSGS(nu=1e-3),
                        ViscosityMorrisSGS(nu=1e-3, epsilon=0.0),
                        ViscosityCarreauYasuda(nu0=1e-3, nu_inf=1e-4, lambda=1.0, a=2.0,
-                                              n=0.5),
+                                              n=0.5, epsilon=0.01),
                        ViscosityCarreauYasuda(nu0=1e-3, nu_inf=1e-4, lambda=1.0, a=2.0,
-                                              n=0.5, epsilon=0.0, shear_rate_epsilon=0.0))
+                                              n=0.5, shear_rate_epsilon=0.0))
 
         @testset "Viscosity `$(nameof(typeof(viscosity)))`, `epsilon=$(viscosity.epsilon)`" for viscosity in
                                                                                                 viscosities

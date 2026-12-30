@@ -6,6 +6,12 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
+### API Changes
+
+- `ViscosityMorris`, `ViscosityAdami`, and `ViscosityCarreauYasuda` now default to
+  `epsilon=0.0`, removing the attenuation of viscous forces at resolved particle distances.
+  To restore the previous regularization, pass `epsilon=0.01` explicitly.
+
 ### Important Bugfixes
 
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
