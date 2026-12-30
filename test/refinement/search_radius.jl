@@ -16,10 +16,14 @@
                             wall_smoothing_length=1.2 * particle_spacing)
         tank = RectangularTank(particle_spacing, (0.5, 0.5), (1.0, 1.0),
                                reference_density; n_layers=3)
+        # Initial fluid may be coarser than max_spacing, but the spatial criterion
+        # requires the wall spacing to be within the refinement range.
+        wall = RectangularTank(max_spacing, (0.5, 0.5), (1.0, 1.0),
+                               reference_density; n_layers=3).boundary
 
         # The wall uses a smaller compact support than the coarsest fluid particles
-        boundary_model = BoundaryModelDummyParticles(tank.boundary.density,
-                                                     tank.boundary.mass,
+        boundary_model = BoundaryModelDummyParticles(wall.density,
+                                                     wall.mass,
                                                      AdamiPressureExtrapolation(),
                                                      smoothing_kernel,
                                                      wall_smoothing_length;
@@ -29,7 +33,7 @@
                                                    smoothing_length, sound_speed,
                                                    particle_refinement=refinement,
                                                    buffer_size=4)
-        boundary_system = WallBoundarySystem(tank.boundary, boundary_model)
+        boundary_system = WallBoundarySystem(wall, boundary_model)
 
         return fluid_system, boundary_system
     end

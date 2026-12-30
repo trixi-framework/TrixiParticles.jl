@@ -13,6 +13,14 @@ and `OpenBoundarySystem`s. The particle spacing of the boundary is
 For `OpenBoundarySystem`s, the per-particle spacing is clamped to
 `[min_spacing, max_spacing]` of the [`ParticleRefinement`](@ref) so that split fluid
 children entering an outflow zone cannot trigger a runaway splitting cascade.
+For walls and structures, the spacing must be within that range.
+
+!!! warning "Boundary interfaces"
+    Walls and open boundaries that meet should have the same spacing, and fluid next to
+    a wall should not be finer than the wall. Mismatched spacings can place fluid inside
+    the wall during splitting or refinement shifting, or cause excess inflow. The splitting
+    check measures distance to boundary particles, so it does not catch every child placed
+    behind the wall surface.
 """
 struct SpatialRefinementCriterion <: AbstractRefinementCriterion end
 
@@ -592,6 +600,27 @@ function check_boundary_spacing(systems)
                                 "`$(nameof(typeof(system)))` has the particle spacing " *
                                 "$(boundary_particle_spacing(system, 1)). Pass `particle_spacing` " *
                                 "to the `InitialCondition` of the boundary."))
+        end
+    end
+
+    return nothing
+end
+
+function check_spatial_boundary_spacing(refinement, systems)
+    any(c -> c isa SpatialRefinementCriterion, refinement.refinement_criteria) || return nothing
+
+    (; min_spacing, max_spacing) = refinement
+    tolerance = sqrt(eps(typeof(min_spacing)))
+    foreach_system(systems) do system
+        system isa Union{WallBoundarySystem, TotalLagrangianSPHSystem, RigidBodySystem} || return
+        nparticles(system) > 0 || return
+
+        spacing = particle_spacing(system, 1)
+        if !(min_spacing * (1 - tolerance) <= spacing <= max_spacing * (1 + tolerance))
+            throw(ArgumentError("the particle spacing $spacing of the " *
+                                "`$(nameof(typeof(system)))` must be between " *
+                                "`min_spacing` = $min_spacing and `max_spacing` = " *
+                                "$max_spacing when using `SpatialRefinementCriterion`."))
         end
     end
 

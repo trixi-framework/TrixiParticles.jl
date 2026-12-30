@@ -508,6 +508,7 @@ function check_configuration(fluid_system::AbstractFluidSystem, systems, nhs)
         end
 
         check_boundary_spacing(systems)
+        check_spatial_boundary_spacing(get_refinement(fluid_system), systems)
         check_splitting_pattern(fluid_system, get_refinement(fluid_system))
         check_refinement_shifting(fluid_system, get_refinement(fluid_system))
         check_refinement_criteria(fluid_system, get_refinement(fluid_system))

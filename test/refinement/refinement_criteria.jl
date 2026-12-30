@@ -106,6 +106,46 @@ TrixiParticles.split_directions(::TestSplittingStub3D, ::Val{3}) = (SVector(1.0,
                                                       neighborhood_search)
     end
 
+    @testset "Spatial Boundary Spacing Range" begin
+        function make_fluid(criteria)
+            refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
+                                                           min_spacing=wall_spacing,
+                                                           max_spacing=particle_spacing,
+                                                           reference_density=density,
+                                                           smoothing_length_factor=1.5,
+                                                           refinement_criteria=criteria)
+            return WeaklyCompressibleSPHSystem(tank.fluid; smoothing_kernel,
+                                                smoothing_length, state_equation,
+                                                density_calculator=SummationDensity(),
+                                                particle_refinement=refinement)
+        end
+
+        spatial = TrixiParticles.SpatialRefinementCriterion()
+        for spacing in (wall_spacing / 2, particle_spacing * 2)
+            wall_ic = InitialCondition(; coordinates=tank.boundary.coordinates,
+                                       density=density, mass=tank.boundary.mass,
+                                       particle_spacing=spacing)
+            wall = WallBoundarySystem(wall_ic, boundary_model)
+            rigid = RigidBodySystem(wall_ic; boundary_model, particle_spacing=spacing)
+            @test_throws ArgumentError Semidiscretization(make_fluid(spatial), wall;
+                                                          neighborhood_search)
+            @test_throws ArgumentError Semidiscretization(make_fluid(spatial), rigid;
+                                                          neighborhood_search)
+            # The spatial rule is the reason for the range restriction.
+            @test Semidiscretization(make_fluid(solution_criterion(wall_spacing)), wall;
+                                     neighborhood_search) isa Semidiscretization
+        end
+
+        for spacing in (wall_spacing, particle_spacing)
+            wall_ic = InitialCondition(; coordinates=tank.boundary.coordinates,
+                                       density=density, mass=tank.boundary.mass,
+                                       particle_spacing=spacing)
+            wall = WallBoundarySystem(wall_ic, boundary_model)
+            @test Semidiscretization(make_fluid(spatial), wall;
+                                     neighborhood_search) isa Semidiscretization
+        end
+    end
+
     @testset "Two Walls With Different Spacings" begin
         coarse_wall = InitialCondition(; coordinates=tank.boundary.coordinates,
                                        density=density, mass=tank.boundary.mass,
