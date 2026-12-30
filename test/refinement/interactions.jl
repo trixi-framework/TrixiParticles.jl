@@ -95,7 +95,10 @@
             dv_ode = zero(v_ode)
             TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
 
-            return TrixiParticles.wrap_v(dv_ode, system, ode.p.semi), system
+            # `wrap_v` can return a pointer-backed array without retaining `dv_ode`.
+            # Copy while the owner is alive before returning it from this helper.
+            dv = GC.@preserve dv_ode copy(TrixiParticles.wrap_v(dv_ode, system, ode.p.semi))
+            return dv, system
         end
 
         pair_dv(h_a, h_b; kwargs...) = first(pair_rhs(h_a, h_b; kwargs...))
