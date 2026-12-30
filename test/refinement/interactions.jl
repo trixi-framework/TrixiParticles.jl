@@ -327,6 +327,11 @@
                   (0.06, 0.06)
             @test in_support(fluid_system(0.06), structure_system, 0.12)
             @test !in_support(fluid_system(0.06), structure_system, 0.15)
+            @test TrixiParticles.pair_smoothing_lengths(structure_system,
+                                                        fluid_system(0.06), 1, 1) ==
+                  (0.06, 0.06)
+            @test in_support(structure_system, fluid_system(0.06), 0.12)
+            @test !in_support(structure_system, fluid_system(0.06), 0.15)
         end
 
         @testset "Monaghan-Kajtar Wall" begin
@@ -338,6 +343,10 @@
                                                         1, 1) == (0.06, 0.06)
             @test in_support(fluid_system(0.06), wall_system, 0.12)
             @test !in_support(fluid_system(0.06), wall_system, 0.15)
+            @test TrixiParticles.pair_smoothing_lengths(wall_system, fluid_system(0.06),
+                                                        1, 1) == (0.06, 0.06)
+            @test in_support(wall_system, fluid_system(0.06), 0.12)
+            @test !in_support(wall_system, fluid_system(0.06), 0.15)
         end
     end
 

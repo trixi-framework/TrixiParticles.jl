@@ -104,7 +104,9 @@ function skip_splitting_near_boundary!(system,
     system_coords = current_coordinates(u, system)
     neighbor_coords = current_coordinates(u_neighbor, neighbor_system)
 
-    # Note that each thread only writes to its own `particle`
+    # Note that each thread only writes to its own `particle`.
+    # With variable smoothing lengths, `foreach_point_neighbor` filters pairs to the
+    # larger of both compact supports, which always covers `epsilon * h + min_distance`.
     foreach_point_neighbor(system, neighbor_system, system_coords, neighbor_coords, semi;
                            points=each_integrated_particle(system)) do particle, neighbor,
                                                                        pos_diff, _

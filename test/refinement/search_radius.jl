@@ -399,58 +399,97 @@
         wall_system = WallBoundarySystem(wall_ic, wall_model)
 
         # Fluid-fluid pair filtering
-        semi_ff = Semidiscretization(fluid_system; neighborhood_search=grid_nhs,
-                                     parallelization_backend=SerialBackend())
-        v_ode, u_ode = semidiscretize(semi_ff, (0.0, 0.0)).u0.x
-        TrixiParticles.update_nhs!(semi_ff, u_ode)
-        u_fluid = TrixiParticles.wrap_u(u_ode, fluid_system, semi_ff)
-        coords_ff = TrixiParticles.current_coordinates(u_fluid, fluid_system)
+        semi_fluid = Semidiscretization(fluid_system; neighborhood_search=grid_nhs,
+                                        parallelization_backend=SerialBackend())
+        v_ode, u_ode = semidiscretize(semi_fluid, (0.0, 0.0)).u0.x
+        TrixiParticles.update_nhs!(semi_fluid, u_ode)
+        u_fluid = TrixiParticles.wrap_u(u_ode, fluid_system, semi_fluid)
+        fluid_coords = TrixiParticles.current_coordinates(u_fluid, fluid_system)
 
-        function count_pairs(sys1, sys2, c1, c2, semi)
-            points = TrixiParticles.each_integrated_particle(sys1)
+        function count_neighbors(system, neighbor_system, system_coords, neighbor_coords,
+                                 semi;
+                                 points=TrixiParticles.each_integrated_particle(system))
             counts = zeros(Int, length(points))
-            TrixiParticles.foreach_point_neighbor(sys1, sys2, c1, c2, semi;
-                                                  points) do p, _, _, _
-                counts[p] += 1
+            TrixiParticles.foreach_point_neighbor(system, neighbor_system, system_coords,
+                                                  neighbor_coords, semi;
+                                                  points) do particle, _, _, _
+                counts[particle] += 1
             end
             return counts
         end
 
         TrixiParticles.set_particle_smoothing_length!(fluid_system, 1, 0.07)
         TrixiParticles.set_particle_smoothing_length!(fluid_system, 2, 0.07)
-        @test count_pairs(fluid_system, fluid_system, coords_ff, coords_ff, semi_ff) ==
-              [1, 1]
+        @test count_neighbors(fluid_system, fluid_system, fluid_coords, fluid_coords,
+                              semi_fluid) == [1, 1]
 
         TrixiParticles.set_particle_smoothing_length!(fluid_system, 2, 0.08)
-        @test count_pairs(fluid_system, fluid_system, coords_ff, coords_ff, semi_ff) ==
-              [2, 2]
+        @test count_neighbors(fluid_system, fluid_system, fluid_coords, fluid_coords,
+                              semi_fluid) == [2, 2]
 
         # Monaghan-Kajtar wall-fluid pair filtering
         fluid_one = InitialCondition(; coordinates=[0.0; 0.0;;], mass=[0.5],
                                      density=[1000.0], particle_spacing=0.1)
-        fluid_mk = EntropicallyDampedSPHSystem(fluid_one; smoothing_kernel,
-                                               smoothing_length=0.12, sound_speed,
-                                               particle_refinement=refinement,
-                                               buffer_size=2)
-        semi_mk = Semidiscretization(fluid_mk, wall_system;
-                                     neighborhood_search=grid_nhs,
-                                     parallelization_backend=SerialBackend())
-        _, u_mk_ode = semidiscretize(semi_mk, (0.0, 0.0)).u0.x
-        TrixiParticles.update_nhs!(semi_mk, u_mk_ode)
-        c_f = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_mk_ode, fluid_mk,
-                                                                       semi_mk),
-                                                 fluid_mk)
-        c_w = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_mk_ode,
-                                                                       wall_system,
-                                                                       semi_mk),
-                                                 wall_system)
+        fluid_system_mk = EntropicallyDampedSPHSystem(fluid_one; smoothing_kernel,
+                                                      smoothing_length=0.12, sound_speed,
+                                                      particle_refinement=refinement,
+                                                      buffer_size=2)
+        semi_wall_mk = Semidiscretization(fluid_system_mk, wall_system;
+                                          neighborhood_search=grid_nhs,
+                                          parallelization_backend=SerialBackend())
+        _, u_wall_ode = semidiscretize(semi_wall_mk, (0.0, 0.0)).u0.x
+        TrixiParticles.update_nhs!(semi_wall_mk, u_wall_ode)
+        fluid_coords_mk = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_wall_ode,
+                                                                                   fluid_system_mk,
+                                                                                   semi_wall_mk),
+                                                             fluid_system_mk)
+        wall_coords_mk = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_wall_ode,
+                                                                                  wall_system,
+                                                                                  semi_wall_mk),
+                                                            wall_system)
 
-        TrixiParticles.set_particle_smoothing_length!(fluid_mk, 1, 0.07)
-        @test count_pairs(fluid_mk, wall_system, c_f, c_w, semi_mk) == [0]
-        @test !TrixiParticles.pair_in_support(wall_system, fluid_mk, 1, 1, 0.15)
+        TrixiParticles.set_particle_smoothing_length!(fluid_system_mk, 1, 0.07)
+        @test count_neighbors(fluid_system_mk, wall_system, fluid_coords_mk, wall_coords_mk,
+                              semi_wall_mk) == [0]
 
-        TrixiParticles.set_particle_smoothing_length!(fluid_mk, 1, 0.08)
-        @test count_pairs(fluid_mk, wall_system, c_f, c_w, semi_mk) == [1]
-        @test TrixiParticles.pair_in_support(wall_system, fluid_mk, 1, 1, 0.15)
+        TrixiParticles.set_particle_smoothing_length!(fluid_system_mk, 1, 0.08)
+        @test count_neighbors(fluid_system_mk, wall_system, fluid_coords_mk, wall_coords_mk,
+                              semi_wall_mk) == [1]
+
+        # Dummy-particle wall-fluid pair filtering in both loop orders (including
+        # mismatched wall/fluid kernels where wall support 3h exceeds fluid support 2h)
+        dummy_wall_ic = InitialCondition(; coordinates=[0.18; 0.0;;], mass=[0.5],
+                                         density=[1000.0], particle_spacing=0.1)
+        dummy_kernel = SchoenbergQuinticSplineKernel{2}()
+        dummy_model = BoundaryModelDummyParticles(dummy_wall_ic.density, dummy_wall_ic.mass,
+                                                  AdamiPressureExtrapolation(),
+                                                  dummy_kernel, 0.07; state_equation)
+        dummy_wall = WallBoundarySystem(dummy_wall_ic, dummy_model)
+        fluid_system_dummy = EntropicallyDampedSPHSystem(fluid_one; smoothing_kernel,
+                                                         smoothing_length=0.12, sound_speed,
+                                                         particle_refinement=refinement,
+                                                         buffer_size=2)
+        semi_dummy = Semidiscretization(fluid_system_dummy, dummy_wall;
+                                        neighborhood_search=grid_nhs,
+                                        parallelization_backend=SerialBackend())
+        _, u_dummy_ode = semidiscretize(semi_dummy, (0.0, 0.0)).u0.x
+        TrixiParticles.update_nhs!(semi_dummy, u_dummy_ode)
+        fluid_coords_dummy = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_dummy_ode,
+                                                                                      fluid_system_dummy,
+                                                                                      semi_dummy),
+                                                                fluid_system_dummy)
+        wall_coords_dummy = TrixiParticles.current_coordinates(TrixiParticles.wrap_u(u_dummy_ode,
+                                                                                     dummy_wall,
+                                                                                     semi_dummy),
+                                                               dummy_wall)
+
+        # With h_fluid = 0.07 and h_wall = 0.07, fluid support is 2 * 0.07 = 0.14 < 0.18,
+        # while wall support is 3 * 0.07 = 0.21 >= 0.18 -> visited in both loop orders.
+        TrixiParticles.set_particle_smoothing_length!(fluid_system_dummy, 1, 0.07)
+        @test count_neighbors(fluid_system_dummy, dummy_wall, fluid_coords_dummy,
+                              wall_coords_dummy, semi_dummy) == [1]
+        @test count_neighbors(dummy_wall, fluid_system_dummy, wall_coords_dummy,
+                              fluid_coords_dummy, semi_dummy;
+                              points=TrixiParticles.eachparticle(dummy_wall)) == [1]
     end
 end

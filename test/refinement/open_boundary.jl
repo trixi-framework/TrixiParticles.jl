@@ -303,4 +303,36 @@
         @test dv[1:2] == zeros(2)
         @test dv[3] ≈ artificial_eos + damping
     end
+
+    @testset verbose=true "Interpolate Velocity With More Sample Points Than Boundary Particles" begin
+        fluid_ic = InitialCondition(; coordinates=[0.05 0.05; 0.05 0.10],
+                                    velocity=[2.0 2.0; 0.0 0.0],
+                                    mass=fill(reference_density * max_spacing^2, 2),
+                                    density=fill(reference_density, 2),
+                                    particle_spacing=max_spacing)
+        fluid_system = EntropicallyDampedSPHSystem(fluid_ic; smoothing_kernel,
+                                                   smoothing_length=1.2 * max_spacing,
+                                                   sound_speed,
+                                                   density_calculator=ContinuityDensity(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size=4)
+        sample_points = [0.02 0.04 0.06 0.08; 0.05 0.07 0.08 0.09]
+        zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.1]),
+                            face_normal=[1.0, 0.0], boundary_type=InFlow(),
+                            open_boundary_layers=1, density=reference_density,
+                            particle_spacing=open_boundary_spacing,
+                            sample_points=sample_points)
+        open_boundary = OpenBoundarySystem(zone; fluid_system, buffer_size=0,
+                                           boundary_model=BoundaryModelCharacteristicsLastiwka(),
+                                           calculate_flow_rate=true)
+        @test size(sample_points, 2) > nparticles(open_boundary)
+
+        semi = Semidiscretization(fluid_system, open_boundary; neighborhood_search)
+        v_ode, u_ode = semidiscretize(semi, (0.0, 0.01)).u0.x
+        TrixiParticles.update_nhs!(semi, u_ode)
+        TrixiParticles.interpolate_velocity!(open_boundary, open_boundary.boundary_zones[1],
+                                             v_ode, u_ode, semi)
+        @test all(i -> open_boundary.boundary_zones[1].cache.sample_velocity[:, i] ≈
+                       [2.0, 0.0], axes(sample_points, 2))
+    end
 end

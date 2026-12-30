@@ -8,32 +8,19 @@
                                                        points=eachparticle(system),
                                                        parallelization_backend=semi.parallelization_backend) where {F}
     neighborhood_search = get_neighborhood_search(system, neighbor_system, semi)
-    foreach_point_neighbor_impl(f,
-                                Val(has_variable_smoothing_length(system,
-                                                                  neighbor_system)),
-                                system, neighbor_system, system_coords,
-                                neighbor_coords, neighborhood_search;
-                                points, parallelization_backend)
-end
-
-@inline function foreach_point_neighbor_impl(f::F, ::Val{false}, system, neighbor_system,
-                                             system_coords, neighbor_coords,
-                                             neighborhood_search; points,
-                                             parallelization_backend) where {F}
-    foreach_point_neighbor(f, system_coords, neighbor_coords, neighborhood_search;
-                           points, parallelization_backend)
-end
-
-# With variable smoothing lengths, `GridNeighborhoodSearch` uses a uniform search radius
-# (the compact support of the largest smoothing length), so pairs outside the larger of
-# both compact supports must be skipped.
-@inline function foreach_point_neighbor_impl(f::F, ::Val{true}, system, neighbor_system,
-                                             system_coords, neighbor_coords,
-                                             neighborhood_search; points,
-                                             parallelization_backend) where {F}
-    f_ = skip_unsupported_pairs(f, system, neighbor_system, nothing)
+    f_ = pair_filter(f, Val(has_variable_smoothing_length(system, neighbor_system)),
+                     system, neighbor_system)
     foreach_point_neighbor(f_, system_coords, neighbor_coords, neighborhood_search;
                            points, parallelization_backend)
+end
+
+@inline pair_filter(f::F, ::Val{false}, system, neighbor_system) where {F} = f
+
+# With variable smoothing lengths, the neighborhood search uses a uniform search radius
+# (the compact support of the largest smoothing length), so skip pairs outside the larger
+# of both compact supports.
+@inline function pair_filter(f::F, ::Val{true}, system, neighbor_system) where {F}
+    return skip_unsupported_pairs(f, system, neighbor_system)
 end
 
 deactivate_out_of_bounds_particles!(system, buffer, nhs, v_ode, u_ode, semi) = system
@@ -962,19 +949,18 @@ end
 
 # === Pairs with variable smoothing lengths ===
 # With variable smoothing lengths, the neighborhood search can return pairs that are outside
-# of the compact supports of both particles. The interactions use the safe kernel functions
-# (e.g., `kernel_grad`), which are zero outside of the compact support, so these pairs
-# don't contribute. A pair within the larger of both compact supports interacts, also
-# beyond the compact support of the particle with the smaller smoothing length.
+# of the compact supports of both particles. The system-level `foreach_point_neighbor`
+# filters these pairs before `f` is called (see `skip_unsupported_pairs`). Safe kernel
+# functions (e.g., `kernel_grad`) are still needed for pairs outside the compact support of
+# the particle with the smaller smoothing length.
 
 # Wrap `f` to skip pairs outside of the larger of both compact supports
-@inline function skip_unsupported_pairs(f::F, system, neighbor_system,
-                                        skip_value) where {F}
+@inline function skip_unsupported_pairs(f::F, system, neighbor_system) where {F}
     return @inline function (particle, neighbor, pos_diff, distance)
         # The neighborhood search makes sure that `particle` and `neighbor` are in bounds
         if !(@inbounds pair_in_support(system, neighbor_system, particle, neighbor,
                                        distance))
-            return skip_value
+            return
         end
 
         return f(particle, neighbor, pos_diff, distance)
@@ -996,9 +982,17 @@ end
 @propagate_inbounds function pair_in_support(::Val{true}, system, neighbor_system,
                                              particle, neighbor, distance)
     h_a, h_b = pair_smoothing_lengths(system, neighbor_system, particle, neighbor)
+    kernel_a = pair_smoothing_kernel(system)
+    kernel_b = pair_smoothing_kernel(neighbor_system)
 
-    return distance <= compact_support(pair_smoothing_kernel(system, neighbor_system),
-                           max(h_a, h_b))
+    return distance <= pair_compact_support(kernel_a, kernel_b, max(h_a, h_b))
+end
+
+@inline pair_compact_support(kernel::K, ::K, h) where {K} = compact_support(kernel, h)
+@inline pair_compact_support(kernel, ::Nothing, h) = compact_support(kernel, h)
+@inline pair_compact_support(::Nothing, kernel, h) = compact_support(kernel, h)
+@inline function pair_compact_support(kernel_a, kernel_b, h)
+    return max(compact_support(kernel_a, h), compact_support(kernel_b, h))
 end
 
 # The smoothing lengths used for the hydrodynamic interaction of a pair
@@ -1006,6 +1000,8 @@ end
                                                     neighbor)
     h_a_ = pair_smoothing_length(system, particle, nothing)
     h_b = pair_smoothing_length(neighbor_system, neighbor, h_a_)
+    # If `system` has no smoothing length of its own (e.g., Monaghan-Kajtar models),
+    # the pair uses the neighbor's.
     h_a = isnothing(h_a_) ? h_b : h_a_
 
     return h_a, h_b
@@ -1045,13 +1041,9 @@ end
     return system.boundary_model.smoothing_kernel
 end
 
+# Monaghan-Kajtar models have no kernel, so the pair uses the kernel of the other system.
 @inline function pair_smoothing_kernel(::Union{WallBoundarySystem{<:BoundaryModelMonaghanKajtar},
                                                RigidBodySystem{<:BoundaryModelMonaghanKajtar},
                                                TotalLagrangianSPHSystem{<:BoundaryModelMonaghanKajtar}})
     return nothing
-end
-
-@inline function pair_smoothing_kernel(system, neighbor_system)
-    kernel_ = pair_smoothing_kernel(system)
-    return isnothing(kernel_) ? pair_smoothing_kernel(neighbor_system) : kernel_
 end
