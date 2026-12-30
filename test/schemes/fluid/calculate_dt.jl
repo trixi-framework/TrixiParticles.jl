@@ -25,7 +25,7 @@
     end
 
     function interface_dt(system_a, system_b, rho_a, rho_b)
-        semi = (; systems=(system_a, system_b), ranges_v=(1:1, 2:2))
+        semi = (; systems=(system_a, system_b), ranges_v=[1:1, 2:2])
         return TrixiParticles.calculate_interface_dt([rho_a, rho_b], nothing, 0.2,
                                                      system_a, system_b, semi)
     end
