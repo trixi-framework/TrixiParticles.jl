@@ -56,6 +56,8 @@ There are three ways to specify the actual shape of the boundary zone:
 - `particle_spacing`: The spacing between the particles (see [`InitialCondition`](@ref)).
 - `density`: Particle density (see [`InitialCondition`](@ref)).
 - `initial_condition=nothing`: `InitialCondition` for the inflow particles.
+                               Per-particle masses (volumes), densities, and pressures
+                               are preserved.
                                Particles outside the boundary zone will be removed.
                                Do not use together with `extrude_geometry`.
 - `extrude_geometry=nothing`: 1D shape in 2D or 2D shape in 3D, which lies on the `boundary_face`
@@ -76,6 +78,8 @@ There are three ways to specify the actual shape of the boundary zone:
                         and time to its pressure, or a scalar for a constant pressure over all particles.
 - `reference_density`: Reference density is either a function mapping each particle's coordinates
                        and time to its density, or a scalar for a constant density over all particles.
+                       For a user-supplied `initial_condition`, particle masses are rescaled to
+                       preserve per-particle volumes.
 - `rest_pressure=0.0`: For `BoundaryModelDynamicalPressureZhang`, a rest pressure is required when the pressure is not prescribed.
                        This should match the rest pressure of the fluid system.
                        Per default it is set to zero (assuming a gauge pressure system).
@@ -272,14 +276,18 @@ function BoundaryZone(; boundary_face, face_normal, density, particle_spacing,
         ic.pressure .= pressure_ref.(coordinates_svector, 0)
     end
     if prescribed_density
-        new_density = density_ref.(coordinates_svector, 0)
+        prescribed_density_values = density_ref.(coordinates_svector, 0)
         if isnothing(initial_condition)
-            ic.density .= new_density
+            ic.density .= prescribed_density_values
             ic.mass .= ic.density * ic.particle_spacing^NDIMS
         else
-            # Preserve per-particle volumes for user-supplied (possibly variable-mass) ICs.
-            ic.mass .= (ic.mass ./ ic.density) .* new_density
-            ic.density .= new_density
+            if any(<=(0), ic.density)
+                throw(ArgumentError("`initial_condition.density` must be positive"))
+            end
+            # Preserve per-particle volumes for user-supplied (possibly variable-mass)
+            # initial conditions.
+            ic.mass .= (ic.mass ./ ic.density) .* prescribed_density_values
+            ic.density .= prescribed_density_values
         end
     end
     if prescribed_velocity

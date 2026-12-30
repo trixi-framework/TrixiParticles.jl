@@ -37,6 +37,9 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   - Simulations with refinement can be restarted from their VTK files with `restart_with`
     in `semidiscretize`. The VTK files of systems with refinement contain the masses,
     smoothing lengths and target spacings of the particles (#1431).
+  - `OpenBoundarySystem`s and `BoundaryZone`s support variable-spacing particles with
+    refinement and preserve per-particle masses, densities, and pressures for
+    user-supplied initial conditions (#1437).
 
 ### API Changes
 

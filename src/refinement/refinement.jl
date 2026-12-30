@@ -3,8 +3,10 @@
 struct ParticleRefinement{ELTYPE, RC, SP, SC}
     # Largest ratio (> 1) between the target spacings of neighboring particles
     spacing_ratio::ELTYPE
-    # Smallest target spacing. This is not enforced: only the default number of startup
-    # rounds uses it, and the refinement criteria may request smaller spacings.
+    # Smallest target spacing. This is not enforced for static boundaries or solution
+    # criteria (only the default number of startup rounds uses it), while
+    # `OpenBoundarySystem` spacings in `SpatialRefinementCriterion` are clamped to
+    # `[min_spacing, max_spacing]`.
     min_spacing             :: ELTYPE
     max_spacing             :: ELTYPE # Largest target spacing
     smoothing_length_factor :: ELTYPE # Smoothing length divided by the particle spacing

@@ -304,11 +304,7 @@
         @test dv[3] ≈ artificial_eos + damping
     end
 
-        @test all(i -> open_boundary.boundary_zones[1].cache.sample_velocity[:, i] ≈
-                       [2.0, 0.0], axes(sample_points, 2))
-    end
-
-    @testset verbose=true "Variable-Spacing Open Boundary" begin
+    @testset verbose=true "Interpolate Velocity With More Sample Points Than Boundary Particles" begin
         fluid_ic = InitialCondition(; coordinates=[0.05 0.05; 0.05 0.10],
                                     velocity=[2.0 2.0; 0.0 0.0],
                                     mass=fill(reference_density * max_spacing^2, 2),
@@ -338,48 +334,72 @@
                                              v_ode, u_ode, semi)
         @test all(i -> open_boundary.boundary_zones[1].cache.sample_velocity[:, i] ≈
                        [2.0, 0.0], axes(sample_points, 2))
-=======
+    end
+
     @testset verbose=true "Variable-Spacing Open Boundary" begin
-        density = 1000.0
+        ic_density = 800.0
+        prescribed_density = 1000.0
         max_spacing = 0.02
         min_spacing = 0.01
         h_factor = 1.2
 
         # User-supplied variable-mass IC in an inflow zone (particles far enough apart
-        # that each fluid particle only sees its adjacent open-boundary particle)
-        coords_ob = [-0.01 -0.01; 0.005 0.205]
+        # that each fluid particle only sees its adjacent open-boundary particle).
+        # Includes a third particle outside the boundary zone and non-zero pressures.
+        coords_ob = [-0.01 -0.01 -0.5; 0.005 0.205 0.005]
         dx_ob = [min_spacing, max_spacing]
-        mass_ob = density .* dx_ob .^ 2
+        mass_ob_ic = ic_density .* [min_spacing, max_spacing, max_spacing] .^ 2
+        pressure_ob = [10.0, 20.0, 30.0]
         ic_ob = InitialCondition(; coordinates=coords_ob,
-                                 velocity=zeros(2, 2),
-                                 density=fill(density, 2),
-                                 mass=copy(mass_ob),
-                                 pressure=zeros(2),
+                                 velocity=zeros(2, 3),
+                                 density=fill(ic_density, 3),
+                                 mass=copy(mass_ob_ic),
+                                 pressure=copy(pressure_ob),
                                  particle_spacing=max_spacing)
 
         zone = BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.22]),
                             face_normal=[1.0, 0.0],
                             open_boundary_layers=1,
-                            density=density,
+                            density=prescribed_density,
                             particle_spacing=max_spacing,
-                            reference_density=density,
+                            reference_density=prescribed_density,
                             reference_velocity=(pos, t) -> SVector(1.0, 0.0),
                             initial_condition=ic_ob,
                             boundary_type=InFlow())
-        # Per-particle volumes/masses are preserved when `initial_condition` is supplied
-        @test zone.initial_condition.mass ≈ mass_ob
+        # Outside particle was removed, per-particle pressures were kept, and masses were
+        # rescaled to preserve per-particle volumes under the prescribed density
+        @test nparticles(zone.initial_condition) == 2
+        @test zone.initial_condition.pressure ≈ [10.0, 20.0]
+        @test zone.initial_condition.mass ≈ dx_ob .^ 2 .* prescribed_density
+
+        # Non-positive density or mass is rejected
+        bad_density_ic = InitialCondition(; coordinates=coords_ob[:, 1:2],
+                                          velocity=zeros(2, 2),
+                                          density=fill(ic_density, 2),
+                                          mass=mass_ob_ic[1:2],
+                                          pressure=zeros(2),
+                                          particle_spacing=max_spacing)
+        bad_density_ic.density[1] = 0.0
+        @test_throws ArgumentError BoundaryZone(; boundary_face=([0.0, 0.0], [0.0, 0.22]),
+                                                face_normal=[1.0, 0.0],
+                                                open_boundary_layers=1,
+                                                density=prescribed_density,
+                                                particle_spacing=max_spacing,
+                                                reference_density=prescribed_density,
+                                                initial_condition=bad_density_ic,
+                                                boundary_type=InFlow())
 
         # Fluid particles adjacent to the two open-boundary particles
         coords_fl = [0.005 0.005; 0.005 0.205]
         ic_fl = InitialCondition(; coordinates=coords_fl,
                                  velocity=zeros(2, 2),
-                                 density=fill(density, 2),
-                                 mass=copy(mass_ob),
+                                 density=fill(prescribed_density, 2),
+                                 mass=dx_ob .^ 2 .* prescribed_density,
                                  pressure=zeros(2),
                                  particle_spacing=max_spacing)
         refinement = ParticleRefinement(; spacing_ratio=1.2, min_spacing, max_spacing,
                                         smoothing_length_factor=h_factor,
-                                        reference_density=density,
+                                        reference_density=prescribed_density,
                                         refinement_criteria=(SpatialRefinementCriterion(),))
         fluid_system = EntropicallyDampedSPHSystem(ic_fl;
                                                    smoothing_kernel=WendlandC2Kernel{2}(),
@@ -395,6 +415,12 @@
         @test TrixiParticles.smoothing_length(open_boundary, 1) ≈ h_factor * min_spacing
         @test TrixiParticles.smoothing_length(open_boundary, 2) ≈ h_factor * max_spacing
 
+        bad_mass_zone = deepcopy(zone)
+        bad_mass_zone.initial_condition.mass[1] = 0.0
+        @test_throws ArgumentError OpenBoundarySystem(bad_mass_zone; fluid_system,
+                                                      boundary_model=BoundaryModelCharacteristicsLastiwka(),
+                                                      buffer_size=4)
+
         nhs = GridNeighborhoodSearch{2}(; update_strategy=SerialUpdate())
         semi = Semidiscretization(fluid_system, open_boundary; neighborhood_search=nhs)
         ode = semidiscretize(semi, (0.0, 0.01))
@@ -407,12 +433,69 @@
         @test fluid_system.cache.target_spacing[1] ≈ min_spacing
         @test fluid_system.cache.target_spacing[2] ≈ max_spacing
 
-        # Sub-min_spacing open-boundary particle (e.g. a split child entering outflow)
-        # must be clamped to `min_spacing` by `apply_spatial_criterion!`
-        open_boundary.mass[1] = density * (0.5 * min_spacing)^2
+        # Clamping to `[min_spacing, max_spacing]` at both ends
+        open_boundary.mass[1] = prescribed_density * (0.5 * min_spacing)^2
+        open_boundary.mass[2] = prescribed_density * (2.0 * max_spacing)^2
         fill!(fluid_system.cache.is_fixed, false)
         TrixiParticles.apply_spatial_criterion!(fluid_system, open_boundary, v_ode, u_ode,
                                                 semi)
         @test fluid_system.cache.target_spacing[1] ≈ min_spacing
+        @test fluid_system.cache.target_spacing[2] ≈ max_spacing
+
+        # Recycling the `min_spacing` open-boundary particle preserves its mass and
+        # smoothing length instead of resetting to the zone-wide `max_spacing`
+        open_boundary.mass[1] = prescribed_density * min_spacing^2
+        u_ob = TrixiParticles.wrap_u(u_ode, open_boundary, semi)
+        v_ob = TrixiParticles.wrap_v(v_ode, open_boundary, semi)
+        u_fl = TrixiParticles.wrap_u(u_ode, fluid_system, semi)
+        v_fl = TrixiParticles.wrap_v(v_ode, fluid_system, semi)
+        u_ob[1, 1] = 0.005 # Cross into the fluid domain
+        particle_new = fluid_system.buffer.active_particle_count[] + 1
+        TrixiParticles.convert_particle!(open_boundary, fluid_system, zone, 1, particle_new,
+                                         v_ob, u_ob, v_fl, u_fl, nothing)
+        @test open_boundary.mass[1] ≈ prescribed_density * min_spacing^2
+        @test TrixiParticles.smoothing_length(open_boundary, 1) ≈ h_factor * min_spacing
+
+        # `Float32` setup preserves `Float32` element type in `smoothing_length`
+        ic_ob_f32 = InitialCondition(; coordinates=Float32.(coords_ob[:, 1:2]),
+                                     velocity=zeros(Float32, 2, 2),
+                                     density=fill(Float32(prescribed_density), 2),
+                                     mass=Float32.(dx_ob .^ 2 .* prescribed_density),
+                                     pressure=zeros(Float32, 2),
+                                     particle_spacing=Float32(max_spacing))
+        zone_f32 = BoundaryZone(; boundary_face=(Float32[0.0, 0.0], Float32[0.0, 0.22]),
+                                face_normal=Float32[1.0, 0.0],
+                                open_boundary_layers=1,
+                                density=Float32(prescribed_density),
+                                particle_spacing=Float32(max_spacing),
+                                reference_density=Float32(prescribed_density),
+                                initial_condition=ic_ob_f32,
+                                boundary_type=InFlow())
+        refinement_f32 = ParticleRefinement(; spacing_ratio=1.2f0,
+                                            min_spacing=Float32(min_spacing),
+                                            max_spacing=Float32(max_spacing),
+                                            smoothing_length_factor=Float32(h_factor),
+                                            reference_density=Float32(prescribed_density))
+        fluid_f32 = EntropicallyDampedSPHSystem(InitialCondition(;
+                                                                 coordinates=Float32.(coords_fl),
+                                                                 velocity=zeros(Float32, 2,
+                                                                                2),
+                                                                 density=fill(Float32(prescribed_density),
+                                                                              2),
+                                                                 mass=Float32.(dx_ob .^ 2 .*
+                                                                               prescribed_density),
+                                                                 pressure=zeros(Float32, 2),
+                                                                 particle_spacing=Float32(max_spacing));
+                                                smoothing_kernel=WendlandC2Kernel{2}(),
+                                                smoothing_length=Float32(h_factor *
+                                                                         max_spacing),
+                                                sound_speed=10.0f0,
+                                                density_calculator=SummationDensity(),
+                                                buffer_size=4,
+                                                particle_refinement=refinement_f32)
+        ob_f32 = OpenBoundarySystem(zone_f32; fluid_system=fluid_f32,
+                                    boundary_model=BoundaryModelCharacteristicsLastiwka(),
+                                    buffer_size=4)
+        @test eltype(TrixiParticles.smoothing_length(ob_f32)) == Float32
     end
 end

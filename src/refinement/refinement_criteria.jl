@@ -10,6 +10,9 @@ of the fluid particle or of the boundary particle.
 This applies to `WallBoundarySystem`s, `TotalLagrangianSPHSystem`s, `RigidBodySystem`s
 and `OpenBoundarySystem`s. The particle spacing of the boundary is
 `particle_spacing(boundary_system, particle)`, which must be positive.
+For `OpenBoundarySystem`s, the per-particle spacing is clamped to
+`[min_spacing, max_spacing]` of the [`ParticleRefinement`](@ref) so that split fluid
+children entering an outflow zone cannot trigger a runaway splitting cascade.
 """
 struct SpatialRefinementCriterion <: AbstractRefinementCriterion end
 
@@ -201,7 +204,7 @@ end
 
 @inline apply_spatial_criterion!(system, neighbor_system, v_ode, u_ode, semi) = system
 
-@propagate_inbounds function spatial_neighbor_spacing(refinement, neighbor_system, neighbor)
+@propagate_inbounds function spatial_neighbor_spacing(_, neighbor_system, neighbor)
     return boundary_particle_spacing(neighbor_system, neighbor)
 end
 
@@ -564,9 +567,11 @@ function smooth_vorticity!(system, u_ode, semi)
     return system
 end
 
-# The particle spacing of a boundary particle: `particle_spacing(system, particle)`.
-# The particles of an `OpenBoundarySystem` are fluid particles that entered the zone,
-# so the system does not define their spacing. Use the spacing of the zone.
+# The particle spacing of a boundary particle used by `check_boundary_spacing`:
+# `particle_spacing(system, particle)`.
+# For `OpenBoundarySystem`, `check_boundary_spacing` validates the zone spacing
+# (without requiring a `ParticleRefinement`), whereas `apply_spatial_criterion!` uses
+# `spatial_neighbor_spacing` for the clamped per-particle spacing.
 @inline boundary_particle_spacing(system, particle) = particle_spacing(system, particle)
 
 @inline function boundary_particle_spacing(system::OpenBoundarySystem, particle)

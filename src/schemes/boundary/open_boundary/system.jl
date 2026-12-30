@@ -94,6 +94,12 @@ function OpenBoundarySystem(boundary_zones::Union{BoundaryZone, Nothing}...;
 
     initial_conditions = union((bz.initial_condition for bz in boundary_zones_)...)
 
+    if any(<=(0), initial_conditions.mass)
+        throw(ArgumentError("open boundary particle masses must be positive"))
+    end
+    initial_volume = vcat(initial_conditions.mass ./ initial_conditions.density,
+                          zeros(eltype(initial_conditions), buffer_size))
+
     buffer = SystemBuffer(nparticles(initial_conditions), buffer_size)
 
     initial_conditions = allocate_buffer(initial_conditions, buffer)
@@ -101,7 +107,7 @@ function OpenBoundarySystem(boundary_zones::Union{BoundaryZone, Nothing}...;
     mass = copy(initial_conditions.mass)
     volume = similar(initial_conditions.density)
 
-    cache = (;
+    cache = (; initial_volume,
              create_cache_shifting(initial_conditions, shifting_technique)...,
              create_cache_open_boundary(boundary_model, fluid_system, initial_conditions,
                                         density_diffusion, calculate_flow_rate,
@@ -120,9 +126,8 @@ function OpenBoundarySystem(boundary_zones::Union{BoundaryZone, Nothing}...;
         refinement = get_refinement(fluid_system)
         NDIMS = ndims(initial_conditions)
         smoothing_length = map(mass) do m
-            dx_p = m > 0 ? (m / refinement.reference_density)^(1 / NDIMS) :
-                   initial_conditions.particle_spacing
-            spacing_to_smoothing_length(fluid_system, dx_p)
+            spacing = root_ndims(m / refinement.reference_density, Val(NDIMS))
+            spacing_to_smoothing_length(fluid_system, spacing)
         end
     end
 
@@ -536,18 +541,23 @@ end
 
     impose_rest_density!(v, system, particle, system.boundary_model)
 
-    # Ensure the mass matches the density and the volume of an open boundary particle
+    # Ensure the mass matches the density and the original volume of the open boundary
+    # particle (falling back to the zone spacing for buffer slots that received a fluid
+    # particle). A recycled particle may carry the mass and smoothing length of a fluid
+    # particle that entered the zone, so both must be restored.
     boundary_zone = current_boundary_zone(system, particle)
-    volume = boundary_zone.initial_condition.particle_spacing^ndims(system)
+    initial_vol = @inbounds system.cache.initial_volume[particle]
+    volume = initial_vol > 0 ? initial_vol :
+             power_ndims(boundary_zone.initial_condition.particle_spacing,
+                         Val(ndims(system)))
     set_variable_particle_mass!(system, particle,
                                 current_density(v, system, particle) * volume)
 
-    # In a bidirectional zone (or with variable-spacing inflow), restore the particle's
-    # own smoothing length from its mass rather than a single global value.
-    h_reset = has_variable_smoothing_length(system) ?
-              spacing_to_smoothing_length(system, particle_spacing(system, particle)) :
-              initial_smoothing_length(system)
-    set_particle_smoothing_length!(system, particle, h_reset)
+    if has_variable_smoothing_length(system)
+        spacing = root_ndims(volume, Val(ndims(system)))
+        smoothing_length_reset = spacing_to_smoothing_length(system, spacing)
+        set_particle_smoothing_length!(system, particle, smoothing_length_reset)
+    end
 
     impose_rest_pressure!(v, system, particle, system.boundary_model)
 
@@ -561,6 +571,9 @@ end
     # Activate particle in boundary zone
     transfer_particle!(system, fluid_system, particle, particle_new,
                        v, u, v_fluid, u_fluid, periodic_box)
+
+    # This slot now holds a converted fluid particle, so clear any original inflow volume
+    @inbounds system.cache.initial_volume[particle_new] = zero(eltype(system))
 
     # Deactivate particle in interior domain
     deactivate_particle!(fluid_system, particle, v_fluid, u_fluid)
