@@ -122,12 +122,14 @@ function sort_system!(system, v, u, perm, buffer::SystemBuffer)
 
     # Apply to all data
     active_particle .= active_particle_sorted[perm2]
-    system_coords .= system_coords[:, combined_perm]
-    system_velocity .= system_velocity[:, combined_perm]
-    system_pressure .= system_pressure[combined_perm]
-    system_density .= system_density[combined_perm]
+    system_coords .= indexable(system_coords)[:, combined_perm]
+    system_velocity .= indexable(system_velocity)[:, combined_perm]
+    system_pressure .= indexable(system_pressure)[combined_perm]
+    system_density .= indexable(system_density)[combined_perm]
     sort_mass_and_smoothing_length!(system, combined_perm)
     sort_target_spacing!(system, combined_perm)
+    sort_cache_shifting!(system.cache, shifting_technique(system), ndims(system),
+                         combined_perm)
 
     # Update buffer
     buffer.active_particle_count[] = count(active_particle)

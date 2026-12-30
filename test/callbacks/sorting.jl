@@ -174,6 +174,151 @@
         end
     end
 
+    @testset verbose=true "sort_system! Shifting Velocity" begin
+        coordinates = [3.0 1.0 4.0 2.0
+                       30.0 10.0 40.0 20.0]
+        velocity = zeros(2, 4)
+        density = fill(1000.0, 4)
+        mass = ones(4)
+        initial_condition = InitialCondition(; coordinates, velocity, mass, density,
+                                             particle_spacing=0.1)
+        # The shifting velocity of the `UpdateCallback` is used in the next time step,
+        # so it follows the particles
+        delta_v = [1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 4.0, 40.0]
+
+        @testset "Without Buffer" begin
+            system = EntropicallyDampedSPHSystem(initial_condition;
+                                                 smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
+                                                 smoothing_length=0.1, sound_speed=10.0,
+                                                 shifting_technique=ParticleShiftingTechnique())
+            system.cache.delta_v .= delta_v
+            v = vcat(copy(velocity), zeros(1, 4))
+
+            TrixiParticles.sort_system!(system, v, copy(coordinates), [2, 4, 1, 3], nothing)
+
+            @test system.cache.delta_v == [2.0, 20.0, 4.0, 40.0, 1.0, 10.0, 3.0, 30.0]
+        end
+
+        @testset "With Buffer" begin
+            system = EntropicallyDampedSPHSystem(initial_condition;
+                                                 smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
+                                                 smoothing_length=0.1, sound_speed=10.0,
+                                                 shifting_technique=ParticleShiftingTechnique(),
+                                                 buffer_size=2)
+            system.cache.delta_v .= vcat(delta_v, [5.0, 50.0, 6.0, 60.0])
+            v = copy(system.initial_condition.velocity)
+            v = vcat(v, zeros(1, 6))
+            u = copy(system.initial_condition.coordinates)
+
+            # The two inactive buffer particles are moved to the end
+            TrixiParticles.sort_system!(system, v, u, [6, 5, 4, 3, 2, 1], system.buffer)
+
+            @test system.cache.delta_v ==
+                  [4.0, 40.0, 3.0, 30.0, 2.0, 20.0, 1.0, 10.0, 6.0, 60.0, 5.0, 50.0]
+        end
+
+        @testset "Without Shifting" begin
+            system = EntropicallyDampedSPHSystem(initial_condition;
+                                                 smoothing_kernel=SchoenbergCubicSplineKernel{2}(),
+                                                 smoothing_length=0.1, sound_speed=10.0)
+            @test !haskey(system.cache, :delta_v)
+            v = vcat(copy(velocity), zeros(1, 4))
+            u = copy(coordinates)
+
+            TrixiParticles.sort_system!(system, v, u, [2, 4, 1, 3], nothing)
+
+            @test u == coordinates[:, [2, 4, 1, 3]]
+        end
+    end
+
+    @testset verbose=true "Sorting Does Not Change the Right-Hand Side" begin
+        # A refined fluid with a buffer and the shifting velocity of the `UpdateCallback`,
+        # on the threaded CPU backend (`wrap_u` and `wrap_v` return
+        # `ThreadedBroadcastArray`s, which could not be indexed with a permutation)
+        initial_condition = rectangular_patch(0.1, (12, 12), perturbation_factor=0.0)
+        refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.2,
+                                                       min_spacing=0.05,
+                                                       max_spacing=0.1,
+                                                       smoothing_length_factor=1.2,
+                                                       reference_density=1000.0)
+        fluid_system = EntropicallyDampedSPHSystem(initial_condition;
+                                                   smoothing_kernel=WendlandC2Kernel{2}(),
+                                                   smoothing_length=0.12,
+                                                   sound_speed=10.0,
+                                                   shifting_technique=ParticleShiftingTechnique(),
+                                                   particle_refinement=refinement,
+                                                   buffer_size=20)
+        # The default update strategy doesn't support the inactive particles of the buffer
+        neighborhood_search = GridNeighborhoodSearch{2}(update_strategy=SerialUpdate())
+        semi = Semidiscretization(fluid_system; neighborhood_search,
+                                  parallelization_backend=PolyesterBackend())
+        ode = semidiscretize(semi, (0.0, 0.1))
+        semi = ode.p.semi
+        # The shifting velocity is computed below, as in the `UpdateCallback`
+        semi.update_callback_used[] = true
+        system = semi.systems[1]
+        v_ode, u_ode = ode.u0.x
+        u = TrixiParticles.wrap_u(u_ode, system, semi)
+        v = TrixiParticles.wrap_v(v_ode, system, semi)
+
+        # Shuffle the particles, refine one side, and set a velocity and pressure field
+        Random.seed!(1)
+        perm = Random.randperm(TrixiParticles.nparticles(system))
+        TrixiParticles.sort_system!(system, v, u, perm, system.buffer)
+        for particle in TrixiParticles.each_active_particle(system)
+            x = u[1, particle]
+            y = u[2, particle]
+            if x > 0.5
+                TrixiParticles.set_particle_smoothing_length!(system, particle, 0.06)
+            end
+            v[1, particle] = sin(7 * x) * cos(5 * y)
+            v[2, particle] = cos(3 * x) * y
+            v[3, particle] = 100 * sin(4 * x + 3 * y)
+        end
+
+        function right_hand_side()
+            TrixiParticles.update_systems_and_nhs(v_ode, u_ode, semi, 0.0)
+            dv_ode = zero(v_ode)
+            du_ode = zero(u_ode)
+            TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
+            TrixiParticles.drift!(du_ode, v_ode, u_ode, ode.p, 0.0)
+            dv_ = Array(TrixiParticles.wrap_v(dv_ode, system, semi))
+            du_ = Array(TrixiParticles.wrap_u(du_ode, system, semi))
+            particles = collect(TrixiParticles.each_active_particle(system))
+
+            # Each particle is identified by its position
+            positions_ = [Tuple(u[:, particle]) for particle in particles]
+            order = sortperm(positions_)
+            return positions_[order], dv_[:, particles[order]], du_[:, particles[order]]
+        end
+
+        # The shifting velocity of the `UpdateCallback` (after the update of the systems and
+        # the neighborhood search), kept until the next time step
+        TrixiParticles.update_systems_and_nhs(v_ode, u_ode, semi, 0.0)
+        TrixiParticles.update_shifting_from_callback!(system,
+                                                      TrixiParticles.shifting_technique(system),
+                                                      v_ode, u_ode, semi)
+        @test any(!iszero, system.cache.delta_v)
+        positions, dv, du = right_hand_side()
+
+        # The `affect!` of the `SortingCallback`
+        index_order() = [Tuple(u[:, particle])
+                         for particle in TrixiParticles.each_active_particle(system)]
+        order_before = index_order()
+        callback = SortingCallback(interval=1)
+        integrator = (; p=ode.p, u=ode.u0, t=0.0)
+        TrixiParticles.derivative_discontinuity!(::NamedTuple, _) = nothing
+        callback.affect!(integrator)
+        @test index_order() != order_before
+        positions_sorted, dv_sorted, du_sorted = right_hand_side()
+
+        @test !any(isnan, dv)
+        @test positions_sorted == positions
+        # The sums over the neighbors run in another order
+        @test isapprox(dv_sorted, dv, rtol=1e-12)
+        @test isapprox(du_sorted, du, rtol=1e-12)
+    end
+
     @testset "Illegal Input" begin
         error_str = "setting both `interval` and `dt` is not supported"
         @test_throws ArgumentError(error_str) SortingCallback(dt=0.1, interval=1)

@@ -37,6 +37,19 @@ function resize_cache_shifting!(cache, ::AbstractShiftingTechnique, system, n)
     return cache
 end
 
+sort_cache_shifting!(cache, ::Nothing, NDIMS, perm) = cache
+
+# Reorder the shifting velocity with the particles (`SortingCallback`). With
+# `update_everystage=false`, it is computed in the `UpdateCallback` at the end of a time step
+# and used in the next one, so when the particles are sorted in between, each particle has to
+# keep its own shifting velocity.
+function sort_cache_shifting!(cache, ::AbstractShiftingTechnique, NDIMS, perm)
+    delta_v = reshape(cache.delta_v, NDIMS, :)
+    delta_v .= delta_v[:, perm]
+
+    return cache
+end
+
 # `δv` is the correction to the particle velocity due to the shifting.
 # Particles are advected with the velocity `v + δv`.
 @propagate_inbounds function delta_v(system, particle)

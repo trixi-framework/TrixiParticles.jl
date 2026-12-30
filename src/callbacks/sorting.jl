@@ -148,15 +148,24 @@ function sort_system!(system, v, u, perm, buffer::Nothing)
     system_density = current_density(v, system)
     system_pressure = current_pressure(v, system)
 
-    system_coords .= system_coords[:, perm]
-    system_velocity .= system_velocity[:, perm]
-    system_pressure .= system_pressure[perm]
-    system_density .= system_density[perm]
+    system_coords .= indexable(system_coords)[:, perm]
+    system_velocity .= indexable(system_velocity)[:, perm]
+    system_pressure .= indexable(system_pressure)[perm]
+    system_density .= indexable(system_density)[perm]
     sort_mass_and_smoothing_length!(system, perm)
     sort_target_spacing!(system, perm)
+    sort_cache_shifting!(system.cache, shifting_technique(system), ndims(system), perm)
 
     return system
 end
+
+# Indexing with a permutation copies with `similar`. On the CPU, `wrap_u` and `wrap_v` return
+# `ThreadedBroadcastArray`s around a `PtrArray`, for which `similar` doesn't accept the axes of
+# `A[:, perm]` (`MethodError`), so index a copy as an `Array` instead.
+# Other arrays (e.g. GPU arrays) are indexed directly.
+@inline indexable(A) = A
+@inline indexable(A::ThreadedBroadcastArray) = Array(A)
+@inline indexable(A::SubArray{<:Any, <:Any, <:ThreadedBroadcastArray}) = Array(A)
 
 # Masses can differ between particles, e.g. in the initial condition or with refinement.
 # The smoothing length only needs sorting when each particle has its own.
