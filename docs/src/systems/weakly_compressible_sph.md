@@ -170,9 +170,8 @@ The constants are fixed to ``R = 0.2`` and ``n = 4``.
 The ``\delta``-SPH method (WCSPH with density diffusion) together with this formulation
 of PST is commonly referred to as ``\delta^+``-SPH.
 
-With `integrate_shifting_velocity=false`, [`UpdateCallback`](@ref) applies the particle
-displacement. With `correct_properties=true`, the callback also evaluates the velocity
-at the shifted position using a first-order Taylor expansion, as in
+With `correct_properties=true`, the velocity is corrected for the
+updated position using a first-order Taylor expansion, as in
 [Skillen et al. (2013)](@cite Skillen2013).
 ```math
 \bm{v}_a' = \bm{v}_a + \sum_b \frac{m_b}{\rho_b}

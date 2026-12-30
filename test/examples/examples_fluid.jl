@@ -402,7 +402,7 @@
                                          shifting_technique=ParticleShiftingTechniqueSun2017(correct_properties=true),
                                          extra_callback=UpdateCallback())
         @test sol.retcode == ReturnCode.Success
-        @test maximum(abs, fluid_system.cache.velocity_correction) > 1e-3
+        @test 1e-3 < maximum(abs, fluid_system.cache.velocity_correction) < 1e3
     end
 
     @trixi_testset "fluid/periodic_channel_2d.jl with TVF" begin

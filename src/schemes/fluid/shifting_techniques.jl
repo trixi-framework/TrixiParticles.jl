@@ -135,8 +135,7 @@ We provide the following convenience constructors for common variants of the met
                                 Only one of `v_max_factor` and `sound_speed_factor`
                                 can be non-zero.
 - `correct_properties`:         If `true`, the particle properties are corrected with a
-                                first-order Taylor expansion for the displacement applied
-                                in [`UpdateCallback`](@ref).
+                                first-order Taylor expansion for the displacement.
                                 Currently, only the velocity is corrected.
                                 Density and pressure are not corrected.
                                 This requires `integrate_shifting_velocity=false`.
@@ -344,7 +343,7 @@ function create_cache_property_correction(initial_condition,
 end
 
 # `ParticleShiftingTechnique{false}` means `integrate_shifting_velocity=false`.
-# The callback applies the shift directly, so the time integrator uses zero shifting velocity.
+# The callback applies the shifting directly, so the time integrator uses zero shifting velocity.
 @inline function delta_v(system, ::ParticleShiftingTechnique{false}, particle)
     return zero(SVector{ndims(system), eltype(system)})
 end
@@ -548,8 +547,8 @@ function particle_shifting_from_callback!(v_ode, u_ode, semi, integrator)
     # Neighborhood searches, densities and velocity gradients refer to the unshifted
     # state. Compute all shifts and corrections before mutating any system's state.
     foreach_system(semi) do system
-        cache_shifting_from_callback!(system, shifting_technique(system), v_ode, u_ode,
-                                      semi)
+        update_shifting_cache_from_callback!(system, shifting_technique(system), v_ode,
+                                             u_ode, semi)
     end
 
     foreach_system(semi) do system
@@ -560,12 +559,13 @@ function particle_shifting_from_callback!(v_ode, u_ode, semi, integrator)
     return u_ode
 end
 
-@inline cache_shifting_from_callback!(system, shifting, v_ode, u_ode, semi) = nothing
+@inline update_shifting_cache_from_callback!(system, shifting, v_ode, u_ode, semi) = nothing
 
 # `ParticleShiftingTechnique{<:Any, false}` means `update_everystage=false`.
-function cache_shifting_from_callback!(system,
-                                       shifting::ParticleShiftingTechnique{<:Any, false},
-                                       v_ode, u_ode, semi)
+function update_shifting_cache_from_callback!(system,
+                                              shifting::ParticleShiftingTechnique{<:Any,
+                                                                                  false},
+                                              v_ode, u_ode, semi)
     update_shifting_from_callback!(system, shifting, v_ode, u_ode, semi)
     cache_property_correction!(v_ode, u_ode, shifting, system, semi)
 end
@@ -581,12 +581,12 @@ function apply_shifting_from_callback!(system,
         apply_particle_shifting!(u_ode, shifting, system, semi, integrator.dt)
     end
 
-    # An explicit shift changes the ODE state. An integrated shift changes the RHS.
+    # Particle shifting updates the ODE state and introduces a derivative discontinuity.
     derivative_discontinuity!(integrator, true)
 end
 
 # `ParticleShiftingTechnique{false}` means `integrate_shifting_velocity=false`.
-# Apply the shift directly to the coordinates in the callback.
+# Apply particle shifting directly to the coordinates in the callback.
 function apply_particle_shifting!(u_ode, ::ParticleShiftingTechnique{false},
                                   system, semi, dt)
     (; cache) = system

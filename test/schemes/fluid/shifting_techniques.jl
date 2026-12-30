@@ -117,6 +117,10 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
         is_inside(x) = all(coord -> 0.3 < coord < 1.2, x)
 
         density_calculators = (ContinuityDensity(), SummationDensity())
+        # Verify that for a uniform shift on a linear velocity field, interior particles
+        # with full kernel support recover the exact first-order Taylor velocity change
+        # `dt * gradient * delta_v` (for WCSPH and EDAC, with both density calculators),
+        # while density/pressure rows remain unchanged.
         @testset "Linear Velocity Field, EDAC: $edac" for edac in (false, true)
             @testset "$density_calculator" for density_calculator in density_calculators
                 system = create_fluid(velocity, pst; edac, density_calculator)
@@ -134,6 +138,10 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
             end
         end
 
+        # Run `UpdateCallback` with a computed shifting velocity on a finite fluid patch:
+        # check the corner particle's velocity correction against the discrete reference
+        # value, confirm positions shift by `dt * delta_v`, and verify `correct_properties=false`
+        # produces the same positions with unchanged velocities and no correction cache.
         @testset "Computed Shifting Velocity" begin
             # The shifting velocity is nonzero at the surface of the fluid
             system = create_fluid(velocity, pst)
@@ -152,6 +160,9 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
             @test u_ == u
         end
 
+        # When two interacting fluids have different `correct_properties` settings,
+        # caching all shifts and corrections before mutating any state makes the result
+        # independent of system order in `Semidiscretization`.
         @testset "Mixed-fluid callback system order" begin
             function shifted_states(reverse_order)
                 a = create_fluid((1.0, 0.0), ParticleShiftingTechniqueSun2017();
@@ -182,6 +193,8 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
             @test maximum(abs, forward[2][1] - initial[2][1]) > 1e-3
         end
 
+        # Verify `Float32` precision is preserved across state arrays and
+        # `velocity_correction` while recovering the linear-field velocity correction.
         @testset "Float32" begin
             system = create_fluid(x -> Float32.(velocity(x)), pst; spacing=0.1f0)
             v0, u0, v, u = apply_shifting(system; delta_v=Float32.(delta_v))
@@ -193,6 +206,9 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
                       eachcol(v[1:2, inside] - v0[1:2, inside]))
         end
 
+        # Test how wall boundaries and structures (`WallBoundarySystem`,
+        # `TotalLagrangianSPHSystem`, `RigidBodySystem`) affect the velocity correction
+        # under free-slip and no-slip boundary models.
         @testset "Walls and structures" begin
             wall_speed = 0.7
             shear(x) = (wall_speed + x[2], 0.0)
@@ -225,6 +241,8 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
                 return RigidBodySystem(wall; boundary_model=model)
             end
 
+            # Free-slip walls and structures contribute to the shifting displacement,
+            # but do not alter fluid velocities.
             @testset "Free slip on $kind" for kind in (WallBoundarySystem,
                                                TotalLagrangianSPHSystem,
                                                RigidBodySystem)
@@ -244,6 +262,8 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
                             (WallBoundarySystem, PressureMirroring()),
                             (TotalLagrangianSPHSystem, AdamiPressureExtrapolation()),
                             (RigidBodySystem, AdamiPressureExtrapolation()))
+            # Moving no-slip walls and structures with ghost-velocity extrapolation
+            # recover the linear shear gradient near the boundary.
             @testset "No-slip shear at $kind with $(nameof(typeof(density_calculator)))" for (kind,
                                                                                               density_calculator) in
                                                                                              ghost_models
@@ -262,6 +282,9 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
 
             fallback_models = (("Monaghan–Kajtar", nothing),
                                ("PressureZeroing", PressureZeroing()))
+            # No-slip models without ghost-velocity extrapolation
+            # (`BoundaryModelMonaghanKajtar`, `PressureZeroing`) fall back to the
+            # physical wall velocity.
             @testset "$model physical wall velocity" for (model, density_calculator) in
                                                          fallback_models
 
@@ -276,6 +299,8 @@ TrixiParticles.derivative_discontinuity!(::ShiftingTestIntegrator, ::Bool) = not
             end
         end
 
+        # Verify open-boundary particles contribute their physical velocities to the fluid
+        # velocity gradient, recovering the linear inflow velocity correction near the inflow face.
         @testset "Open boundary neighbors" begin
             profile(x) = (1.0 + x[1], 0.0)
             system = create_fluid(profile, pst; buffer_size=0)
