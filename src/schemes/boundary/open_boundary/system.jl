@@ -429,6 +429,10 @@ function check_domain!(system, v, u, v_ode, u_ode, semi)
                           v, u, v_fluid, u_fluid, periodic_box)
     end
 
+    # The particles that are still active have been moved to the opposite end of the zone.
+    # The others have been deactivated. Keep only the former for the check for duplicates.
+    boundary_candidates .&= system.buffer.active_particle
+
     update_system_buffer!(system.buffer)
     update_system_buffer!(fluid_system.buffer)
 
@@ -468,7 +472,52 @@ function check_domain!(system, v, u, v_ode, u_ode, semi)
     # Since particles have been transferred, the neighborhood searches must be updated
     update_nhs!(semi, u_ode)
 
+    remove_duplicate_particles!(system, v, u, u_ode, semi)
+
     update_boundary_zone_indices!(system, u, boundary_zones, semi)
+
+    return system
+end
+
+# When a boundary particle crosses the transition face to the fluid domain, a new boundary
+# particle is added at the opposite end of the boundary zone.
+# Particles close to the transition face with a low velocity might cross this face back and
+# forth many times (e.g., close to a no-slip wall when using a shifting technique).
+# Without this function, a new boundary particle would be added at (almost) the same position
+# every time. This cluster of particles makes the simulation unstable.
+function remove_duplicate_particles!(system, v, u, u_ode, semi)
+    (; boundary_candidates, buffer) = system
+
+    # At this point, `boundary_candidates` marks the newly added boundary particles
+    new_particles = findall(boundary_candidates)
+    isempty(new_particles) && return system
+
+    is_duplicate = similar(boundary_candidates)
+    is_duplicate .= false
+
+    min_distance = system.initial_condition.particle_spacing / 2
+    system_coords = current_coordinates(u, system)
+
+    foreach_point_neighbor(system, system, system_coords, system_coords, semi;
+                           points=new_particles) do particle, neighbor, pos_diff, distance
+        particle == neighbor && return
+        distance < min_distance || return
+
+        # If two new particles are too close to each other, only remove one of them
+        if !boundary_candidates[neighbor] || neighbor < particle
+            is_duplicate[particle] = true
+        end
+    end
+
+    duplicate_particles = findall(is_duplicate)
+    isempty(duplicate_particles) && return system
+
+    @threaded semi for particle in duplicate_particles
+        deactivate_particle!(system, particle, v, u)
+    end
+
+    update_system_buffer!(buffer)
+    update_nhs!(semi, u_ode)
 
     return system
 end
