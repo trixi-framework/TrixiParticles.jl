@@ -50,7 +50,7 @@ The fluid system needs a `buffer_size`, since splitting activates buffer particl
 With a [`FullGridCellList`](@ref), the cells of the neighborhood searches that store the
 particles of a fluid with refinement hold many more particles than without refinement,
 since the cell size is determined by the coarsest particles. Therefore, the
-`max_points_per_cell` of these cell lists is increased automatically to four times the
+`max_points_per_cell` of these cell lists is increased automatically to seven times the
 number of particles in a cell with a uniform distribution at `min_spacing`.
 A larger `max_points_per_cell` passed to the cell list is kept.
 
@@ -201,10 +201,12 @@ end
 # is the compact support of the largest smoothing length (see `search_smoothing_length`),
 # but the cells can be filled with particles of the minimum spacing.
 # Right after splitting, the new particles are even denser than a uniform distribution at
-# the minimum spacing, until they are merged and shifted. In the 2D refinement examples,
-# the fullest cell after splitting holds up to 3.1 times the particles of a uniform
-# distribution, so a safety factor of 4 is used.
-const REFINEMENT_POINTS_PER_CELL_FACTOR = 4
+# the minimum spacing, until they are merged and shifted. Before splitting, a cell holds
+# at most about as many particles as a uniform distribution at the minimum spacing. If one
+# refinement call splits all of them, each into the 7 particles of a 2D hexagonal split,
+# the cell holds up to 7 times as many. Such bursts happen: in a vortex street, one call
+# split 22 of the 27 particles of a cell into 155 particles, more than a factor of 4 allows.
+const REFINEMENT_POINTS_PER_CELL_FACTOR = 7
 
 # Increase the cell capacity of `neighborhood_search` if it stores the particles
 # of `neighbor` and `neighbor` is a fluid with refinement.

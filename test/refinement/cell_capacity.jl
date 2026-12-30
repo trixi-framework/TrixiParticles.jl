@@ -53,12 +53,12 @@
                 fluid_boundary=capacity(nhs(fluid_system, boundary_system)))
     end
 
-    # Four times the number of particles of a uniform distribution at `min_spacing`
+    # Seven times the number of particles of a uniform distribution at `min_spacing`
     function expected_capacity(semi)
         fluid_system = semi.systems[1]
         nhs = TrixiParticles.get_neighborhood_search(fluid_system, semi)
 
-        return ceil(Int, 4 * prod(nhs.cell_size ./ min_spacing))
+        return ceil(Int, 7 * prod(nhs.cell_size ./ min_spacing))
     end
 
     @testset verbose=true "$(nameof(handler))" for handler in (SharedNHSHandler,
