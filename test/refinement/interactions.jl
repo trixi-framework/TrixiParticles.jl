@@ -95,9 +95,8 @@
             dv_ode = zero(v_ode)
             TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
 
-            # `wrap_v` can return a pointer-backed array without retaining `dv_ode`.
-            # Copy while the owner is alive before returning it from this helper.
-            dv = GC.@preserve dv_ode copy(TrixiParticles.wrap_v(dv_ode, system, ode.p.semi))
+            # Return an owned array so the result remains valid after this function returns.
+            dv = reshape(copy(parent(dv_ode)), TrixiParticles.v_nvariables(system), :)
             return dv, system
         end
 

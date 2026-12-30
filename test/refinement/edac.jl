@@ -163,7 +163,8 @@
             system = edac_system(pair; average_pressure_reduction)
             dv_ode, semi = rhs(system; smoothing_lengths=(h_a, h_b))
 
-            return TrixiParticles.wrap_v(dv_ode, semi.systems[1], semi), semi
+            dv = reshape(copy(parent(dv_ode)), TrixiParticles.v_nvariables(semi.systems[1]), :)
+            return dv, semi
         end
 
         dv, semi = pair_dv(false)
@@ -304,7 +305,8 @@
                                  average_pressure_reduction=false)
             dv_ode, semi = rhs(system; smoothing_lengths=(h_a, h_b))
 
-            return TrixiParticles.wrap_v(dv_ode, semi.systems[1], semi), semi
+            dv = reshape(copy(parent(dv_ode)), TrixiParticles.v_nvariables(semi.systems[1]), :)
+            return dv, semi
         end
 
         @testset "Default Formulation" begin
@@ -441,8 +443,11 @@
             dv_ode = zero(v_ode)
             TrixiParticles.kick!(dv_ode, v_ode, u_ode, ode.p, 0.0)
 
-            return TrixiParticles.wrap_v(dv_ode, semi.systems[1], semi),
-                   TrixiParticles.wrap_v(dv_ode, semi.systems[2], semi), semi
+            dv_a = reshape(parent(dv_ode)[semi.ranges_v[1]],
+                           TrixiParticles.v_nvariables(semi.systems[1]), :)
+            dv_b = reshape(parent(dv_ode)[semi.ranges_v[2]],
+                           TrixiParticles.v_nvariables(semi.systems[2]), :)
+            return dv_a, dv_b, semi
         end
 
         # The pressure acceleration of a pair is opposite, also if the neighbor has no
