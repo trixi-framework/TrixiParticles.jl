@@ -14,18 +14,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ### Important Bugfixes
 
-- The Taylor–Green reference uses the configured box length, density, and physical
-  viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
-  Validation now compares pressure up to one global offset and exports the pressure
-  fluctuation for every particle.
-- Physical viscosity (Morris, Adami, their SGS variants, and Carreau–Yasuda) now
-  bounds the squared distance below by `epsilon * h^2` instead of adding it to
-  every denominator. This changes viscous forces even at fixed `h / Δx`.
 - Fixed plane interpolation coordinates to match the requested bounds and corrected
   filtering of tensor-valued interpolation results (#1183).
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
+- The Taylor–Green reference uses the configured box length, density, and physical
+  viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
+  Validation now compares pressure up to one global offset and exports the pressure
+  fluctuation for every particle.
 
 ## Version 0.5.4
 
