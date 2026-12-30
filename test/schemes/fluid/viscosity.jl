@@ -13,6 +13,8 @@
     pos_diff = [-0.25 * smoothing_length, 0.375 * smoothing_length]
     distance = norm(pos_diff)
     rho_a = rho_b = rho_mean = 1000.0
+    legacy_epsilon = 0.01
+    legacy_attenuation = distance^2 / (distance^2 + legacy_epsilon * smoothing_length^2)
 
     # We only test here that the values don't change
     @testset verbose=true "`ArtificialViscosityMonaghan`" begin
@@ -61,6 +63,7 @@
     @testset verbose=true "`ViscosityMorris`" begin
         nu = 7e-3
         viscosity = ViscosityMorris(; nu)
+        legacy_viscosity = ViscosityMorris(; nu, epsilon=legacy_epsilon)
         system_wcsph = WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
                                                    smoothing_length,
                                                    density_calculator=ContinuityDensity(),
@@ -85,11 +88,18 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -1.0895602048035404e-5, atol=6e-15)
-        @test isapprox(dv[2], 3.631867349345135e-5, atol=6e-15)
+        dv_legacy = legacy_viscosity(zero(v_diff), system_wcsph, system_wcsph,
+                                     v, v, 1, 2, pos_diff, distance,
+                                     sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b,
+                                     grad_kernel)
+
+        @test dv_legacy ≈ [-1.0895602048035404e-5, 3.631867349345135e-5]
+        @test dv_legacy ≈ legacy_attenuation * dv
     end
     @testset verbose=true "`ViscosityAdami`" begin
-        viscosity = ViscosityAdami(nu=7e-3)
+        nu = 7e-3
+        viscosity = ViscosityAdami(; nu)
+        legacy_viscosity = ViscosityAdami(; nu, epsilon=legacy_epsilon)
         system_wcsph = WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
                                                    smoothing_length,
                                                    density_calculator=ContinuityDensity(),
@@ -114,8 +124,42 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -1.089560204803541e-5, atol=6e-15)
-        @test isapprox(dv[2], 3.6318673493451364e-5, atol=6e-15)
+        dv_legacy = legacy_viscosity(zero(pos_diff), system_wcsph, system_wcsph,
+                                     v, v, 1, 2, pos_diff, distance,
+                                     sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b,
+                                     grad_kernel)
+
+        @test dv_legacy ≈ [-1.089560204803541e-5, 3.6318673493451364e-5]
+        @test dv_legacy ≈ legacy_attenuation * dv
+    end
+
+    @testset "Shear-mode decay on a periodic lattice" begin
+        # At y = 0, the analytic viscous acceleration of v = (cos(2πy), 0) is
+        # (-4π²ν, 0). Sum one full interior kernel stencil with h = Δx and ρ = 1.
+        dx = 1 / 64
+        nu = 0.01
+        kernel = SchoenbergQuinticSplineKernel{2}()
+
+        function shear_acceleration(viscosity)
+            dv = SVector(0.0, 0.0)
+            for i in -3:3, j in -3:3
+                offset = dx * SVector(i, j)
+                r = norm(offset)
+                grad = TrixiParticles.kernel_grad(kernel, offset, r, dx)
+                delta_v = SVector(1 - cospi(2j * dx), 0.0)
+                dv = TrixiParticles.add_dv_adami_viscosity(dv, dx, offset, r, grad,
+                                                           dx^2, dx^2, 1.0, 1.0, delta_v,
+                                                           nu, nu, viscosity.epsilon)
+            end
+            return dv
+        end
+
+        acceleration = shear_acceleration(ViscosityAdami(; nu))
+        legacy_acceleration = shear_acceleration(ViscosityAdami(; nu,
+                                                                epsilon=legacy_epsilon))
+        expected = SVector(-4pi^2 * nu, 0.0)
+        @test acceleration ≈ expected rtol=1e-3
+        @test norm(legacy_acceleration - expected) > norm(acceleration - expected)
     end
     @testset verbose=true "`ViscosityMorrisSGS`" begin
         nu = 7e-3
@@ -217,12 +261,9 @@
         # ------------------------------------------------------------------
         # 2) Shear-thinning case: fixed (precomputed) values
         # ------------------------------------------------------------------
-        viscosity = ViscosityCarreauYasuda(nu0=3.5e-6,
-                                           nu_inf=1.0e-6,
-                                           lambda=3.313e-2,
-                                           a=2.0,
-                                           n=0.3,
-                                           epsilon=0.01)
+        parameters = (; nu0=3.5e-6, nu_inf=1.0e-6, lambda=3.313e-2, a=2.0, n=0.3)
+        viscosity = ViscosityCarreauYasuda(; parameters...)
+        legacy_viscosity = ViscosityCarreauYasuda(; parameters..., epsilon=legacy_epsilon)
         system_wcsph = WeaklyCompressibleSPHSystem(fluid; smoothing_kernel,
                                                    smoothing_length,
                                                    density_calculator=ContinuityDensity(),
@@ -237,8 +278,13 @@
                        v, v, 1, 2, pos_diff, distance,
                        sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b, grad_kernel)
 
-        @test isapprox(dv[1], -5.3174381515989315e-9, atol=6e-15)
-        @test isapprox(dv[2], 1.7724793838663105e-8, atol=6e-15)
+        dv_legacy = legacy_viscosity(zero(pos_diff), system_wcsph, system_wcsph,
+                                     v, v, 1, 2, pos_diff, distance,
+                                     sound_speed, m_a, m_b, rho_a, rho_b, v_a, v_b,
+                                     grad_kernel)
+
+        @test dv_legacy ≈ [-5.3174381515989315e-9, 1.7724793838663105e-8]
+        @test dv_legacy ≈ legacy_attenuation * dv
     end
 
     @testset verbose=true "Constructor Arguments" begin

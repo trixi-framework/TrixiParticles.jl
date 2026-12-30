@@ -32,6 +32,60 @@ This is achieved by incorporating forces that replicate the viscous stress term 
 As a result, the method is particularly effective for simulating low-speed, incompressible, or weakly compressible flows,
 where it is crucial to capture the actual behavior of the fluid.
 
+#### [Distance regularization](@id physical_viscosity_regularization)
+
+`ViscosityMorris`, `ViscosityAdami`, and `ViscosityCarreauYasuda` default to
+`epsilon=0.0`. For the pair distance ``r = \Vert \bm{r}_{ab} \Vert`` and the mean
+smoothing length ``h``, the force denominator is ``r_*^2 + \epsilon h^2``, where
+``r_* = \max(r, h\sqrt{\epsilon_{\mathrm{mach}}})`` and ``\epsilon_{\mathrm{mach}}``
+is the machine epsilon of the smoothing length's floating-point type. The floor keeps
+the denominator positive even when ``r=0`` and ``\epsilon=0``. A coincident pair
+contributes exactly zero viscous force because the numerator contains
+``\bm{r}_{ab} \cdot \nabla_a W_{ab}``.
+
+Above the floor, a positive ``\epsilon`` multiplies each pair force by
+
+```math
+\frac{r^2}{r^2 + \epsilon h^2} = \frac{q^2}{q^2 + \epsilon}, \qquad q = r/h,
+```
+
+relative to ``\epsilon=0``. With the previous default of ``\epsilon=0.01``, this
+factor is about ``0.990`` at ``r=h`` and ``0.5`` at ``r=0.1h``. At fixed ``r/h``,
+refining the particle spacing and smoothing length together does not change this factor.
+
+In the constant-density, constant-viscosity limit with equal particle volumes, Morris
+and Adami reduce to the same operator. Away from boundaries, replace the particle sum by
+its continuum integral for one velocity component ``u``, using a normalized radial kernel
+``W_h(r)=h^{-d}w(r/h)`` in ``d`` dimensions. Ignoring the roundoff-scale floor, the
+operator (before multiplying by the kinematic viscosity ``\nu``) is
+
+```math
+L_{h,\epsilon}u(\bm{x}) = 2 \int_{\mathbb{R}^d}
+  \bigl[u(\bm{x}) - u(\bm{x}-\bm{r})\bigr]
+  \frac{\bm{r}\cdot\nabla W_h(r)}{r^2+\epsilon h^2}\,\mathrm{d}\bm{r}.
+```
+
+For a smooth velocity field, the odd Taylor terms integrate to zero. The angular
+average of ``r_i r_j/r^2`` is ``\delta_{ij}/d``, so the quadratic term gives
+
+```math
+L_{h,\epsilon}u = C_\epsilon \Delta u + O(h^2), \qquad
+C_\epsilon = \frac{|\mathbb{S}^{d-1}|}{d}
+\int_0^\infty q^d[-w'(q)] \frac{q^2}{q^2+\epsilon}\,\mathrm{d}q.
+```
+
+Here ``|\mathbb{S}^{d-1}|`` is the surface measure of the unit sphere. Integration
+by parts gives ``C_0=|\mathbb{S}^{d-1}|\int_0^\infty q^{d-1} w(q)\,\mathrm{d}q=1``
+by kernel normalization. For a nonincreasing kernel, ``0<C_\epsilon<1`` when
+``\epsilon>0``. Thus a fixed positive ``\epsilon`` lowers the leading-order viscosity
+to ``\nu C_\epsilon`` even in the continuum-kernel limit. Setting ``\epsilon=0``
+removes this bias; it does not eliminate errors from the discrete particle stencil.
+
+Pass `epsilon=0.01` explicitly to recover the previous default or to match a published
+setup that uses this value. This setting does not affect the separate
+`shear_rate_epsilon` in `ViscosityCarreauYasuda`. The SGS models retain their defaults
+because their `epsilon` also regularizes the strain-rate estimate.
+
 ### Model comparison
 
 #### ArtificialViscosityMonaghan
@@ -112,7 +166,7 @@ An additional force term ``\tilde{\bm{f}}_{ab}`` is introduced in the momentum e
 ```math
 \tilde{\bm{f}}_{ab} =
 m_a m_b \frac{(\mu_a + \mu_b)\, \bm{r}_{ab} \cdot \nabla_a W_{ab}}
-{\rho_a \rho_b (\Vert \bm{r}_{ab} \Vert^2 + \epsilon h^2)}\, \bm{v}_{ab},
+{\rho_a \rho_b (r_*^2 + \epsilon h^2)}\, \bm{v}_{ab},
 ```
 
 where:
@@ -122,7 +176,8 @@ where:
 - ``\bm{v}_{ab} = \bm{v}_a - \bm{v}_b`` represents the relative velocity between particles,
 - `` h `` is the smoothing length,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter to prevent singularities.
+- ``r_*`` is the clamped distance and ``\epsilon`` is the optional additive term (see
+  [distance regularization](@ref physical_viscosity_regularization)).
 
 #### ViscosityAdami
 
@@ -139,7 +194,7 @@ The viscous interaction is modeled through the following pairwise force:
 \left( V_a^2 + V_b^2 \right)\,
 \bar{\eta}_{ab}\,
 \frac{\nabla_a W_{ab} \cdot \bm{r}_{ab}}
-{\Vert \bm{r}_{ab} \Vert^2 + \epsilon h_{ab}^2}\,
+{r_*^2 + \epsilon h_{ab}^2}\,
 \bm{v}_{ab}.
 ```
 
@@ -150,7 +205,9 @@ where:
 - `` V_a = m_a / \rho_a`` and `` V_b = m_b / \rho_b`` are the particle volumes,
 - `` h_{ab} = \frac{1}{2}(h_a + h_b) `` is the arithmetic mean of the smoothing lengths,
 - `` \nabla_a W_{ab} `` is the gradient of the smoothing kernel,
-- `` \epsilon `` is a small parameter that prevents singularities (see [Ramachandran (2019)](@cite Ramachandran2019)).
+- ``r_*`` is the clamped distance and ``\epsilon`` is the optional additive term (see
+  [distance regularization](@ref physical_viscosity_regularization) and
+  [Ramachandran (2019)](@cite Ramachandran2019)).
 
 The inter-particle-averaged shear stress is defined as:
 
@@ -194,9 +251,9 @@ where
 - ``\dot\gamma``: shear-rate magnitude.
 
 In this implementation the shear-rate magnitude is approximated per particle pair as
-``\dot\gamma \approx \frac{\lVert \mathbf{v}_{ab} \rVert}{\max(\lVert \mathbf{r}_{ab} \rVert, \epsilon_{\dot\gamma} h)}``,
-with ``\mathbf{v}_{ab}`` the relative velocity, ``\mathbf{r}_{ab}`` the position
-difference, ``h`` the pair-averaged smoothing length, and ``\epsilon_{\dot\gamma}``
+``\dot\gamma \approx \frac{\lVert \mathbf{v}_{ab} \rVert}{\max(r_*, \epsilon_{\dot\gamma} h)}``,
+with ``\mathbf{v}_{ab}`` the relative velocity, ``r_*`` the clamped distance,
+``h`` the pair-averaged smoothing length, and ``\epsilon_{\dot\gamma}``
 a small dimensionless safety factor. This is a local pairwise approximation and
 not a full reconstruction of the continuum invariant ``\sqrt{2S:S}``.
 

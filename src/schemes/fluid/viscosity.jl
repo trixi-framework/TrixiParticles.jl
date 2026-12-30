@@ -129,7 +129,7 @@ end
 end
 
 @doc raw"""
-    ViscosityMorris(; nu, epsilon=0.01)
+    ViscosityMorris(; nu, epsilon=0.0)
 
 Viscosity by [Morris (1997)](@cite Morris1997) also used by [Fourtakas (2019)](@cite Fourtakas2019).
 
@@ -137,13 +137,14 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity
-- `epsilon=0.01`: Parameter to prevent singularities.
+- `epsilon=0.0`: Dimensionless additive regularization in the viscous-force denominator.
+                 Use `0.01` to recover the previous default.
 """
 struct ViscosityMorris{ELTYPE}
     nu::ELTYPE
     epsilon::ELTYPE
 
-    function ViscosityMorris(; nu, epsilon=0.01)
+    function ViscosityMorris(; nu, epsilon=0.0)
         new{typeof(nu)}(nu, epsilon)
     end
 end
@@ -199,7 +200,7 @@ end
 end
 
 @doc raw"""
-    ViscosityAdami(; nu, epsilon=0.01)
+    ViscosityAdami(; nu, epsilon=0.0)
 
 Viscosity by [Adami (2012)](@cite Adami2012).
 
@@ -207,13 +208,14 @@ See [`Viscosity`](@ref viscosity_sph) for an overview and comparison of implemen
 
 # Keywords
 - `nu`: Kinematic viscosity. Must be positive.
-- `epsilon=0.01`: Parameter to prevent singularities.
+- `epsilon=0.0`: Dimensionless additive regularization in the viscous-force denominator.
+                 Use `0.01` to recover the previous default.
 """
 struct ViscosityAdami{ELTYPE}
     nu::ELTYPE
     epsilon::ELTYPE
 
-    function ViscosityAdami(; nu, epsilon=0.01)
+    function ViscosityAdami(; nu, epsilon=0.0)
         # The harmonic mean of the dynamic viscosities is `0 / 0` for `nu == 0`.
         nu > 0 || throw(ArgumentError("`nu` must be positive"))
 
@@ -537,7 +539,7 @@ end
 end
 
 @doc raw"""
-    ViscosityCarreauYasuda(; nu0, nu_inf, lambda, a, n, epsilon=0.01,
+    ViscosityCarreauYasuda(; nu0, nu_inf, lambda, a, n, epsilon=0.0,
                            shear_rate_epsilon=eps())
 
 Non-Newtonian viscosity model based on the Carreau–Yasuda law [Carreau (1972)](@cite Carreau1972), [Yasuda et al. (1981)](@cite Yasuda1981).
@@ -550,7 +552,8 @@ See [the docs on viscosity](@ref viscosity_sph) for an overview and comparison o
 - `lambda`:  Time constant of the Carreau-Yasuda law.
 - `a`:       Yasuda parameter controlling the transition shape.
 - `n`:       Power-law index (shear-thinning/thickening behavior).
-- `epsilon`: Dimensionless regularization in the Adami viscous-force denominator.
+- `epsilon=0.0`: Dimensionless additive regularization in the Adami viscous-force
+                 denominator. Use `0.01` to recover the previous default.
 - `shear_rate_epsilon`: Dimensionless lower bound for the distance used in the
                         pairwise shear-rate estimate, scaled by the smoothing length.
 """
@@ -564,7 +567,7 @@ struct ViscosityCarreauYasuda{ELTYPE}
     shear_rate_epsilon :: ELTYPE  # shear-rate distance regularization
 end
 
-function ViscosityCarreauYasuda(; nu0, nu_inf, lambda, a, n, epsilon=0.01,
+function ViscosityCarreauYasuda(; nu0, nu_inf, lambda, a, n, epsilon=0.0,
                                 shear_rate_epsilon=eps(typeof(nu0)))
     ViscosityCarreauYasuda{typeof(nu0)}(nu0, nu_inf, lambda, a, n, epsilon,
                                         shear_rate_epsilon)
