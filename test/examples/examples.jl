@@ -692,13 +692,12 @@
             @test x[1, :] == [0.25, 0.75]
             @test x[2, 1] < 0.4 && x[2, 2] > 0.6
 
-            # A nonzero W(dx) near the support boundary can still overflow (W/Wdx)^4.
-            x = reshape(collect(0.05f0:0.1f0:0.95f0), 1, :)
-            x[4] = 0.26f0
-            original = copy(x)
-            @test_throws ArgumentError relax_periodic_particles!(x, 0.1f0, box;
-                                                                 smoothing_length=0.051f0)
-            @test x == original
+            # Use a wide box so even the uncapped displacement cannot wrap.
+            wide_box = PeriodicBox(min_corner=(-2048.0,), max_corner=(2048.0,))
+            x = [-0.05 0.05]
+            relax_periodic_particles!(x, 0.2, wide_box; smoothing_length=0.16,
+                                      iterations=1, perturbation=0)
+            @test x ≈ [-0.07 0.07]
         end
 
         @trixi_testset "preprocessing/packing_2d.jl" begin

@@ -11,6 +11,8 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Added the normalized one-dimensional `WendlandC6Kernel`.
 - The Taylor–Green example uses the same seeded, relaxed layout for continuity and
   summation density. Select `particle_layout=:perturbed` or `:lattice` for comparisons.
+  These replace `perturb_coordinates=true` and `false`, respectively. Use
+  `reference_velocity` in place of `U` to set the initial velocity amplitude.
 
 ### Important Bugfixes
 
@@ -20,9 +22,13 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
 - The Taylor–Green reference uses the configured box length, density, and physical
-  viscosity. Its timestep is bounded by both `h / (4 * (c + abs(U)))` and `h^2 / (8nu)`.
-  Validation now compares pressure up to one global offset and exports the pressure
-  fluctuation for every particle.
+  viscosity. The timestep limits are `h / (4 * (c + abs(U)))` and `h^2 / (8 * nu)`,
+  where `h` is the smoothing length, `c` the sound speed, `U` the initial velocity
+  amplitude, and `nu` the kinematic viscosity.
+- Taylor–Green validation compares pressure after removing the mean error and exports
+  per-particle `pressure_fluctuation` (formerly `p_avg`). The CSV keeps `L1v` for speed
+  error and adds `L1_velocity` for vector-velocity error. WCSPH with summation density
+  starts from its kernel-density estimate; the initial pressure error is reported in `L1p`.
 
 ## Version 0.5.4
 

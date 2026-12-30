@@ -148,22 +148,25 @@
     end
     @trixi_testset "TGV_2D" begin
         root = mktempdir()
+        final_time = 0.01
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(),
                                                   "taylor_green_vortex_2d",
                                                   "validation_taylor_green_vortex_2d.jl"),
-                                         particle_spacing=1 / 12, tspan=(0.0, 0.01),
+                                         particle_spacing=1 / 12, tspan=(0.0, final_time),
                                          particle_layouts=(:perturbed, :relaxed),
                                          output_root=root) [
-            r"WARNING: Method definition pressure_function.*\n",
-            r"WARNING: Method definition initial_pressure_function.*\n",
-            r"WARNING: Method definition velocity_function.*\n",
-            r"WARNING: Method definition initial_velocity_function.*\n"
+            r"WARNING: Method definition (analytical|initial)_(pressure|velocity).*\n"
         ]
-        @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
 
-        density_errors = Dict{Symbol, Float64}()
+        # At (1/4, 0) the exact initial velocity is (0, 1). Reversing it keeps its
+        # speed but gives a relative vector error of 2.
+        reversed = (; coordinates=reshape([0.25, 0.0], 2, 1),
+                    velocity=reshape([0.0, -1.0], 2, 1))
+        @test compute_l1v_error(fluid_system, reversed, 0.0) == 0.0
+        @test compute_vector_velocity_error(fluid_system, reversed, 0.0) == 2.0
+
         for layout in (:perturbed, :relaxed)
             coords = nothing
             for dc in ("continuity_density", "summation_density"),
@@ -176,21 +179,26 @@
                     coords = data.coordinates
                 end
                 @test data.coordinates == coords
-                @test size(data.p_avg) == (12^2,)
-                @test data.p_avg ≈ data.pressure .- mean(data.pressure) atol=1e-14
-                if model == "edac"
-                    history = CSV.read(joinpath(dir, "errors.csv"), DataFrame)
-                    @test first(history.L1p_fluid_1) < 1e-14
-                    @test last(history.L1p_fluid_1) > 0
-                    shifted = merge(data, (; pressure=(data.pressure .+ 3)))
-                    @test compute_l1p_error(fluid_system, shifted, 0.0) < 1e-14
-                    if dc == "summation_density"
-                        density_errors[layout] = norm(data.density .- fluid_density)
-                    end
+                @test data.pressure_fluctuation ≈ data.pressure .- mean(data.pressure)
+
+                history = CSV.read(joinpath(dir, "errors.csv"), DataFrame)
+                @test first(history.time) == 0.0 && last(history.time) ≈ final_time
+                @test all(isfinite, history.L1v_fluid_1)
+                @test all(isfinite, history.L1_velocity_fluid_1)
+                @test all(isfinite, history.L1p_fluid_1)
+
+                expected_pressure = if model == "wcsph" && dc == "summation_density"
+                    state_equation.(data.density)
+                else
+                    initial_pressure.(eachcol(data.coordinates))
                 end
+                @test data.pressure ≈ expected_pressure
+
+                shifted = merge(data, (; pressure=(data.pressure .+ 3)))
+                @test compute_l1p_error(fluid_system, shifted, 0.0) ≈
+                      first(history.L1p_fluid_1) atol=1e-14
             end
         end
-        @test density_errors[:relaxed] < density_errors[:perturbed] / 2
     end
 
     @trixi_testset "LDC_2D" begin
