@@ -107,6 +107,8 @@ TrixiParticles.split_directions(::TestSplittingStub3D, ::Val{3}) = (SVector(1.0,
     end
 
     @testset "Spatial Boundary Spacing Range" begin
+        # Reject wall and rigid-body spacings outside the refinement range when the
+        # spatial criterion is active, and accept spacings at both range limits.
         function make_fluid(criteria)
             refinement = TrixiParticles.ParticleRefinement(; spacing_ratio=1.05,
                                                            min_spacing=wall_spacing,
