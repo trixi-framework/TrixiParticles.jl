@@ -10,6 +10,8 @@ times the shift of Eq. 15, but by at most `max_shift_factor` times their smoothi
 The iteration stops when the largest shift of Eq. 15 in an iteration is smaller than
 `tolerance` times the smoothing length of its particle, or after `max_iterations`
 iterations.
+A particle is not shifted in an iteration if it would end up in an open boundary zone
+of its fluid system, where it would be converted to an open boundary particle.
 
 # Keywords
 - `max_iterations=100`:    Maximum number of iterations (at least 1).
@@ -208,13 +210,15 @@ end
 end
 
 # Shift the particles by `theta` times the shift of Eq. 15, but by at most
-# `max_shift_factor` times their smoothing length. Return the largest shift of Eq. 15
-# divided by the smoothing length of its particle.
+# `max_shift_factor` times their smoothing length. Particles that would end up in an open
+# boundary zone are not shifted (see `reject_shift_into_boundary_zones!`).
+# Return the largest shift of Eq. 15 divided by the smoothing length of its particle.
 function apply_shift!(system, u, semi, theta, max_shift_factor)
     (; shift, total_shift, relative_shift) = system.cache
 
     set_zero!(relative_shift)
 
+    # Limit the shift. Afterwards, `shift` contains the shift that is applied.
     @threaded semi for particle in each_integrated_particle(system)
         # The kernels in this file use `Val(ndims(system))`, which is a constant of the
         # system type. A local variable `NDIMS = ndims(system)` captured by a kernel is a
@@ -227,13 +231,24 @@ function apply_shift!(system, u, semi, theta, max_shift_factor)
 
         max_shift = max_shift_factor * h_a
         factor = theta * shift_norm > max_shift ? max_shift / shift_norm : theta
-        applied_shift = factor * shift_a
+        for dim in 1:ndims(system)
+            @inbounds shift[linear_index_vector(dim, particle, Val(ndims(system)))] = factor *
+                                                                                      shift_a[dim]
+        end
+
+        @inbounds relative_shift[particle] = shift_norm / h_a
+    end
+
+    foreach_system(semi) do neighbor_system
+        reject_shift_into_boundary_zones!(system, neighbor_system, u, semi)
+    end
+
+    @threaded semi for particle in each_integrated_particle(system)
+        applied_shift = @inbounds extract_svector_flat(shift, Val(ndims(system)), particle)
 
         position = @inbounds current_coords(u, system, particle) + applied_shift
         @inbounds set_particle_position!(u, system, particle, position)
         @inbounds add_svector_flat!(total_shift, applied_shift, particle)
-
-        @inbounds relative_shift[particle] = shift_norm / h_a
     end
 
     # Only the self-interaction neighborhood search is used in the next iteration
@@ -241,6 +256,40 @@ function apply_shift!(system, u, semi, theta, max_shift_factor)
     update_nhs!(neighborhood_search, system, system, u, u, semi)
 
     return maximum(relative_shift)
+end
+
+@inline reject_shift_into_boundary_zones!(system, neighbor_system, u, semi) = system
+
+# Do not shift a particle into an open boundary zone of its fluid system, where the open
+# boundary would convert it to an open boundary particle. At an inflow, this adds mass:
+# a released fluid particle is a copy of the open boundary particle that crossed the face,
+# and that particle stays in the zone, moved back by the zone width. If the copy is shifted
+# back into the zone, it becomes an additional open boundary particle that releases
+# particles itself. The inflow then releases more mass than prescribed.
+function reject_shift_into_boundary_zones!(system, neighbor_system::OpenBoundarySystem,
+                                           u, semi)
+    # Only the fluid system of the open boundary converts particles
+    neighbor_system.fluid_system_index[] == system_indices(system, semi) || return system
+
+    (; shift, relative_shift) = system.cache
+    (; boundary_zones) = neighbor_system
+
+    @threaded semi for particle in each_integrated_particle(system)
+        shift_a = @inbounds extract_svector_flat(shift, Val(ndims(system)), particle)
+        new_position = @inbounds current_coords(u, system, particle) + shift_a
+
+        foreach_noalloc(boundary_zones) do boundary_zone
+            if is_in_boundary_zone(boundary_zone, new_position)
+                for dim in 1:ndims(system)
+                    @inbounds shift[linear_index_vector(dim, particle,
+                                                        Val(ndims(system)))] = zero(eltype(system))
+                end
+                @inbounds relative_shift[particle] = 0
+            end
+        end
+    end
+
+    return system
 end
 
 # Correct the particle properties after shifting with a Taylor series expansion (Eq. 37),
