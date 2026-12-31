@@ -73,12 +73,13 @@ shifting_technique = TransportVelocityAdami(; background_pressure)
 state_equation = StateEquationCole(; sound_speed, reference_density=fluid_density,
                                    exponent=1)
 
-smoothing_length = actual_particle_spacing
 smoothing_kernel = SchoenbergQuinticSplineKernel{2}()
-alpha = 0.5
-
-# Use a resolution where the kernel support radius is at most half the box length.
+# Stay within the nearest-image range of the periodic search on coarse grids.
+support_factor = TrixiParticles.compact_support(smoothing_kernel, one(box_length))
+smoothing_length = min(actual_particle_spacing,
+                       prevfloat(box_length / (2 * support_factor)))
 search_radius = TrixiParticles.compact_support(smoothing_kernel, smoothing_length)
+alpha = 0.5
 
 # A relaxed cloud breaks lattice symmetry with less startup density noise than a raw
 # perturbation. Use the same placement with either density calculator; `:lattice` and
@@ -153,6 +154,5 @@ dtmax = min(acoustic_limit, viscous_limit)
 
 # Use a Runge-Kutta method with automatic (error based) time step size control
 saveat = ()
-solve_options = (; abstol=1e-8, reltol=1e-4, dtmax, saveat, tstops=saveat,
-                 save_everystep=false, callback=callbacks)
-sol = solve(ode, RDPK3SpFSAL49(); solve_options...);
+sol = solve(ode, RDPK3SpFSAL49(); abstol=1e-8, reltol=1e-4, dtmax, saveat,
+            save_everystep=false, callback=callbacks);

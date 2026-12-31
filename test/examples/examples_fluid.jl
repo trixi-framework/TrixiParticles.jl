@@ -622,6 +622,23 @@
         @test sum(fluid.mass) ≈ fluid_density * box_length^2
         @test neighborhood_search isa TrivialNeighborhoodSearch
         @test sol.retcode == ReturnCode.Success
+
+        # With five particles per axis, the uncapped kernel would include the wrong image.
+        trixi_include(@__MODULE__, example; particle_spacing=0.2, particle_layout=:lattice,
+                      sol=nothing)
+        coordinates = fluid.coordinates
+        a = findfirst(x -> x ≈ [0.1, 0.1], eachcol(coordinates))
+        b = findfirst(x -> x ≈ [0.7, 0.1], eachcol(coordinates))
+        search = TrixiParticles.get_neighborhood_search(fluid_system, fluid_system, semi)
+        distances = Float64[]
+        TrixiParticles.foreach_point_neighbor(coordinates, coordinates, search; points=[a],
+                                              parallelization_backend=SerialBackend()) do i,
+                                                                                          j,
+                                                                                          d,
+                                                                                          r
+            j == b && push!(distances, r)
+        end
+        @test distances ≈ [0.4]
     end
 
     @trixi_testset "fluid/taylor_green_vortex_2d.jl (EDAC)" begin

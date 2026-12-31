@@ -153,7 +153,8 @@
                                          joinpath(validation_dir(),
                                                   "taylor_green_vortex_2d",
                                                   "validation_taylor_green_vortex_2d.jl"),
-                                         particle_spacing=1 / 12, tspan=(0.0, final_time),
+                                         particle_spacing=1 / 12, reynolds_number=50,
+                                         tspan=(0.0, final_time),
                                          particle_layouts=(:perturbed, :relaxed),
                                          output_root=root) [
             r"WARNING: Method definition (analytical|initial)_(pressure|velocity).*\n"
@@ -172,7 +173,7 @@
             for dc in ("continuity_density", "summation_density"),
                 model in ("edac", "wcsph")
                 dir = joinpath(root, "$(dc)_$layout", model,
-                               "validation_run_taylor_green_vortex_2d_nparticles_12x12")
+                               "validation_run_taylor_green_vortex_2d_nparticles_12x12_Re_50")
                 data = vtk2trixi(joinpath(dir, "fluid_1_0.vtu");
                                  create_initial_condition=false)
                 if isnothing(coords)

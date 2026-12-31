@@ -59,7 +59,7 @@ for layout in particle_layouts, density_calculator in density_calculators,
 
     output_directory = joinpath(output_root, name_density_calculator * layout_suffix,
                                 solver,
-                                "validation_run_taylor_green_vortex_2d_nparticles_$(n_particles_per_axis)x$(n_particles_per_axis)")
+                                "validation_run_taylor_green_vortex_2d_nparticles_$(n_particles_per_axis)x$(n_particles_per_axis)_Re_$reynolds_number")
     local saving_callback = SolutionSavingCallback(; dt=0.02, output_directory,
                                                    pressure_fluctuation)
 

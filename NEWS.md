@@ -29,6 +29,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   per-particle `pressure_fluctuation` (formerly `p_avg`). The CSV keeps `L1v` for speed
   error and adds `L1_velocity` for vector-velocity error. WCSPH with summation density
   starts from its kernel-density estimate; the initial pressure error is reported in `L1p`.
+  Run directories include the Reynolds number.
 
 ## Version 0.5.4
 
