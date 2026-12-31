@@ -147,18 +147,60 @@
         @test isapprox(errors[:wcsph][2], 0.0, atol=0.045)
     end
     @trixi_testset "TGV_2D" begin
+        root = mktempdir()
+        final_time = 0.01
         @trixi_test_nowarn trixi_include(@__MODULE__,
                                          joinpath(validation_dir(),
                                                   "taylor_green_vortex_2d",
                                                   "validation_taylor_green_vortex_2d.jl"),
-                                         tspan=(0.0, 0.01)) [
-            r"WARNING: Method definition pressure_function.*\n",
-            r"WARNING: Method definition initial_pressure_function.*\n",
-            r"WARNING: Method definition velocity_function.*\n",
-            r"WARNING: Method definition initial_velocity_function.*\n"
+                                         particle_spacing=1 / 12, reynolds_number=50,
+                                         tspan=(0.0, final_time),
+                                         particle_layouts=(:perturbed, :relaxed),
+                                         output_root=root) [
+            r"WARNING: Method definition (analytical|initial)_(pressure|velocity).*\n",
+            r"WARNING: Method definition (?:relax_periodic_particles!|kwcall).*relax_periodic_particles\.jl.*\n"
         ]
-        @test sol.retcode == ReturnCode.Success
         @test count_rhs_allocations(sol) == 0
+
+        # At (1/4, 0) the exact initial velocity is (0, 1). Reversing it keeps its
+        # speed but gives a relative vector error of 2.
+        reversed = (; coordinates=reshape([0.25, 0.0], 2, 1),
+                    velocity=reshape([0.0, -1.0], 2, 1))
+        @test compute_l1v_error(fluid_system, reversed, 0.0) == 0.0
+        @test compute_vector_velocity_error(fluid_system, reversed, 0.0) == 2.0
+
+        for layout in (:perturbed, :relaxed)
+            coords = nothing
+            for dc in ("continuity_density", "summation_density"),
+                model in ("edac", "wcsph")
+                dir = joinpath(root, "$(dc)_$layout", model,
+                               "validation_run_taylor_green_vortex_2d_nparticles_12x12_Re_50")
+                data = vtk2trixi(joinpath(dir, "fluid_1_0.vtu");
+                                 create_initial_condition=false)
+                if isnothing(coords)
+                    coords = data.coordinates
+                end
+                @test data.coordinates == coords
+                @test data.pressure_fluctuation ≈ data.pressure .- mean(data.pressure)
+
+                history = CSV.read(joinpath(dir, "errors.csv"), DataFrame)
+                @test first(history.time) == 0.0 && last(history.time) ≈ final_time
+                @test all(isfinite, history.L1v_fluid_1)
+                @test all(isfinite, history.L1_velocity_fluid_1)
+                @test all(isfinite, history.L1p_fluid_1)
+
+                expected_pressure = if model == "wcsph" && dc == "summation_density"
+                    state_equation.(data.density)
+                else
+                    initial_pressure.(eachcol(data.coordinates))
+                end
+                @test data.pressure ≈ expected_pressure
+
+                shifted = merge(data, (; pressure=(data.pressure .+ 3)))
+                @test compute_l1p_error(fluid_system, shifted, 0.0) ≈
+                      first(history.L1p_fluid_1) atol=1e-14
+            end
+        end
     end
 
     @trixi_testset "LDC_2D" begin

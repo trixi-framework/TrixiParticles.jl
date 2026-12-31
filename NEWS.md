@@ -6,6 +6,11 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
+### Features
+
+- Added a one-dimensional `WendlandC6Kernel` (#1418).
+- The Taylor–Green example now defaults to a reproducible relaxed particle layout (#1418).
+
 ### Important Bugfixes
 
 - Fixed stale connectivity, normals, and bounding boxes after geometry face deletion.
@@ -16,6 +21,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
+- Corrected the Taylor–Green analytical reference, timestep limit, and pressure error metric (#1418).
 
 ## Version 0.5.4
 
