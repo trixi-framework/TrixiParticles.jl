@@ -1,5 +1,5 @@
 using TrixiParticles
-using Random: MersenneTwister
+using Random: Xoshiro
 
 """
     relax_periodic_particles!(coordinates, particle_spacing, periodic_box;
@@ -41,7 +41,7 @@ function relax_periodic_particles!(coordinates::AbstractMatrix{<:AbstractFloat},
     Wdx = TrixiParticles.kernel(smoothing_kernel, dx, h)
 
     if !iszero(perturbation)
-        noise = rand(MersenneTwister(seed), T, size(coordinates))
+        noise = rand(Xoshiro(seed), T, size(coordinates))
         coordinates .+= (T(perturbation) * dx) .* (2 .* noise .- 1)
     end
     wrap(x, lower, width) = lower + mod(x - lower, width)
