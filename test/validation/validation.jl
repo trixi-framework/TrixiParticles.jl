@@ -157,7 +157,8 @@
                                          tspan=(0.0, final_time),
                                          particle_layouts=(:perturbed, :relaxed),
                                          output_root=root) [
-            r"WARNING: Method definition (analytical|initial)_(pressure|velocity).*\n"
+            r"WARNING: Method definition (analytical|initial)_(pressure|velocity).*\n",
+            r"WARNING: Method definition (?:relax_periodic_particles!|kwcall).*relax_periodic_particles\.jl.*\n"
         ]
         @test count_rhs_allocations(sol) == 0
 

@@ -14,9 +14,7 @@
 using TrixiParticles
 using OrdinaryDiffEqLowStorageRK
 
-if !isdefined(@__MODULE__, :relax_periodic_particles!)
-    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
-end
+include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
 
 # ==========================================================================================
 # ==== Resolution

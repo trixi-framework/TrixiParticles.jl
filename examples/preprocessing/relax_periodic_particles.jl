@@ -1,7 +1,7 @@
 using TrixiParticles
 using Random: Xoshiro
 
-"""
+#=
     relax_periodic_particles!(coordinates, particle_spacing, periodic_box;
                               seed=1234, iterations=400, perturbation=0.3,
                               smoothing_kernel=WendlandC6Kernel{NDIMS}(),
@@ -22,7 +22,7 @@ every coordinate displacement to a tenth of the particle spacing before wrapping
 The 400 steps are a fixed preprocessing budget for the example, not a convergence criterion.
 Use a kernel with its maximum at zero and a smoothing length for which the weight at
 one particle spacing is well resolved. Sample physical fields after relaxation.
-"""
+=#
 function relax_periodic_particles!(coordinates::AbstractMatrix{<:AbstractFloat},
                                    particle_spacing,
                                    periodic_box::PeriodicBox{NDIMS}; seed=1234,
