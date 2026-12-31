@@ -673,7 +673,7 @@
                 @test translated ≈ x
             end
 
-            # Both images lie inside the kernel support. The pair must repel across the seam.
+            # On a coarse cloud the capped support includes only the image across the seam.
             box = PeriodicBox(min_corner=(0.0,), max_corner=(1.0,))
             x = [0.2 0.8]
             relax_periodic_particles!(x, 0.15, box; iterations=1, perturbation=0)
@@ -685,12 +685,13 @@
             relax_periodic_particles!(x, 0.25, box; iterations=4, perturbation=0)
             @test x ≈ lattice
 
-            # Only the tied axis cancels; repulsion on the other axis is retained.
+            # A pair separated by half the shortest side or more is outside the support.
             box2 = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
             x = [0.25 0.75; 0.4 0.6]
-            relax_periodic_particles!(x, 0.2, box2; iterations=1, perturbation=0)
-            @test x[1, :] == [0.25, 0.75]
-            @test x[2, 1] < 0.4 && x[2, 2] > 0.6
+            original = copy(x)
+            relax_periodic_particles!(x, 0.2, box2; iterations=1, perturbation=0,
+                                      smoothing_length=0.5)
+            @test x == original
 
             # Use a wide box so even the uncapped displacement cannot wrap.
             wide_box = PeriodicBox(min_corner=(-2048.0,), max_corner=(2048.0,))
