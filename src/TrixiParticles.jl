@@ -105,7 +105,7 @@ export RCRWindkesselModel
 export examples_dir, validation_dir
 export trixi2vtk, vtk2trixi
 export RectangularTank, RectangularShape, SphereShape, ComplexShape
-export ParticlePackingSystem, SignedDistanceField
+export ParticlePackingSystem, SignedDistanceField, relax_periodic_particles!
 export WindingNumberHormann, WindingNumberJacobson
 export VoxelSphere, RoundSphere, reset_wall!, extrude_geometry, load_geometry, delete_faces,
        sample_boundary, planar_geometry_to_face

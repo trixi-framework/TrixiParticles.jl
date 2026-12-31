@@ -6,6 +6,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 
 ## Version 0.5.5
 
+### Features
+
+- Added the normalized one-dimensional `WendlandC6Kernel`.
+- The Taylor–Green example uses the same seeded, relaxed layout for continuity and
+  summation density. Select `particle_layout=:perturbed` or `:lattice` for comparisons.
+  These replace `perturb_coordinates=true` and `false`, respectively. Use
+  `reference_velocity` in place of `U` to set the initial velocity amplitude.
+- Added `relax_periodic_particles!` to regularize equal-volume particle layouts in periodic boxes.
+
 ### Important Bugfixes
 
 - Fixed stale connectivity, normals, and bounding boxes after geometry face deletion.
@@ -16,6 +25,15 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
 - Fixed EDAC with `KernelCorrection`, `GradientCorrection`, `BlendedGradientCorrection` and
   `MixedKernelGradientCorrection`, whose correction values were never computed, and fixed
   `ShepardKernelCorrection` not being applied to the density with `SummationDensity` (#1218).
+- The Taylor–Green reference uses the configured box length, density, and physical
+  viscosity. The timestep limits are `h / (4 * (c + abs(U)))` and `h^2 / (8 * nu)`,
+  where `h` is the smoothing length, `c` the sound speed, `U` the initial velocity
+  amplitude, and `nu` the kinematic viscosity.
+- Taylor–Green validation compares pressure after removing the mean error and exports
+  per-particle `pressure_fluctuation` (formerly `p_avg`). The CSV keeps `L1v` for speed
+  error and adds `L1_velocity` for vector-velocity error. WCSPH with summation density
+  starts from its kernel-density estimate; the initial pressure error is reported in `L1p`.
+  Run directories include the Reynolds number.
 
 ## Version 0.5.4
 
