@@ -119,6 +119,8 @@ follow these rules:
 3. Use `@threaded` for all loops.
    Accessing GPU arrays inside regular loops is not allowed.
    With a GPU backend, `@threaded` loops are compiled to GPU kernels.
+   For particle loops that reduce over the neighbors of each particle, use `foreach_point`
+   with `mapreduce_neighbor` instead, which also runs on both CPUs and GPUs.
 4. Write type-stable code and do not allocate inside `@threaded` loops.
    This is required for GPU kernels and is also essential for fast multithreaded CPU code.
 
