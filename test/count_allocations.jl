@@ -1,4 +1,4 @@
-# Wrapper for any neighborhood search that forwards `foreach_point_neighbor` to the wrapped
+# Wrapper for any neighborhood search that forwards all neighbor loops to the wrapped
 # neighborhood search, but doesn't do anything in the update step.
 # This is used in the example tests to test for zero allocations in the `kick!` function.
 struct NoUpdateNeighborhoodSearch{NHS}
@@ -48,6 +48,14 @@ end
     PointNeighbors.mapreduce_neighbor(f, op, system_coords, neighbor_coords,
                                       neighborhood_search.nhs, particle;
                                       init, search_radius)
+end
+
+# Forward `foreach_point` to wrapped neighborhood search
+@inline function PointNeighbors.foreach_point(f, system_coords, neighbor_coords,
+                                              neighborhood_search::NoUpdateNeighborhoodSearch;
+                                              kwargs...)
+    PointNeighbors.foreach_point(f, system_coords, neighbor_coords,
+                                 neighborhood_search.nhs; kwargs...)
 end
 
 # No update
