@@ -13,6 +13,7 @@ used in the Julia ecosystem. Notable changes will be documented in this file for
   summation density. Select `particle_layout=:perturbed` or `:lattice` for comparisons.
   These replace `perturb_coordinates=true` and `false`, respectively. Use
   `reference_velocity` in place of `U` to set the initial velocity amplitude.
+- Added `relax_periodic_particles!` to regularize equal-volume particle layouts in periodic boxes.
 
 ### Important Bugfixes
 

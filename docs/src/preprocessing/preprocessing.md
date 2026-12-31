@@ -314,6 +314,28 @@ delete_faces
 
 
 # [Particle Packing](@id particle_packing)
+
+## Periodic Particle Relaxation
+
+For equal-volume particles filling a periodic box, use [`relax_periodic_particles!`](@ref)
+to regularize the coordinates before initializing the fluid system. Sample quantities such as
+velocity and pressure at the relaxed positions.
+
+```julia
+using TrixiParticles
+
+particle_spacing = 0.02
+box = PeriodicBox(min_corner=(0.0, 0.0), max_corner=(1.0, 1.0))
+coordinates = RectangularShape(particle_spacing, (50, 50), (0.0, 0.0); density=1.0).coordinates
+relax_periodic_particles!(coordinates, particle_spacing, box)
+```
+
+```@docs
+relax_periodic_particles!
+```
+
+## Particle Packing in Complex Geometries
+
 To obtain a body-fitted and isotropic particle distribution, an initial configuration (see [Sampling of Geometries](@ref sampling_of_geometries)) is first generated. This configuration is then packed using a [`ParticlePackingSystem`](@ref) following the steps introduced in [Neher2026](@cite).
 For a hands-on tutorial with complete examples, see the [particle packing tutorial](@ref tut_packing).
 The preprocessing pipeline consists of the following steps:

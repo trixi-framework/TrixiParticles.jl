@@ -14,10 +14,6 @@
 using TrixiParticles
 using OrdinaryDiffEqLowStorageRK
 
-if !isdefined(@__MODULE__, :relax_periodic_particles!)
-    include(joinpath(examples_dir(), "preprocessing", "relax_periodic_particles.jl"))
-end
-
 # ==========================================================================================
 # ==== Resolution
 # Requested spacing. The actual spacing is chosen to tile the periodic box.
